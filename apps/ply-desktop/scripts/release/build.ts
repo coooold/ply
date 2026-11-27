@@ -209,7 +209,11 @@ try {
 
   step('Copying release artifacts to app directory');
   rmSync('release', { recursive: true, force: true });
-  cpSync(join(deployDir, 'release'), 'release', { recursive: true });
+  // Keep the macOS app's relative framework symlinks valid after deployDir is removed.
+  cpSync(join(deployDir, 'release'), 'release', {
+    recursive: true,
+    verbatimSymlinks: platform === 'mac',
+  });
 
   step('Preparing GitHub and R2 channel manifests');
   const generatedManifests = findManifests(githubChannel);

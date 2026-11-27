@@ -34,6 +34,16 @@ make build
 `x64`），使用临时签名，不公证、不上传、不发布。也可用 `make build ARCH=arm64`
 或 `make build ARCH=x64` 指定目标架构；跨架构构建无法在本机执行打包后的运行验证。
 
+要从源码编译并替换本机的 ply，先退出 ply，再在仓库根目录执行：
+
+```bash
+make install
+```
+
+这会直接打包 `.app`（不生成 DMG），并替换 `/Applications/ply.app`，不会改动用户数据。
+如果 ply 装在其他已有目录，例如 `~/Applications`，使用
+`make install INSTALL_DIR="$HOME/Applications"`。
+
 ### 本地开发
 
 首次运行先执行 `pnpm install`，随后在仓库根目录执行：

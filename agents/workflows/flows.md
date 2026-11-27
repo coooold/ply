@@ -133,6 +133,7 @@ running (doctor reports it). See
 | --- | --- | --- |
 | Local packaging | `pnpm run package` / `package:mac` / `package:linux` / `package:win` | `apps/ply-desktop/` |
 | Local macOS DMG (native architecture) | `make build` (`ARCH=arm64` / `ARCH=x64` to override) | root |
+| Build and replace the local macOS app | `make install` (quit ply first; `INSTALL_DIR` defaults to `/Applications`) | root |
 | Packaged language-server regression check | `EMDASH_TEST_PACKAGED_LSP=1 pnpm exec vitest run --project scripts scripts/release/lib/packaged-language-servers.test.ts` | `apps/ply-desktop/` |
 | Packaged SSH regression check | `EMDASH_TEST_PACKAGED_SSH=1 pnpm exec vitest run --project scripts scripts/release/lib/packaged-ssh.test.ts` | `apps/ply-desktop/` |
 | Rebuild native deps | `pnpm run rebuild` | `apps/ply-desktop/` |
