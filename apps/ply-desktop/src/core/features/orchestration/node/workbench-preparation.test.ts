@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkbenchPrepare } from '../api/workbench-contract';
+import type { resolveRequirementSource } from './requirement-source';
 import { updatePlan } from './storage';
 import { createWorkbenchPreparation } from './workbench-preparation';
 
@@ -32,9 +33,7 @@ describe('预览新需求', () => {
       .fn<Parameters<typeof createWorkbenchPreparation>[0]['analyze']>()
       .mockResolvedValue(JSON.stringify(analyzed));
     const occupiedBranches = vi.fn<(repositoryId: string) => string[]>(() => []);
-    const resolveSource = vi.fn<typeof import('./requirement-source').resolveRequirementSource>(
-      async (content) => content
-    );
+    const resolveSource = vi.fn<typeof resolveRequirementSource>(async (content) => content);
     const prepare = createWorkbenchPreparation({
       now: () => date,
       loadProject: async (id) => ({

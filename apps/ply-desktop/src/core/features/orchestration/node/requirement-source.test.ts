@@ -7,6 +7,13 @@ describe('网页需求输入', () => {
     await expect(resolveRequirementSource(text)).resolves.toBe(text);
   });
 
+  it('取消后不开始读取独立链接', async () => {
+    const cancellation = AbortSignal.abort(new Error('用户取消'));
+    await expect(resolveRequirementSource('https://example.org/', cancellation)).rejects.toThrow(
+      '用户取消'
+    );
+  });
+
   it.each([
     'https://127.0.0.1/task',
     'http://2130706433/',
