@@ -25,8 +25,8 @@ export const solarizedDarkTheme = defineTheme({
   label: 'Solarized Dark',
   polarity: 'dark',
 
-  // Signature Solarized blue accent (hue + chroma peak inferred from hex)
-  accent: '#268bd2',
+  // Solarized cyan for workbench actions; link and search tint stays blue.
+  accent: '#2aa198',
 
   hues: {
     green: '#859900',
@@ -37,9 +37,8 @@ export const solarizedDarkTheme = defineTheme({
     purple: '#6c71c4',
   },
 
-  // Authentic Solarized neutral ramp (dark → light): cool teal base at the
-  // bottom, lightening toward teal-gray text. Drives both the neutral scale and
-  // the cool surface tint.
+  // Solarized neutral ramp (dark → light), with a lighter secondary text step
+  // so muted text stays readable on raised surfaces.
   scales: {
     neutral: [
       '#002b36', // 1  base03  — page background (cool teal)
@@ -52,7 +51,7 @@ export const solarizedDarkTheme = defineTheme({
       '#586e75', // 8  base01  — strong border / disabled text
       '#657b83', // 9  base00  — solid fill
       '#839496', // 10 base0   — hovered solid
-      '#93a1a1', // 11 base1   — body text
+      '#bccbca', // 11 softened teal-gray — secondary text on raised surfaces
       '#eee8d5', // 12 base2   — high-contrast text
     ],
   },
@@ -66,16 +65,18 @@ export const solarizedDarkTheme = defineTheme({
   // authentic rather than crushed toward black.
   surfaceLightness: {
     sunken: 0.235,
-    base: 0.267, //                 base03 — primary background
-    'base-emphasis': 0.295,
-    elevated: 0.309, //             base02 — raised panels
-    'elevated-emphasis': 0.345,
+    base: 0.309, //                 base02 — workbench chrome
+    'base-emphasis': 0.333,
+    elevated: 0.352,
+    'elevated-emphasis': 0.379,
     paper: 0.267, //                base03 — primary content background
   },
 
   gamut: 'p3',
 
   tweaks: {
+    // The cyan action fill is light enough for dark text rather than white.
+    accent: { darkForeground: true, steps: { 9: { l: 0.03 }, 10: { l: 0.015 } } },
     amber: {
       darkForeground: true,
       steps: {
@@ -86,5 +87,13 @@ export const solarizedDarkTheme = defineTheme({
     },
   },
 
-  syntax: { generate: true },
+  syntax: {
+    generate: true,
+    roleOverrides: {
+      keyword: 'accent.11',
+      string: 'green.11',
+      number: 'orange.11',
+      function: 'blue.11',
+    },
+  },
 });

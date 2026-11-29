@@ -10,8 +10,7 @@ The package ships a single entry point:
 - `@ply/chat-ui` — the three factory functions `createChatContext`,
   `createChatState`, and `createChatView`.
 
-The React wrapper (`ChatTranscript`) and theme adapter (`chat-theme.css`) now
-live in `@ply/ui/react/chat-ui`. See that package for React integration docs.
+The React wrapper (`ChatTranscript`) lives in `@ply/ui/react/chat-ui`. Transcript styles and syntax colors consume the shared `@ply/theme` palette; hosts that select a built-in theme should call `context.setBuiltinTheme(id)` to keep geometry synchronized with its typography.
 
 Everything below is the supported surface. Internals (components, layout
 engine, stores) are not exported and may change without notice.

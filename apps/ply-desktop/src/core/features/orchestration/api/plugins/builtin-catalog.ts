@@ -2,7 +2,6 @@ import { archiveManifest } from '../../plugins/builtin/archive/manifest';
 import { bundleVerifyManifest } from '../../plugins/builtin/bundle-verify/manifest';
 import { candidateReviewManifest } from '../../plugins/builtin/candidate-review/manifest';
 import { developmentPlanManifest } from '../../plugins/builtin/development-plan/manifest';
-import { legacyManifest } from '../../plugins/builtin/legacy/manifest';
 import { simpleManualAcceptanceManifest } from '../../plugins/builtin/manual-acceptance/manifest';
 import { milestoneGateManifest } from '../../plugins/builtin/milestone-gate/manifest';
 import { repoIntegrateManifest } from '../../plugins/builtin/repo-integrate/manifest';
@@ -26,6 +25,5 @@ export const builtinPluginDescriptors: readonly PluginDescriptor[] = Object.free
     candidateReviewManifest,
     simpleManualAcceptanceManifest,
     archiveManifest,
-    legacyManifest,
   ].map(describeNodePlugin)
 );

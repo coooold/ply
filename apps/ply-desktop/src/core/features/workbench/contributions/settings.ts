@@ -2,6 +2,11 @@ import { z } from 'zod';
 import { COMMAND_CATALOG } from '@core/manifests/shared/command-catalog';
 import type { InterfaceSettings, KeyboardSettings, Theme } from '@core/primitives/app-settings/api';
 import { defineSettingsContribution } from '@core/primitives/settings/api';
+import {
+  isThemeClass,
+  resolveThemeEntry,
+  themeClass,
+} from '@core/primitives/theme/api/theme-selection';
 
 const keyboardSettingsSchema = z
   .optional(
@@ -26,7 +31,8 @@ const interfaceSettingsSchema = z.object({
   showLeftSidebarTimestamps: z.boolean(),
 });
 
-const themeSchema = z.enum(['emlight', 'emdark']).nullable().catch(null).optional().default(null);
+const defaultTheme = themeClass(resolveThemeEntry(null).id);
+const themeSchema = z.custom<Theme>(isThemeClass).catch(defaultTheme);
 
 export const keyboardSettingsContribution = defineSettingsContribution<
   'keyboard',
@@ -56,5 +62,5 @@ export const interfaceSettingsContribution = defineSettingsContribution<
 export const themeSettingsContribution = defineSettingsContribution<'theme', Theme>({
   key: 'theme',
   schema: themeSchema,
-  defaults: null,
+  defaults: defaultTheme,
 });

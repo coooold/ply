@@ -10,6 +10,7 @@ import {
   type AppSettings,
   type AppSettingsKey,
 } from '@core/manifests/shared/settings-contributions';
+import { generalAgentTaskExecutionSchema } from '@core/primitives/agents/api/general-agent-task-execution';
 import {
   defineSettingsContribution,
   type SettingsContributionMap,
@@ -67,6 +68,30 @@ async function roundTripDefault<K extends AppSettingsKey>(key: K): Promise<void>
 }
 
 describe('SettingsStore contributions', () => {
+  it('persists the general Agent task profile independently of the new task Agent default', async () => {
+    rows.clear();
+    const settings = new SettingsStore(db, appSettingsContributions);
+    await expect(settings.get('generalAgentTask')).resolves.toEqual({ provider: 'codex' });
+    const claude = {
+      provider: 'claude',
+      model: { key: 'model', value: 'sonnet' },
+      effort: { key: 'effort', value: 'high' },
+    } satisfies AppSettings['generalAgentTask'];
+    await settings.update('generalAgentTask', claude);
+    const restarted = new SettingsStore(db, appSettingsContributions);
+    await expect(restarted.get('generalAgentTask')).resolves.toEqual(claude);
+    await expect(restarted.get('defaultAgent')).resolves.toBe(getDefaultForKey('defaultAgent'));
+    expect(
+      generalAgentTaskExecutionSchema.safeParse({
+        ...claude,
+        effort: { key: 'reasoning_effort', value: 'medium' },
+      }).success
+    ).toBe(false);
+    await restarted.update('generalAgentTask', { provider: 'claude' });
+    await expect(
+      new SettingsStore(db, appSettingsContributions).get('generalAgentTask')
+    ).resolves.toEqual({ provider: 'claude' });
+  });
   it('applies tray visibility immediately through Wire updates and resets', async () => {
     rows.clear();
     const service = new AppSettingsService(new SettingsStore(db, appSettingsContributions));
@@ -241,6 +266,22 @@ describe('SettingsStore contributions', () => {
     await expect(settings.get('theme')).resolves.toBe('emdark');
   });
 
+  it('persists named themes and defaults legacy system mode to the built-in light theme', async () => {
+    rows.set('theme', JSON.stringify(null));
+    const settings = new SettingsStore(db, appSettingsContributions);
+    await expect(settings.get('theme')).resolves.toBe('emlight');
+    for (const theme of [
+      'emdark-plus',
+      'emsolarized-light',
+      'emsolarized-dark',
+      'emlight-plus',
+    ] as const) {
+      await settings.update('theme', theme);
+      const reopened = new SettingsStore(db, appSettingsContributions);
+      await expect(reopened.get('theme')).resolves.toBe(theme);
+    }
+  });
+
   it('treats a single value field as a setting delta, not a storage envelope', async () => {
     const valueContribution = defineSettingsContribution({
       key: 'browserPreview',
@@ -264,7 +305,7 @@ describe('SettingsStore contributions', () => {
 
     await expect(settings.getWithMeta('theme')).resolves.toEqual({
       value: 'emdark',
-      defaults: null,
+      defaults: getDefaultForKey('theme'),
       overrides: {},
     });
   });

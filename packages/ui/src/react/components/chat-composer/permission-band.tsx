@@ -16,7 +16,6 @@ import { cx } from '@styles/utilities/cx';
 import { ShieldAlertIcon } from 'lucide-react';
 import * as React from 'react';
 import { SplitButton, type SplitButtonOption } from '@/react/primitives/split-button';
-import { composerThemeScope } from './composer-contract.css';
 import * as styles from './permission-band.css';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -112,7 +111,6 @@ export function PermissionBand({
         size="xs"
         variant="secondary"
         className={styles.bandAction}
-        menuClassName={composerThemeScope}
       />
     </div>
   );

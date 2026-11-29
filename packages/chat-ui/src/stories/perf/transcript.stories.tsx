@@ -90,7 +90,7 @@ function PerfHost(props: { count: number; label: string; height?: number; rich?:
         style={{
           width: '640px',
           height: `${props.height ?? 700}px`,
-          border: '1px solid #e2e8f0',
+          border: '1px solid var(--em-border)',
           'border-radius': '8px',
           overflow: 'hidden',
         }}
@@ -101,7 +101,7 @@ function PerfHost(props: { count: number; label: string; height?: number; rich?:
         style={{
           'margin-top': '12px',
           padding: '12px',
-          background: '#f1f5f9',
+          background: 'var(--em-background-1)',
           'border-radius': '6px',
           'font-size': '12px',
           'white-space': 'pre-wrap',

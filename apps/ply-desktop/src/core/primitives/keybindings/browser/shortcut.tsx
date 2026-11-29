@@ -10,16 +10,16 @@ import { keyboardLayoutService } from './keyboard-layout-service';
 type ShortcutVariant = 'text' | 'badge' | 'keycaps';
 
 const KEYCAP_KBD_BASE_CLASS =
-  'h-5 min-w-5 shrink-0 rounded px-1 text-[11px] font-medium leading-none text-current';
+  'h-5 min-w-5 shrink-0 rounded px-1 text-tiny font-medium leading-none text-current';
 
 const KEYCAP_KBD_CLASS = cn(
   KEYCAP_KBD_BASE_CLASS,
-  'border-border/60 bg-background-secondary shadow-[inset_0_-1px_0_rgba(255,255,255,0.05)]',
+  'border-border/60 bg-background-secondary shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--em-foreground)_5%,transparent)]',
   // Primary action buttons (Create, Save, etc.). Primary buttons opt in via data-variant="primary".
-  'in-data-[variant=primary]:border-primary-button-foreground/22 in-data-[variant=primary]:bg-primary-button-foreground/16 in-data-[variant=primary]:shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]',
-  'in-data-[slot=combobox-trigger]:border-border/50 in-data-[slot=combobox-trigger]:bg-background-secondary in-data-[slot=combobox-trigger]:shadow-[inset_0_-1px_0_rgba(255,255,255,0.05)]',
+  'in-data-[variant=primary]:border-primary-button-foreground/22 in-data-[variant=primary]:bg-primary-button-foreground/16 in-data-[variant=primary]:shadow-[inset_0_1px_0_color-mix(in_srgb,var(--em-primary-button-foreground)_10%,transparent)]',
+  'in-data-[slot=combobox-trigger]:border-border/50 in-data-[slot=combobox-trigger]:bg-background-secondary in-data-[slot=combobox-trigger]:shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--em-foreground)_5%,transparent)]',
   'in-data-[slot=tooltip-content]:border-background/20 in-data-[slot=tooltip-content]:bg-background/15 in-data-[slot=tooltip-content]:text-background in-data-[slot=tooltip-content]:shadow-none',
-  'in-data-[slot=dropdown-menu-item]:border-border/50 in-data-[slot=dropdown-menu-item]:bg-background-secondary in-data-[slot=dropdown-menu-item]:shadow-[inset_0_-1px_0_rgba(255,255,255,0.05)]'
+  'in-data-[slot=dropdown-menu-item]:border-border/50 in-data-[slot=dropdown-menu-item]:bg-background-secondary in-data-[slot=dropdown-menu-item]:shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--em-foreground)_5%,transparent)]'
 );
 
 interface ShortcutProps {

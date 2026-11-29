@@ -416,8 +416,14 @@ function TabSwitchHarness(args: HarnessArgs) {
               onClick={() => mountView(i())}
               style={{
                 padding: '4px 12px',
-                background: activeIndex() === i() ? '#2563eb' : '#e5e7eb',
-                color: activeIndex() === i() ? '#ffffff' : '#111827',
+                background:
+                  activeIndex() === i()
+                    ? 'var(--em-primary-button-background)'
+                    : 'var(--em-background-2)',
+                color:
+                  activeIndex() === i()
+                    ? 'var(--em-primary-button-foreground)'
+                    : 'var(--em-foreground)',
                 border: 'none',
                 'border-radius': '6px',
                 cursor: 'pointer',
@@ -428,7 +434,13 @@ function TabSwitchHarness(args: HarnessArgs) {
             </button>
           )}
         </For>
-        <code style={{ 'font-size': '11px', color: '#9ca3af', 'margin-left': '8px' }}>
+        <code
+          style={{
+            'font-size': '11px',
+            color: 'var(--em-foreground-passive)',
+            'margin-left': '8px',
+          }}
+        >
           mode={args.overlapMode ? 'legacyOverlap' : 'setModel'} · switchMs=
           {args.switchIntervalMs} · streaming={String(args.streaming)} · autoThrash=
           {String(args.autoThrash)} · sharedMessageId={String(args.sharedMessageId)}
@@ -440,8 +452,8 @@ function TabSwitchHarness(args: HarnessArgs) {
         fallback={(err, reset) => (
           <div
             style={{
-              background: '#fef2f2',
-              border: '1px solid #fca5a5',
+              background: 'var(--em-background-error)',
+              border: '1px solid var(--em-border-error)',
               padding: '8px 12px',
               'border-radius': '6px',
               display: 'flex',
@@ -449,8 +461,8 @@ function TabSwitchHarness(args: HarnessArgs) {
               'align-items': 'baseline',
             }}
           >
-            <strong style={{ color: '#dc2626' }}>ErrorBoundary caught:</strong>
-            <code style={{ 'font-size': '11px', color: '#7f1d1d' }}>
+            <strong style={{ color: 'var(--em-foreground-error)' }}>ErrorBoundary caught:</strong>
+            <code style={{ 'font-size': '11px', color: 'var(--em-foreground-error)' }}>
               {String((err as Error)?.message ?? err)}
             </code>
             <button
@@ -465,8 +477,8 @@ function TabSwitchHarness(args: HarnessArgs) {
         <Show when={capturedErrors().length > 0}>
           <div
             style={{
-              background: '#fef2f2',
-              border: '1px solid #fca5a5',
+              background: 'var(--em-background-error)',
+              border: '1px solid var(--em-border-error)',
               padding: '8px 12px',
               'border-radius': '6px',
             }}
@@ -479,7 +491,7 @@ function TabSwitchHarness(args: HarnessArgs) {
                 'margin-bottom': '6px',
               }}
             >
-              <strong style={{ color: '#dc2626' }}>
+              <strong style={{ color: 'var(--em-foreground-error)' }}>
                 Errors captured ({capturedErrors().length}):
               </strong>
               <button
@@ -495,7 +507,7 @@ function TabSwitchHarness(args: HarnessArgs) {
                   style={{
                     'font-size': '11px',
                     'font-family': 'monospace',
-                    color: '#7f1d1d',
+                    color: 'var(--em-foreground-error)',
                     padding: '2px 0',
                     'white-space': 'pre-wrap',
                   }}
@@ -729,16 +741,21 @@ function SendAndPinHarness() {
           style={{
             padding: '6px 14px',
             'border-radius': '6px',
-            border: '1px solid #ccc',
-            background: '#0070f3',
-            color: '#fff',
+            border: '1px solid var(--em-border)',
+            background: 'var(--em-primary-button-background)',
+            color: 'var(--em-primary-button-foreground)',
             cursor: 'pointer',
             'font-size': '13px',
           }}
         >
           Send message
         </button>
-        <span style={{ 'font-size': '12px', color: pinned() ? '#e55' : '#888' }}>
+        <span
+          style={{
+            'font-size': '12px',
+            color: pinned() ? 'var(--em-foreground-error)' : 'var(--em-foreground-passive)',
+          }}
+        >
           {pinned() ? 'pinTop active — message held at top' : 'tail mode (follow newest)'}
         </span>
       </div>
@@ -747,7 +764,7 @@ function SendAndPinHarness() {
           position: 'relative',
           width: '640px',
           height: '480px',
-          border: '1px solid #e5e7eb',
+          border: '1px solid var(--em-background-2)',
           'border-radius': '8px',
           overflow: 'hidden',
         }}

@@ -37,6 +37,8 @@ export interface WorkflowAttempt {
   /** Staged before invoking resume, consumed atomically with its next outcome. */
   pendingEvent?: ResumeEvent;
   consumedEvents: ResumeEvent[];
+  /** Persist the stop before touching the authoring host, so recovery cannot apply a late draft. */
+  requirementAnalysisStop?: { requestId: string; intent: 'interrupt' | 'finish' };
   retireOnCancel?: boolean;
   restoreAttemptId?: string;
   failure?: WorkflowFailure;

@@ -28,7 +28,7 @@
 - newly created task branches use `git worktree add --no-track`; the selected base ref is a
   starting point, not the branch's upstream
 - gitignored files named in `preservePatterns` are copied from the repository into the new
-  worktree as a durable background step, using copy-on-write (`cp -c` on APFS,
+  worktree as a durable background step, using copy-on-write (`/bin/cp -c` on macOS,
   `--reflink=auto` on Linux) with a plain-copy fallback; nothing is copied without
   configured patterns
 - there are no built-in preserve defaults: the `.env` family is no longer copied
@@ -48,37 +48,20 @@
 - From the Requirements sidebar, open the requirement intake window and enter an idea or a full
   public document URL. Select a baseline branch in each participating repository.
 - Submission starts an isolated, read-only analysis. It prepares a title, a brief
-  goal, and a repository-specific integration branch name. Previewing or cancelling
-  creates no requirement, branch, or worktree.
-- Confirmation uses the reviewed baseline commits and template version. The brief
-  retains the supplied content (extracted text for a public URL) for later workflow
-  stages, separately from the generated goal. For private documents, paste the text.
+  goal, and a `YYMMDD-<category>-<slug>` integration branch name that does not
+  conflict with known refs or an existing requirement in that repository. Previewing
+  or cancelling creates no requirement, branch, or worktree.
+- Confirmation uses the reviewed baseline commits and template version. The latest
+  requirement template retains the original input separately from the generated goal.
+  Preview can summarize anonymously readable public pages; for private documents,
+  paste the relevant text. Full requirements research is started separately after creation.
+  The simplified development template skips intake analysis.
 
-## Legacy orchestrated requirement submissions
+## 历史项目编排
 
-- Use the application-wide Requirements view, not the project task page. Select the
-  project and its original Git branch, then submit a description or a public HTTP(S)
-  link. The source reference records whether the branch is local or remote; it does
-  not change when the project's default branch changes.
-- A background naming Agent analyzes the text before saving the independent requirement.
-  The Requirements view shows the analysis and its result or retry. The Agent
-  does not receive the repository checkout, requires a verified read-only or
-  planning permission mode, and stops instead of approving tool permission requests.
-  Public links are read without browser credentials or scripts; for private or
-  client-rendered pages that cannot be read, paste the relevant description instead.
-- The app validates the Agent's title and slug, then suggests
-  `YYMMDD-<category>-<slug>` using the desktop's local date at submission.
-  Default categories are `feat` (idea), `spec` (document), `fix` (bug), and `task`
-  (custom template); template `branchPrefix` overrides the category. Submission does not
-  create a task, a branch, or a worktree.
-- A workflow node becomes its own project task when first opened or started. The first
-  node creates a worktree from the saved source branch without pushing it; later nodes in
-  that requirement reuse the checkout so they can see work that has not been committed.
-  If the saved branch is unavailable at initial creation, do not substitute another branch.
-- Requirements and their node links live in the desktop SQLite database.
-  `.ply/orchestration.json` holds only workflow templates, roles, and execution defaults.
-  Deleting a requirement does not delete project tasks or Git data, and removing a task
-  or worktree does not delete its parent requirement.
+- 项目设置不再配置编排模板、角色或执行默认值；请使用全局「设置 → 流程编排」和需求工作台。
+- 需求工作台保留桌面 SQLite 中已有的需求、节点产出与有效任务链接，不再接受旧式提交或派发节点。
+- 应用不再读取或写入已有的 `.ply/orchestration.json`，也不会自动删除它或派生的任务与工作树。
 
 ## `.emdash.json`
 
@@ -110,6 +93,26 @@ Host-level defaults (`shellSetup`, `worktreeRoot`, `tmux`) live in the host-sett
 runtime (`packages/core/src/runtimes/host-settings/`), stored as a JSON file in the
 host's emdash data directory and editable from the machines/system settings UI.
 Precedence is per-project DB override, then host settings, then app defaults.
+
+## Reuse `vendor` in new worktrees on macOS
+
+1. Populate `vendor/` in the project's main checkout once. The source checkout and target
+   branches should ignore `/vendor/` in Git, rather than track its contents.
+2. Add `vendor` as a line in **Project Settings → Preserve patterns**, or append
+   `"vendor"` to `preservePatterns` in the main checkout's `.emdash.json`. Use the directory
+   itself, not `vendor/**`. The personal list replaces the team list, so include any other
+   patterns you still need when editing it.
+3. Keep the main checkout and worktrees on the same APFS volume to get CoW. ply uses the
+   macOS system copy tool regardless of `PATH`; across volumes or when cloning is unavailable,
+   files can still be copied normally. Editing a cloned file does not change the source file.
+4. Make `scripts.prepare` (or the existing initialization script) skip initialization only
+   when the copied dependencies are valid for the target checkout. For example, write a stamp
+   inside `vendor/` after a successful install and compare it against the current dependency
+   inputs (manifests, lockfiles, and toolchain where relevant). Rebuild on a missing or mismatched
+   stamp; the existence of the directory alone is not enough when branches differ.
+
+The background copy runs for new worktrees, and activation waits for it to settle before running
+`prepare`. ply does not modify or automatically skip project scripts.
 
 ## Rules
 

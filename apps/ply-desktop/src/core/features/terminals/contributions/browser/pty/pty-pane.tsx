@@ -55,7 +55,6 @@ type Props = {
   readOnly?: boolean;
   attachments: TerminalAttachmentTarget;
   workspaceId: string;
-  themeOverride?: SessionTheme['override'];
   /** Overrides only the bottom of xterm's otherwise uniform internal padding. */
   paddingBottom?: number;
   onActivity?: () => void;
@@ -174,7 +173,6 @@ const PtyPaneInner = forwardRef<{ focus: () => void }, Props>(
       readOnly = false,
       attachments,
       workspaceId,
-      themeOverride,
       paddingBottom,
       onActivity,
       onFirstMessage,
@@ -238,7 +236,7 @@ const PtyPaneInner = forwardRef<{ focus: () => void }, Props>(
       [pty, readOnly, attachments, workspaceId]
     );
 
-    const theme: SessionTheme = { override: themeOverride, paddingBottom };
+    const theme: SessionTheme = { paddingBottom };
 
     const handleSystemPaste = useCallback<PasteFromClipboardHandler>(
       ({ focus, sendInput }) => {
@@ -377,19 +375,18 @@ const PtyPaneInner = forwardRef<{ focus: () => void }, Props>(
 
     return (
       <div
-        className={cn('terminal-pane flex h-full w-full min-w-0 bg', className)}
+        className={cn('terminal-pane flex h-full w-full min-w-0 bg-(--xterm-bg)', className)}
         style={{
           width: '100%',
           height: '100%',
           minHeight: 0,
           boxSizing: 'border-box',
-          backgroundColor: themeOverride?.background ?? 'var(--em-surface)',
         }}
       >
         <div
           ref={setContainerRef}
           data-terminal-container
-          className={cn(themeOverride?.background ? '' : 'bg-(--em-surface)')}
+          className="bg-(--xterm-bg)"
           style={{
             width: '100%',
             height: '100%',

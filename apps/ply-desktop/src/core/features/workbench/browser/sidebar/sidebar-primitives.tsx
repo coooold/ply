@@ -82,7 +82,7 @@ export function SidebarFooterButton({
             aria-pressed={pressed}
             isActive={pressed ?? isActive}
             onClick={onClick}
-            className="size-8 shrink-0 justify-center p-0"
+            className="h-8 min-w-0 max-w-8 flex-1 justify-center p-0"
           >
             {children}
           </SidebarMenuButton>

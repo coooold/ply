@@ -29,7 +29,7 @@ export function UseTemplateButton({ open, onOpenChange, onSelect }: UseTemplateB
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end" className="w-80">
         <DropdownMenu.Group>
-          <DropdownMenu.Label className="px-2 py-1 text-[11px] tracking-wider uppercase">
+          <DropdownMenu.Label className="px-2 py-1 text-tiny tracking-wider uppercase">
             Templates
           </DropdownMenu.Label>
           {emptyStateAutomationTemplates.map((template) => (

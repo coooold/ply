@@ -1,3 +1,5 @@
+import { DEFAULT_THEME_ID } from '@ply/theme/manifest';
+import { getResolvedTheme } from '@ply/theme/resolved';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { Box } from '@/react/primitives/box';
@@ -16,18 +18,20 @@ export default meta;
 
 type Story = StoryObj;
 
+const sampleColors = getResolvedTheme(DEFAULT_THEME_ID).cssVars;
+
 const sampleSvg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">
   <defs>
     <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3b82f6"/>
-      <stop offset="1" stop-color="#a855f7"/>
+      <stop offset="0" stop-color="${sampleColors['--em-primary-button-background']}"/>
+      <stop offset="1" stop-color="${sampleColors['--em-background-info']}"/>
     </linearGradient>
   </defs>
   <rect width="640" height="400" fill="url(#g)" rx="16"/>
-  <circle cx="180" cy="160" r="70" fill="#fbbf24"/>
-  <rect x="330" y="90" width="200" height="140" fill="#ffffff" opacity="0.85" rx="12"/>
-  <text x="320" y="330" font-size="28" font-family="sans-serif" fill="#ffffff" text-anchor="middle">
+  <circle cx="180" cy="160" r="70" fill="${sampleColors['--em-foreground-warning']}"/>
+  <rect x="330" y="90" width="200" height="140" fill="${sampleColors['--em-primary-button-foreground']}" opacity="0.85" rx="12"/>
+  <text x="320" y="330" font-size="28" font-family="sans-serif" fill="${sampleColors['--em-primary-button-foreground']}" text-anchor="middle">
     640 x 400 sample image
   </text>
 </svg>`;

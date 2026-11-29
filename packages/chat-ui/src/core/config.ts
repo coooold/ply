@@ -1,24 +1,11 @@
 /**
- * config — single source of truth for chat-ui typography and chip geometry.
- *
- * Exports:
- *   ChatConfig     — the one object a host provides (or omits to use defaults).
- *   DEFAULT_CONFIG — the only fallback; all values match today's hard-coded
- *                    constants so a host that omits `config` gets identical output.
- *   ResolvedTheme  — output of buildChatTheme; consumed by ThemeContext/MeasureCtx.
- *   buildChatTheme — derives ResolvedTheme from ChatConfig, call once at creation.
- *
- * Colors / font-family / radii are intentionally excluded from ChatConfig.
- * They remain CSS-themed via the :where() defaults in styles/theme.css.ts and
- * the .emlight/.emdark host override in chat-theme.css so that host apps can
- * rebind them without inline-style specificity fighting class-based overrides.
- * Only the measurement-coupled vars (--chat-type-*, --chat-ic-pad-*) are emitted
- * inline at runtime so they can be driven by the runtime config.
- *
- * Prose geometry (list indent, blockquote indent, etc.) and row-level metrics
- * (row height, row inset) are fixed constants colocated with the code that owns
- * them — see prose/geometry.ts and engine/row-metrics.ts.
+ * Shared chat typography is selected from the built-in appearance.
+ * Both CSS and the pretext measurement engine consume the same resolved
+ * typography metrics and chip geometry.
  */
+
+import { DEFAULT_THEME_ID, type ThemeId } from '@ply/theme/manifest';
+import { getResolvedTheme } from '@ply/theme/resolved';
 
 // ── VariantMetrics + FontConfig (measurement-side types) ──────────────────────
 //
@@ -124,8 +111,8 @@ export type ChatConfig = {
 
 /**
  * Output of buildChatTheme — provided via ThemeContext and threaded into every
- * MeasureCtx.theme. Resolved once per ChatRoot mount; theme changes require a
- * full remount.
+ * MeasureCtx.theme. ChatRoot updates the snapshot and invalidates measurements
+ * when the selected theme changes typography.
  */
 export type ResolvedTheme = {
   config: ChatConfig;
@@ -148,33 +135,63 @@ export type ResolvedTheme = {
  * previously hard-coded constants scattered across tokens.ts, metrics.ts, and
  * core/theme.ts. A host that does not pass a custom config gets this.
  */
-export const DEFAULT_CONFIG: ChatConfig = {
-  fonts: {
-    sans: ['Inter Variable', 'sans-serif'],
-    mono: ['JetBrains Mono Variable', 'JetBrains Mono', 'Menlo', 'Monaco', 'monospace'],
-  },
-  roles: {
-    body: { family: 'sans', size: 14, weight: 400, lineHeight: 20 },
-    'body-bold': { family: 'sans', size: 14, weight: 600, lineHeight: 20 },
-    'body-italic': { family: 'sans', size: 14, weight: 400, lineHeight: 20, style: 'italic' },
-    'body-link': { family: 'sans', size: 14, weight: 400, lineHeight: 20 },
-    h1: { family: 'sans', size: 20, weight: 600, lineHeight: 28 },
-    h2: { family: 'sans', size: 17, weight: 600, lineHeight: 25 },
-    h3: { family: 'sans', size: 14, weight: 600, lineHeight: 22 },
-    'inline-code': { family: 'mono', size: 12, weight: 400, lineHeight: 20 },
-    mention: { family: 'sans', size: 12, weight: 400, lineHeight: 20 },
-    code: { family: 'mono', size: 13, weight: 400, lineHeight: 20 },
-    'code-lang': { family: 'sans', size: 11, weight: 500, lineHeight: 16 },
-  },
-  chips: {
-    inlineCodePadX: 6,
-    inlineCodePadY: 2,
-    mentionPadX: 4,
-    mentionPadY: 2,
-    mentionIconW: 12,
-    mentionIconGap: 4,
-  },
-};
+/** Use the same theme typography for DOM text and pretext measurements. */
+export function chatConfigForTheme(themeId: ThemeId): ChatConfig {
+  const { sansFamily, monoFamily, sizes } = getResolvedTheme(themeId).typography;
+  const bodyHeight = Math.round((sizes.base * 20) / 14);
+  return {
+    fonts: { sans: [sansFamily], mono: [monoFamily] },
+    roles: {
+      body: { family: 'sans', size: sizes.base, weight: 400, lineHeight: bodyHeight },
+      'body-bold': { family: 'sans', size: sizes.base, weight: 600, lineHeight: bodyHeight },
+      'body-italic': {
+        family: 'sans',
+        size: sizes.base,
+        weight: 400,
+        lineHeight: bodyHeight,
+        style: 'italic',
+      },
+      'body-link': { family: 'sans', size: sizes.base, weight: 400, lineHeight: bodyHeight },
+      h1: { family: 'sans', size: sizes.xl, weight: 600, lineHeight: Math.round(sizes.xl * 1.4) },
+      h2: {
+        family: 'sans',
+        size: sizes.lg,
+        weight: 600,
+        lineHeight: Math.round((sizes.lg * 25) / 17),
+      },
+      h3: {
+        family: 'sans',
+        size: sizes.base,
+        weight: 600,
+        lineHeight: Math.round((sizes.base * 22) / 14),
+      },
+      'inline-code': { family: 'mono', size: sizes.xs, weight: 400, lineHeight: bodyHeight },
+      mention: { family: 'sans', size: sizes.xs, weight: 400, lineHeight: bodyHeight },
+      code: {
+        family: 'mono',
+        size: sizes.sm,
+        weight: 400,
+        lineHeight: Math.round((sizes.sm * 20) / 13),
+      },
+      'code-lang': {
+        family: 'sans',
+        size: sizes.tiny,
+        weight: 500,
+        lineHeight: Math.round((sizes.tiny * 16) / 11),
+      },
+    },
+    chips: {
+      inlineCodePadX: 6,
+      inlineCodePadY: 2,
+      mentionPadX: 4,
+      mentionPadY: 2,
+      mentionIconW: 12,
+      mentionIconGap: 4,
+    },
+  };
+}
+
+export const DEFAULT_CONFIG = chatConfigForTheme(DEFAULT_THEME_ID);
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -231,7 +248,7 @@ export function toFontConfig(config: ChatConfig): FontConfig {
  * contract shape in styles/theme.css.ts — TypeScript enforces this in ChatRoot
  * via `vars[k as ThemeVarKey]` lookups.
  *
- * Colors, radii, and font-family vars are excluded: they stay CSS-class-themed.
+ * Colors and radii are CSS-themed.
  */
 export type ThemeVarKey =
   | 'typeBodyFontFamily'
@@ -374,7 +391,7 @@ export function toThemeVars(config: ChatConfig): Record<ThemeVarKey, string> {
 /**
  * Derive a ResolvedTheme from a ChatConfig. Call once at app creation time.
  * The result is passed as `theme` to ChatRoot (or stored as DEFAULT_THEME).
- * Theme changes require a full ChatRoot remount.
+ * A mounted ChatRoot consumes the current snapshot through ChatContext.
  */
 export function buildChatTheme(config: ChatConfig = DEFAULT_CONFIG): ResolvedTheme {
   return {

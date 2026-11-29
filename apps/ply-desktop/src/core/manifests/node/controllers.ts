@@ -11,7 +11,10 @@ import {
   type ContractImpl,
   type Controller,
 } from '@ply/wire/rpc';
+import { GeneralAgentTaskError } from '@core/features/agents/api/general-agent-task';
 import { createAgentOperations } from '@core/features/agents/node/controller';
+import { createGeneralAgentTaskRunner } from '@core/features/agents/node/general-agent-task';
+import { createGeneralAgentTaskProbe } from '@core/features/agents/node/general-agent-task-probe';
 import { createAgentsWireController } from '@core/features/agents/node/wire-controller';
 import type { AutomationsService } from '@core/features/automations/api/node/automations-service';
 import { createAutomationsWireController } from '@core/features/automations/node/wire-controller';
@@ -38,7 +41,10 @@ import type { PromptLibraryService } from '@core/features/library/node/prompt-li
 import { createPromptLibraryWireController } from '@core/features/library/node/wire-controller';
 import { createMachinesWireController } from '@core/features/machines/node/wire-controller';
 import { createMcpWireController } from '@core/features/mcp/node/wire-controller';
-import { notifyRequirementsChanged } from '@core/features/orchestration/api/node/requirement-events';
+import {
+  notifyRequirementsChanged,
+  requirementAnalysisProgressEvents,
+} from '@core/features/orchestration/api/node/requirement-events';
 import type { WorkflowState } from '@core/features/orchestration/api/workflow-state';
 import { createRequirementDocumentSaver } from '@core/features/orchestration/node/delivery/requirement-documents';
 import { createWorkbenchDeliveryService } from '@core/features/orchestration/node/delivery/workbench-delivery-service';
@@ -47,7 +53,8 @@ import { createPrivateIntegrationWorkspaces } from '@core/features/orchestration
 import { createReadonlyWorkbenchAuthoring } from '@core/features/orchestration/node/host/authoring';
 import { createDesktopWorkbenchHost } from '@core/features/orchestration/node/host/desktop-host';
 import { createWorkflowPluginPolicy } from '@core/features/orchestration/node/plugin-policy';
-import { createRequirementAnalysisAgent } from '@core/features/orchestration/node/requirement-analysis-agent';
+import { createRequirementAnalysisProgress } from '@core/features/orchestration/node/requirement-analysis-progress';
+import { prepareAuthorizedCodexResearch } from '@core/features/orchestration/node/requirement-research-profile';
 import { createOrchestrationWireController } from '@core/features/orchestration/node/wire-controller';
 import { createWorkbenchRepository } from '@core/features/orchestration/node/workbench-repository';
 import { createWorkbenchService } from '@core/features/orchestration/node/workbench-service';
@@ -177,11 +184,47 @@ function controllerFromImpl<Defs extends ContractDefinitions>(
   return createController(contract, owner.impl);
 }
 
+function createDesktopGeneralTasks(
+  {
+    agentDependencies,
+    readUserShellEnvironment,
+    providerSettings,
+  }: Pick<
+    DesktopControllerContext,
+    'agentDependencies' | 'readUserShellEnvironment' | 'providerSettings'
+  >,
+  extra?: Omit<Parameters<typeof createGeneralAgentTaskRunner>[0], 'resolveProvider'>
+) {
+  return createGeneralAgentTaskRunner({
+    ...extra,
+    async resolveProvider(provider, signal) {
+      signal.throwIfAborted();
+      const manager = await agentDependencies.getDependencyManager();
+      if (!manager.success)
+        throw new GeneralAgentTaskError('AGENT_TASK_FAILED', '本机 Agent 依赖服务不可用。');
+      const binary = await manager.data.resolver.resolve({ id: provider }, { signal });
+      if (!binary.success)
+        throw new GeneralAgentTaskError(
+          'INVALID_CONFIG',
+          '所选 Agent 不可用，请在设置中检查安装路径。'
+        );
+      return {
+        file: binary.data.path,
+        env: {
+          ...(await readUserShellEnvironment()),
+          ...(await providerSettings.getItem(provider))?.env,
+        },
+      };
+    },
+  });
+}
+
 export const desktopNodeControllers = {
   orchestration: {
     create: ({
       db,
       appSettings,
+      agentDependencies,
       runtimes,
       hostIsReachable,
       workspaceIdentity,
@@ -236,6 +279,24 @@ export const desktopNodeControllers = {
         join(workbenchDataDirectory, 'private-integration')
       );
       const pluginPolicy = createWorkflowPluginPolicy(appSettings);
+      const analysisProgress = createRequirementAnalysisProgress(
+        ({ requirementId, attemptId, jobId }, preview) =>
+          requirementAnalysisProgressEvents.emit(requirementId, { attemptId, jobId, ...preview })
+      );
+      // Resolve the selected installation and provider environment exactly as configured in ply.
+      // Plugins only request host jobs; they never choose a binary, credentials or launch flags.
+      const getExecution = () => appSettings.getCurrent('generalAgentTask');
+      const runGeneralTask = createDesktopGeneralTasks(
+        { agentDependencies, readUserShellEnvironment, providerSettings },
+        {
+          async resolveCodexTools(input) {
+            const host = await runtimes.client(LOCAL_HOST_REF);
+            if (!host.success)
+              throw new GeneralAgentTaskError('SCOPE_DENIED', '无法核对本机文档工具授权。');
+            return prepareAuthorizedCodexResearch({ ...input, agentConfig: host.data.agentConfig });
+          },
+        }
+      );
       const host = createDesktopWorkbenchHost({
         allocateIntegration: privateTrees.allocate,
         db,
@@ -250,14 +311,12 @@ export const desktopNodeControllers = {
         getProviderEnv: async (id) => (await providerSettings.getItem(id))?.env,
         resolveRepository,
         authorDraft: createReadonlyWorkbenchAuthoring({
-          runtimes,
-          resolveRepository,
-          readProviderEnvironment: async () => ({
-            ...(await readUserShellEnvironment()),
-            ...(await providerSettings.getItem('codex'))?.env,
-          }),
+          getExecution,
           readApprovedRequirementTools: () =>
             pluginPolicy.readTextOverrides()['ply.requirements']?.researchMcpTools ?? '',
+          runGeneralTask,
+          resolveRepository,
+          progress: analysisProgress,
         }),
         inspectDelivery: delivery.inspect,
         onJobSettled: wake,
@@ -287,7 +346,8 @@ export const desktopNodeControllers = {
         rollback,
         pluginPolicy.isEnabled,
         pluginPolicy.readTextOverrides,
-        requirementDocuments.errorFor
+        requirementDocuments.errorFor,
+        analysisProgress.read
       );
       const stopWatchingPlugins = pluginPolicy.subscribe((previous, next) => {
         try {
@@ -300,6 +360,7 @@ export const desktopNodeControllers = {
       scope.add(async () => {
         stopWatchingPlugins();
         closing = true;
+        analysisProgress.dispose();
         workbench.dispose();
         await host.dispose();
         await Promise.allSettled(recovering.values());
@@ -308,14 +369,21 @@ export const desktopNodeControllers = {
       return createOrchestrationWireController(
         db,
         loadProject,
-        createRequirementAnalysisAgent(runtimes, { isolated: true }),
+        (task) => runGeneralTask({ ...task, execution: getExecution() }),
         workbench
       );
     },
   },
   agents: {
-    create: ({ agentDependencies, providerSettings, runtimes }) =>
+    create: ({ agentDependencies, providerSettings, runtimes, readUserShellEnvironment }) =>
       createAgentsWireController({
+        testGeneralTask: createGeneralAgentTaskProbe(
+          createDesktopGeneralTasks({
+            agentDependencies,
+            readUserShellEnvironment,
+            providerSettings,
+          })
+        ),
         operations: createAgentOperations({
           ...agentDependencies,
           providerOverrideSettings: providerSettings,

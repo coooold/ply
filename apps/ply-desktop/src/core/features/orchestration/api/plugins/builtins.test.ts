@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createBuiltinRegistry, createDefaultTemplate } from './builtins';
-import { bindRequirement, buildPlanGraph, lockTemplate, validateInitialTemplate } from './graph';
+import {
+  bindRequirement,
+  buildPlanGraph,
+  lockedTemplateSchema,
+  lockTemplate,
+  validateInitialTemplate,
+} from './graph';
 import {
   type AttemptContext,
   type GrantedHost,
@@ -297,11 +303,34 @@ describe('Markdown document nodes', () => {
 });
 
 describe('versioned static plugin catalog', () => {
-  it('has eleven native types and a separate legacy type; extensions register without scheduler changes', () => {
+  it('keeps previously locked legacy templates readable, but cannot lock them for execution', () => {
+    const historical = {
+      protocol: 1,
+      id: 'old-workflow',
+      version: '1',
+      title: '旧模板',
+      nodes: [
+        {
+          id: 'record',
+          type: 'ply.legacy',
+          version: '1.0.0',
+          config: { title: '旧节点', prompt: '完成工作', write: false, execution: null },
+          scope: {},
+          deps: [],
+          inputs: {},
+        },
+      ],
+    };
+
+    const parsed = lockedTemplateSchema.parse(historical);
+    expect(parsed).toEqual(historical);
+    expect(() => lockTemplate(createBuiltinRegistry(), parsed)).toThrow(/未安装/);
+  });
+
+  it('has eleven native types; extensions register without scheduler changes', () => {
     const registry = createBuiltinRegistry();
     const byType = new Set(registry.list().map(({ type }) => type));
-    expect(byType.has('ply.legacy')).toBe(true);
-    byType.delete('ply.legacy');
+    expect(byType.has('ply.legacy')).toBe(false);
     expect(byType.size).toBe(11);
     for (const type of ['ply.repo-task', 'ply.manual-acceptance']) {
       expect(registry.require(type, '2.0.0').manifest.version).toBe('2.0.0');

@@ -10,7 +10,7 @@ import { vars } from '@theme/core/contract/contract.css';
 // Applied to mention chip DOM elements in the serialized HTML representation.
 globalStyle('.mention-chip', {
   display: 'inline',
-  fontSize: '0.75rem',
+  fontSize: 'var(--em-text-xs)',
   fontWeight: 400,
   borderRadius: '0.125rem',
   paddingLeft: '0.25rem',
@@ -19,14 +19,14 @@ globalStyle('.mention-chip', {
   paddingBottom: '0.125rem',
   backgroundColor: vars.surfaceHover,
   color: vars.foreground,
-  boxShadow: '0 0 0 1px rgba(0,0,0,0.1)',
+  boxShadow: '0 0 0 1px var(--em-border)',
   verticalAlign: 'baseline',
 });
 
 // Applied to slash-command chip DOM elements in the serialized HTML representation.
 globalStyle('.slash-command-chip', {
   display: 'inline',
-  fontSize: '0.75rem',
+  fontSize: 'var(--em-text-xs)',
   fontWeight: 400,
   borderRadius: '0.125rem',
   paddingLeft: '0.25rem',
@@ -35,6 +35,6 @@ globalStyle('.slash-command-chip', {
   paddingBottom: '0.125rem',
   backgroundColor: vars.surfaceHover,
   color: vars.foreground,
-  boxShadow: '0 0 0 1px rgba(0,0,0,0.1)',
+  boxShadow: '0 0 0 1px var(--em-border)',
   verticalAlign: 'baseline',
 });

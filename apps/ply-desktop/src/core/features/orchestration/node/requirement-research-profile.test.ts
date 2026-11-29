@@ -1,33 +1,29 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { McpServer } from '@ply/core/primitives/mcp/api';
 import type { HostRuntimesClient } from '@ply/core/services/runtime-broker/api';
 import { ok } from '@ply/shared';
-import { parse } from 'smol-toml';
 import { describe, expect, it, vi } from 'vitest';
-import { prepareRequirementResearchProfile } from './requirement-research-profile';
+import { prepareAuthorizedCodexResearch } from './requirement-research-profile';
 
 const signal = new AbortController().signal;
 const processEnvironment = {};
 const listMcpForAgent = () => vi.fn<HostRuntimesClient['agentConfig']['listMcpForAgent']>();
 
-describe('需求调研专用 Codex 配置', () => {
-  it('同时要求节点授权、实时授权及已启用配置，且不继承其它本地可执行工具', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'ply-research-profile-test-'));
-    const login = join(root, 'login');
-    await mkdir(login);
-    await writeFile(
-      join(login, 'auth.json'),
-      JSON.stringify({ OPENAI_API_KEY: 'fixture-api-key' })
-    );
-    await writeFile(
-      join(login, 'config.toml'),
-      [
-        'model = "should-not-be-inherited"',
-        '[mcp_servers.docs]',
-        'disabled_tools = ["native_disabled"]',
-      ].join('\n')
-    );
+describe('通用 Codex 任务的文档工具授权', () => {
+  it('仅传入三方交集且认证头不上命令参数，不读取或更改 OAuth 文件', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ply-native-research-test-'));
+    const auth = '{"tokens":{"refresh_token":"fixture-not-a-real-login"}}\n';
+    const config = [
+      'model = "not-forwarded"',
+      '[mcp_servers.docs]',
+      'enabled_tools = ["read", "revoked"]',
+      'disabled_tools = ["native_denied"]',
+      '[mcp_servers.disabled]',
+      'enabled = false',
+    ].join('\n');
     const list = listMcpForAgent().mockResolvedValue(
       ok({
         servers: [
@@ -35,146 +31,261 @@ describe('需求调研专用 Codex 配置', () => {
             name: 'docs',
             transport: 'http',
             url: 'https://docs.invalid/mcp',
-            headers: { Authorization: 'Bearer not-for-prompt' },
+            headers: { Authorization: 'Bearer fixture-header-secret' },
+            providers: ['codex'],
+          },
+          {
+            name: 'stdio',
+            transport: 'stdio',
+            command: '-fixture-cmd',
+            args: ['fixture-secret-argument'],
+            env: { AUTH: 'fixture-secret-variable' },
+            providers: ['codex'],
+          },
+          {
+            name: 'query',
+            transport: 'http',
+            url: 'https://docs.invalid/mcp?auth=fixture-secret-query',
             providers: ['codex'],
           },
           {
             name: 'disabled',
-            transport: 'stdio',
-            command: 'false',
-            enabled: false,
+            transport: 'http',
+            url: 'https://docs.invalid/disabled',
             providers: ['codex'],
           },
-          { name: 'other', transport: 'stdio', command: 'false', providers: ['codex'] },
+          {
+            name: 'not_locked',
+            transport: 'http',
+            url: 'https://docs.invalid/skip',
+            providers: ['codex'],
+          },
         ],
       })
     );
     try {
-      const profile = await prepareRequirementResearchProfile({
+      await writeFile(join(root, 'auth.json'), auth);
+      await writeFile(join(root, 'config.toml'), config);
+      const tools = await prepareAuthorizedCodexResearch({
         agentConfig: { listMcpForAgent: list },
         mcpTools:
-          'docs:read_document\ndocs:write_document\ndocs:native_disabled\ndisabled:read_document',
+          'docs:read\ndocs:revoked\ndocs:native_denied\nstdio:read\nquery:read\ndisabled:read',
         currentMcpTools:
-          'docs:read_document\ndocs:native_disabled\ndisabled:read_document\nother:retrieve',
+          'docs:read\ndocs:native_denied\nstdio:read\nquery:read\ndisabled:read\nnot_locked:read',
         signal,
         processEnvironment,
-        providerEnvironment: { OPENAI_BASE_URL: 'https://model.invalid/v1' },
-        sourceHome: login,
+        sourceHome: root,
       });
-      try {
-        const home = profile.env.CODEX_HOME;
-        expect(home).not.toBe(login);
-        expect(profile.env.CODEX_CONFIG).toBe('{}');
-        expect(profile.env.DEFAULT_AUTH_REQUEST).toBe('');
-        expect((await stat(home)).mode & 0o077).toBe(0);
-        await expect(stat(join(home, 'auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
-        expect(profile.env.OPENAI_API_KEY).toBe('fixture-api-key');
-        expect(profile.env.OPENAI_BASE_URL).toBe('https://model.invalid/v1');
-        expect((await stat(join(home, 'config.toml'))).mode & 0o077).toBe(0);
-        const config = parse(await readFile(join(home, 'config.toml'), 'utf8'));
-        expect(config.model).toBe('should-not-be-inherited');
-        expect(config).toEqual(
-          expect.objectContaining({
-            approval_policy: 'never',
-            sandbox_mode: 'read-only',
-            web_search: 'disabled',
-            features: expect.objectContaining({
-              apps: false,
-              shell_tool: false,
-              unified_exec: false,
-              plugins: false,
-            }),
-            mcp_servers: {
-              docs: {
-                enabled: true,
-                enabled_tools: ['read_document'],
-                url: 'https://docs.invalid/mcp',
-                http_headers: { Authorization: 'Bearer not-for-prompt' },
-              },
-            },
-          })
-        );
-        expect(profile.availability).toContain('docs:read_document');
-        expect(profile.availability).toContain('当前设置未授权的工具不会使用：docs:write_document');
-        expect(profile.availability).not.toContain('not-for-prompt');
-      } finally {
-        await profile.dispose();
-      }
-      await expect(stat(profile.env.CODEX_HOME)).rejects.toMatchObject({ code: 'ENOENT' });
+      const argumentName = Object.keys(tools.env)[0];
+      expect(argumentName).toMatch(/^PLY_CODEX_MCP_HEADER_[A-F0-9]{32}_1$/u);
+      expect(tools.env).toEqual({ [argumentName]: 'Bearer fixture-header-secret' });
+      expect(tools.config).toEqual({
+        mcp_servers: {
+          docs: {
+            enabled: true,
+            enabled_tools: ['read'],
+            url: 'https://docs.invalid/mcp',
+            env_http_headers: { Authorization: argumentName },
+          },
+        },
+      });
+      expect(tools.approvedToolCount).toBe(1);
+      expect(tools.availability).toContain('docs:read');
+      expect(tools.availability).not.toContain('fixture-');
+      expect(JSON.stringify(tools.config)).not.toContain('fixture-');
+      expect(await readFile(join(root, 'config.toml'), 'utf8')).toBe(config);
+      expect(await readFile(join(root, 'auth.json'), 'utf8')).toBe(auth);
       expect(list).toHaveBeenCalledExactlyOnceWith({ providerId: 'codex' }, { signal });
     } finally {
       await rm(root, { force: true, recursive: true });
     }
   });
 
-  it('不能确认企业模型接收方时不枚举工具或启动模型', async () => {
-    const list = listMcpForAgent();
-    await expect(
-      prepareRequirementResearchProfile({
-        agentConfig: { listMcpForAgent: list },
-        mcpTools: 'docs:read_document',
-        currentMcpTools: 'docs:read_document',
-        providerEnvironment: { CODEX_CONFIG: '{"model_provider":"custom"}' },
-        processEnvironment,
-        signal,
+  it('默认使用即将启动的账号 HOME，并对无效权限配置采取拒绝', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'ply-native-research-home-'));
+    const config = join(home, '.codex', 'config.toml');
+    const list = listMcpForAgent().mockResolvedValue(
+      ok({
+        servers: [
+          {
+            name: 'docs',
+            transport: 'http',
+            url: 'https://docs.invalid/mcp',
+            providers: ['codex'],
+          },
+        ],
       })
-    ).rejects.toThrow('未向其他服务发送需求');
-    expect(list).not.toHaveBeenCalled();
+    );
+    const input = {
+      agentConfig: { listMcpForAgent: list },
+      mcpTools: 'docs:read',
+      currentMcpTools: 'docs:read',
+      signal,
+      providerEnvironment: { HOME: home },
+      processEnvironment: {},
+    };
+    try {
+      await mkdir(join(home, '.codex'));
+      await writeFile(config, '[mcp_servers.docs]\nenabled_tools = "malformed"');
+      await expect(prepareAuthorizedCodexResearch(input)).resolves.toMatchObject({
+        approvedToolCount: 0,
+        config: { mcp_servers: {} },
+      });
+      await writeFile(config, 'mcp_servers = "malformed test-fixture"');
+      await expect(prepareAuthorizedCodexResearch(input)).rejects.toMatchObject({
+        code: 'SCOPE_DENIED',
+        message: '无法核对 Codex 文档工具授权，未发送需求内容。',
+      });
+      await writeFile(config, '[mcp_servers.docs]\nenabled_tools = ["read"]');
+      await expect(prepareAuthorizedCodexResearch(input)).resolves.toMatchObject({
+        approvedToolCount: 1,
+      });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
-  it('不复制或轮转用户正在使用的 OAuth 登录文件', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'ply-research-profile-oauth-'));
-    const list = listMcpForAgent();
-    try {
-      const content = JSON.stringify({ tokens: { refresh_token: 'managed-fixture' } });
-      await writeFile(join(root, 'auth.json'), content);
-      await expect(
-        prepareRequirementResearchProfile({
+  it.skipIf(process.platform !== 'darwin')(
+    '以原生命令运行获准 STDIO，隔离两个服务与模型环境',
+    async () => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), 'ply-native-stdio-test-')));
+      const cwd = join(root, '目录 with spaces');
+      const program = join(root, "MCP 'fixture; tool'");
+      const injected = join(root, 'should-not-be-created');
+      const args = [
+        'ascii and 中文',
+        'single\' and "double"',
+        '$(touch "' + injected + '") ; $HOME',
+        '',
+        'line\nbreak',
+      ];
+      const secret = 'fixture stdio token\nwith quotes: ' + String.fromCharCode(34, 39);
+      const other = 'other MCP secret';
+      const modelKey = 'model secret';
+      const list = listMcpForAgent().mockResolvedValue(
+        ok<{ servers: McpServer[] }>({
+          servers: [
+            {
+              name: 'one',
+              transport: 'stdio',
+              command: program,
+              cwd,
+              args,
+              env: { TOOL_SECRET: secret, EMPTY_TOOL_SETTING: '' },
+              providers: ['codex'],
+            },
+            {
+              name: 'two',
+              transport: 'stdio',
+              command: '/usr/bin/true',
+              env: { UNRELATED: other },
+              providers: ['codex'],
+            },
+            {
+              name: 'bad',
+              transport: 'stdio',
+              command: program,
+              env: { 'bad NAME': 'unsafe field' },
+              providers: ['codex'],
+            },
+          ],
+        })
+      );
+      try {
+        await mkdir(cwd);
+        await writeFile(
+          program,
+          [
+            '#!/bin/sh',
+            'printf "%s\\000" "$PWD" "$TOOL_SECRET" "${EMPTY_TOOL_SETTING-unset}" "${OPENAI_API_KEY-unset}" "${UNRELATED-unset}"',
+            'printf "%s\\000" "$(/usr/bin/env)" "$@"',
+          ].join('\n') + '\n',
+          { mode: 0o700 }
+        );
+        const tools = await prepareAuthorizedCodexResearch({
           agentConfig: { listMcpForAgent: list },
-          mcpTools: '',
-          currentMcpTools: '',
+          mcpTools: 'one:read\ntwo:inspect\nbad:read',
+          currentMcpTools: 'one:read\ntwo:inspect\nbad:read',
+          signal,
           processEnvironment,
           sourceHome: root,
-          signal,
-        })
-      ).rejects.toMatchObject({
-        code: 'SCOPE_DENIED',
-        message: expect.stringContaining('登录凭据'),
-      });
-      expect(await readFile(join(root, 'auth.json'), 'utf8')).toBe(content);
-      expect(list).not.toHaveBeenCalled();
-    } finally {
-      await rm(root, { force: true, recursive: true });
+        });
+        expect(tools.approvedToolCount).toBe(2);
+        expect(tools.config.mcp_servers).not.toHaveProperty('bad');
+        const enabled = (
+          tools.config.mcp_servers as Record<
+            string,
+            {
+              command: string;
+              args: string[];
+              env_vars: string[];
+              enabled_tools: string[];
+            }
+          >
+        ).one;
+        expect(enabled.command).toBe('/bin/sh');
+        expect(enabled.enabled_tools).toEqual(['read']);
+        const grants = JSON.stringify(tools.config);
+        for (const raw of [program, cwd, secret, other, ...args.filter(Boolean)]) {
+          expect(grants).not.toContain(JSON.stringify(raw).slice(1, -1));
+        }
+        expect(Object.values(tools.env)).toEqual(
+          expect.arrayContaining([program, cwd, secret, other, ...args])
+        );
+        // Deliberately pass more than Codex's scoped env_vars for this server.
+        // The real launcher must still clean every unknown inherited value.
+        const output = execFileSync(enabled.command, enabled.args, {
+          cwd: root,
+          encoding: 'utf8',
+          env: {
+            ...tools.env,
+            PATH: '/usr/bin:/bin',
+            OPENAI_API_KEY: modelKey,
+            PLY_GENERAL_MODEL_HEADER_1: modelKey,
+          },
+        }).split('\0');
+        const [actualCwd, actualSecret, empty, model, unrelated, environment, ...actualArgs] =
+          output;
+        expect(actualCwd).toBe(cwd);
+        expect(actualSecret).toBe(secret);
+        expect(empty).toBe('');
+        expect(model).toBe('unset');
+        expect(unrelated).toBe('unset');
+        expect(environment).not.toContain(modelKey);
+        expect(environment).not.toContain(other);
+        expect(environment).not.toContain('PLY_CODEX_MCP_');
+        expect(actualArgs).toEqual([...args, '']);
+        await expect(readFile(injected, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
     }
-  });
+  );
 
-  it('冻结模板不能授予当前设置中不存在的权限，拒绝通配符', async () => {
+  it('授权撤销、通配符或取消时不枚举工具', async () => {
     const list = listMcpForAgent();
-    await expect(
-      prepareRequirementResearchProfile({
-        agentConfig: { listMcpForAgent: list },
-        mcpTools: 'docs:*',
-        currentMcpTools: '',
-        signal,
-      })
-    ).rejects.toThrow('每行');
-    const profile = await prepareRequirementResearchProfile({
+    const input = {
       agentConfig: { listMcpForAgent: list },
-      mcpTools: 'docs:read_document',
+      mcpTools: 'docs:read',
       currentMcpTools: '',
       signal,
-      processEnvironment,
-      providerEnvironment: { OPENAI_API_KEY: 'fixture-api-key' },
-      sourceHome: join(tmpdir(), 'nonexistent-requirement-login'),
+      sourceHome: join(tmpdir(), 'fixture-not-a-real-codex-home'),
+    };
+    await expect(prepareAuthorizedCodexResearch(input)).resolves.toMatchObject({
+      approvedToolCount: 0,
+      config: { mcp_servers: {} },
+      env: {},
     });
-    try {
-      expect(
-        parse(await readFile(join(profile.env.CODEX_HOME, 'config.toml'), 'utf8')).mcp_servers
-      ).toEqual({});
-      expect(profile.availability).toContain('未获准使用任何');
-      expect(list).not.toHaveBeenCalled();
-    } finally {
-      await profile.dispose();
-    }
+    await expect(prepareAuthorizedCodexResearch({ ...input, mcpTools: 'docs:*' })).rejects.toThrow(
+      '每行'
+    );
+    await expect(
+      prepareAuthorizedCodexResearch({
+        ...input,
+        currentMcpTools: input.mcpTools,
+        signal: AbortSignal.abort(new Error('fixture abort')),
+      })
+    ).rejects.toThrow('fixture abort');
+    expect(list).not.toHaveBeenCalled();
   });
 });

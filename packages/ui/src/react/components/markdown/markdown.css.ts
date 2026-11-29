@@ -59,7 +59,7 @@ export const h1Full = style({
   marginBottom: '1rem',
   borderBottom: decorativeBorder,
   paddingBottom: '0.5rem',
-  fontSize: '1.5rem',
+  fontSize: 'var(--em-text-2xl)',
   lineHeight: 1.33,
   selectors: { '&:first-child': { marginTop: 0 } },
 });
@@ -70,7 +70,7 @@ export const h2Full = style({
   marginBottom: '0.75rem',
   borderBottom: decorativeBorder,
   paddingBottom: '0.5rem',
-  fontSize: '1.25rem',
+  fontSize: 'var(--em-text-xl)',
   lineHeight: 1.4,
   selectors: { '&:first-child': { marginTop: 0 } },
 });
@@ -79,7 +79,7 @@ export const h3Full = style({
   ...headingBase,
   marginTop: '1rem',
   marginBottom: '0.5rem',
-  fontSize: '1.125rem',
+  fontSize: 'var(--em-text-lg)',
   lineHeight: 1.55,
 });
 
@@ -87,7 +87,7 @@ export const h4Full = style({
   ...headingBase,
   marginTop: '1rem',
   marginBottom: '0.5rem',
-  fontSize: '1rem',
+  fontSize: 'var(--em-text-base)',
   lineHeight: 1.5,
 });
 
@@ -275,7 +275,7 @@ export const codeBlockCompact = style({
   backgroundColor: mutedTint(60),
   padding: '0.5rem',
   fontFamily: tokenVars.fontMono,
-  fontSize: '11px',
+  fontSize: 'var(--em-text-tiny)',
   lineHeight: 1.625,
 });
 
@@ -304,7 +304,7 @@ export const tableCompact = style({
   minWidth: 'max-content',
   borderCollapse: 'collapse',
   textAlign: 'left',
-  fontSize: '11px',
+  fontSize: 'var(--em-text-tiny)',
   lineHeight: 1.375,
 });
 
@@ -421,7 +421,7 @@ export const mermaidError = style({
 export const mermaidErrorCompact = style({
   marginBlock: '0.5rem',
   padding: '0.5rem',
-  fontSize: '11px',
+  fontSize: 'var(--em-text-tiny)',
 });
 
 export const mermaidErrorTitle = style({

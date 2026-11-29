@@ -139,7 +139,7 @@ const TASK_COLUMNS: CollectionViewColumn<TaskFixture>[] = [
                   width: 6,
                   height: 6,
                   borderRadius: 999,
-                  backgroundColor: 'var(--em-accent-9)',
+                  backgroundColor: 'var(--em-primary-button-background)',
                   marginRight: 6,
                   verticalAlign: 'middle',
                 }}

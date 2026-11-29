@@ -1,7 +1,9 @@
+import { DEFAULT_THEME_ID } from '@ply/theme/manifest';
 import { cx } from '@styles/utilities/cx';
 import { ExpandIcon } from 'lucide-react';
 import * as React from 'react';
 import { Button } from '@/react/primitives/button';
+import { useThemeOptional } from '@/react/primitives/theme-provider';
 import { Tooltip } from '@/react/primitives/tooltip';
 import { ZoomViewerDialog } from '../image-viewer/zoom-viewer-dialog';
 import { renderMermaid } from './mermaid';
@@ -31,7 +33,12 @@ export interface MermaidBlockProps {
  * CSS-var theming, so the SVG adapts to theme flips without re-rendering.
  */
 export function MermaidBlock({ source, compact, isolated = false }: MermaidBlockProps) {
-  const result = React.useMemo(() => renderMermaid(source, isolated), [source, isolated]);
+  const themeId = useThemeOptional()?.themeId ?? DEFAULT_THEME_ID;
+  const isolatedThemeId = isolated ? themeId : undefined;
+  const result = React.useMemo(
+    () => renderMermaid(source, isolatedThemeId),
+    [source, isolatedThemeId]
+  );
   const imageSrc = React.useMemo(
     () => (isolated && result.kind === 'svg' ? svgImageSource(result.svg) : undefined),
     [isolated, result]

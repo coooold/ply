@@ -343,7 +343,7 @@ function SectionHeader({
         letterSpacing: '0.04em',
         cursor: 'pointer',
         userSelect: 'none',
-        background: 'var(--em-surface, var(--em-background))',
+        background: 'var(--em-surface-base, var(--em-background))',
         borderTop: '1px solid var(--em-border)',
       }}
       onClick={onToggle}

@@ -33,7 +33,7 @@ export const inputGroup = recipe({
        */
       default: {
         border: `1px solid ${vars.border}`,
-        boxShadow: '0 1px 2px 0 rgba(0,0,0,0.05)',
+        boxShadow: 'var(--em-shadow-sm)',
         transition: 'color 150ms, box-shadow 150ms',
         selectors: {
           '&:has([data-slot="input-group-control"]:focus-visible)': {

@@ -2,7 +2,9 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse, type TomlTableWithoutBigInt as Table } from 'smol-toml';
-import { PluginError } from '../api/plugins/protocol';
+export class CodexProviderRouteAccessError extends Error {
+  readonly code = 'SCOPE_DENIED';
+}
 
 const routeError = () =>
   new Error(
@@ -20,8 +22,7 @@ async function readConfig(home: string): Promise<Table> {
     if (error instanceof Error && 'code' in error) {
       if (error.code === 'ENOENT') return;
       if (error.code === 'EACCES' || error.code === 'EPERM')
-        throw new PluginError(
-          'SCOPE_DENIED',
+        throw new CodexProviderRouteAccessError(
           '无法读取 Codex 提供方配置。请检查文件读取权限后重试。'
         );
     }
@@ -63,8 +64,9 @@ function endpoint(value: unknown) {
 }
 
 /** Project the model destination, not the user's tools, hooks, launch commands or global config. */
-export async function resolveResearchRoute(input: {
+export async function resolveCodexProviderRoute(input: {
   sourceHome: string;
+  keepAuthStore?: boolean;
   providerEnv?: Readonly<Record<string, string | undefined>>;
   processEnv?: Readonly<Record<string, string | undefined>>;
 }): Promise<{ config: Table; env: Record<string, string> }> {
@@ -84,6 +86,11 @@ export async function resolveResearchRoute(input: {
     throw routeError();
   const config: Table = {};
   const forwarded: Record<string, string> = {};
+  if (input.keepAuthStore && source.cli_auth_credentials_store !== undefined) {
+    const type = source.cli_auth_credentials_store;
+    if (type !== 'file' && type !== 'keyring' && type !== 'auto') throw routeError();
+    config.cli_auth_credentials_store = type;
+  }
   for (const key of ['model', 'model_provider', 'model_reasoning_effort']) {
     if (source[key] !== undefined) {
       if (typeof source[key] !== 'string' || !source[key].trim()) throw routeError();
@@ -127,8 +134,7 @@ export async function resolveResearchRoute(input: {
   function credential(key: unknown) {
     if (typeof key !== 'string' || !/^[A-Z_][A-Z0-9_]*$/i.test(key)) throw routeError();
     if (!env[key])
-      throw new PluginError(
-        'SCOPE_DENIED',
+      throw new CodexProviderRouteAccessError(
         '隔离需求分析无法使用模型服务所需的凭据。请检查提供方配置后重试。'
       );
     const alias = 'PLY_RESEARCH_MODEL_VALUE_' + ++counter;

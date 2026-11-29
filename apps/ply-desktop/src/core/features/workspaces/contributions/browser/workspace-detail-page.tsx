@@ -711,7 +711,7 @@ function ScriptIssueChip({ issue }: { issue: WorkspaceScriptIssue }) {
   return (
     <Tooltip.Root>
       <Tooltip.Trigger>
-        <span className="shrink-0 rounded-full border border-border-warning px-1.5 py-0.5 text-[10px] tracking-wide text-foreground-warning uppercase">
+        <span className="shrink-0 rounded-full border border-border-warning px-1.5 py-0.5 text-micro tracking-wide text-foreground-warning uppercase">
           {scriptIssueLabel(issue)}
         </span>
       </Tooltip.Trigger>

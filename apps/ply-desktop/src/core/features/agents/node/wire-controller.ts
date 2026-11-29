@@ -13,15 +13,22 @@ import {
   type AgentsRuntimeBroker,
   type AgentsRuntimeResolveError as RuntimeResolveError,
 } from '../api/runtime-adapter';
+import type { createGeneralAgentTaskProbe } from './general-agent-task-probe';
 
 export type CreateAgentsWireControllerOptions = Readonly<{
   operations: AgentOperations;
+  testGeneralTask?: ReturnType<typeof createGeneralAgentTaskProbe>;
   runtimes: AgentsRuntimeBroker;
 }>;
 
 export function createAgentsWireController(options: CreateAgentsWireControllerOptions): Controller {
   const agentOperations = options.operations;
   return createController(agentsContract, {
+    testGeneralAgentTask: ({ execution }, context) =>
+      options.testGeneralTask?.(execution, context.signal) ?? {
+        success: false,
+        message: 'Agent 任务服务不可用。',
+      },
     listMetadata: () => agentOperations.listMetadata(),
     list: ({ host }) =>
       withHostRuntime(options.runtimes, host, (runtime) =>

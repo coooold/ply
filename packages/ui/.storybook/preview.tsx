@@ -36,13 +36,13 @@ const withTheme: Decorator = (Story, context) => {
     ? {
         height: '100vh',
         fontFamily: 'var(--em-font-sans)',
-        backgroundColor: surface !== 'none' ? 'var(--em-surface)' : 'var(--em-background)',
+        backgroundColor: surface !== 'none' ? 'var(--em-surface-base)' : 'var(--em-background)',
       }
     : {
         minHeight: '100vh',
         padding: '2rem',
         fontFamily: 'var(--em-font-sans)',
-        backgroundColor: surface !== 'none' ? 'var(--em-surface)' : 'var(--em-background)',
+        backgroundColor: surface !== 'none' ? 'var(--em-surface-base)' : 'var(--em-background)',
       };
 
   // ThemeProvider (default target="documentElement") applies the theme class to

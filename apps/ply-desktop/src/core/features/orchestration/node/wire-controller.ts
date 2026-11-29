@@ -3,7 +3,10 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AppDb } from '@core/services/app-db/node/db';
 import { tasks, workbenchProjects } from '@core/services/app-db/node/schema';
 import { orchestrationContract } from '../api/contract';
-import { requirementEvents } from '../api/node/requirement-events';
+import {
+  requirementAnalysisProgressEvents,
+  requirementEvents,
+} from '../api/node/requirement-events';
 import { getRequirement } from './requirement-store';
 import { createWorkbenchPreparation } from './workbench-preparation';
 import { createWorkbenchService } from './workbench-service';
@@ -61,6 +64,7 @@ export function createOrchestrationWireController(
         ),
       };
     },
+    requirementAnalysisProgress: requirementAnalysisProgressEvents,
     events: requirementEvents,
   });
 }

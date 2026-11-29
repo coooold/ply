@@ -3,9 +3,9 @@ import React, { useState } from 'react';
 import { useTheme } from '@core/primitives/theme/browser';
 import { resolveSkillIcon } from './skillIcons';
 
-function processSvg(raw: string, fillColor: string): string {
+function processSvg(raw: string): string {
   let svg = raw.replace(/\bwidth="[^"]*"/g, '').replace(/\bheight="[^"]*"/g, '');
-  svg = svg.replace('<svg ', `<svg fill="${fillColor}" `);
+  svg = svg.replace('<svg ', '<svg fill="currentColor" ');
   return svg.replace('<svg ', '<svg class="h-full w-full" ');
 }
 
@@ -15,8 +15,7 @@ interface SkillIconRendererProps {
 
 export const SkillIconRenderer: React.FC<SkillIconRendererProps> = ({ skill }) => {
   const [imgError, setImgError] = useState(false);
-  const { effectiveTheme } = useTheme();
-  const isDark = effectiveTheme === 'emdark';
+  const { polarity } = useTheme();
 
   const letter = skill.displayName.charAt(0).toUpperCase();
 
@@ -25,7 +24,7 @@ export const SkillIconRenderer: React.FC<SkillIconRendererProps> = ({ skill }) =
     const filter =
       skill.source === 'skillssh'
         ? undefined
-        : isDark
+        : polarity === 'dark'
           ? 'brightness(0) invert(1)'
           : 'brightness(0)';
     return (
@@ -48,7 +47,7 @@ export const SkillIconRenderer: React.FC<SkillIconRendererProps> = ({ skill }) =
 
     const svg = resolveSkillIcon(skill.catalogSkillId ?? skill.id, skill.source);
     if (svg) {
-      const html = processSvg(svg, isDark ? '#ffffff' : '#000000');
+      const html = processSvg(svg);
       return <div dangerouslySetInnerHTML={{ __html: html }} />;
     }
 

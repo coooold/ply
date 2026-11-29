@@ -7,6 +7,8 @@ export type ExecOptions = {
   env?: NodeJS.ProcessEnv;
   maxBuffer?: number;
   onStderr?: (chunk: string) => void;
+  /** Written to the child and then closed; never placed in the argv or diagnostics. */
+  stdin?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
 };

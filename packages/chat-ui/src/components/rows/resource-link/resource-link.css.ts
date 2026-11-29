@@ -56,11 +56,11 @@ export const pathText = style({
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
-  fontSize: '0.75rem',
+  fontSize: 'var(--em-text-xs)',
 });
 export const sizeText = style({
   color: vars.fgMuted,
   flexShrink: 0,
-  fontSize: '0.75rem',
+  fontSize: 'var(--em-text-xs)',
   fontWeight: 400,
 });

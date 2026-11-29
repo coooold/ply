@@ -51,7 +51,7 @@ function VerticalFormDemo() {
         <pre
           style={{
             fontSize: 'var(--em-text-xs)',
-            background: 'var(--em-surface-hover)',
+            background: 'var(--em-surface-base-hover)',
             padding: '0.5rem',
             borderRadius: 'var(--em-radius-md)',
           }}

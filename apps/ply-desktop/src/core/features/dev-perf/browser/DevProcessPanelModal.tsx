@@ -86,7 +86,7 @@ export function DevProcessPanelModal() {
       </div>
 
       {trace.kind === 'done' && (
-        <p className="text-muted-foreground font-mono text-[11px] break-all select-text">
+        <p className="text-muted-foreground font-mono text-tiny break-all select-text">
           Trace written to {trace.path}
         </p>
       )}

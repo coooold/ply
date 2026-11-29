@@ -22,12 +22,16 @@ import { registerExternalLinkHandlers } from '@main/host/externalLinks';
 import { log } from '@main/lib/logger';
 import { APP_ORIGIN } from './protocol';
 import { createTaskWindowRegistry } from './task-window-registry';
+import { getWindowTheme, setWindowTheme } from './window-theme';
 
 let mainWindow: BrowserWindow | null = null;
 
 export function applyNativeTheme(theme: Theme): void {
-  if (process.platform !== 'win32') return;
-  nativeTheme.themeSource = theme === 'emdark' ? 'dark' : theme === 'emlight' ? 'light' : 'system';
+  const { background, polarity } = setWindowTheme(theme);
+  nativeTheme.themeSource = polarity;
+  for (const window of BrowserWindow.getAllWindows()) window.setBackgroundColor(background);
+  // The setting is already persisted. Other task windows refresh their own theme query.
+  desktopHostEvents.emit(undefined, { type: 'theme-changed' });
 }
 
 function getRendererUrl(): string {
@@ -41,11 +45,10 @@ function createWorkbenchWindow(): BrowserWindow {
     minWidth: 700,
     minHeight: 500,
     title: PRODUCT_NAME,
-    // sRGB approximation of the theme --background tokens, so the window that
-    // appears before the splash paints is not a white flash. System-theme
-    // heuristic: the DB-backed app theme is not readable this early; the
-    // splash corrects to the persisted theme as soon as index.html parses.
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#111111' : '#fcfcfc',
+    // Before the DB is ready this uses the default theme; the renderer's
+    // paint cache takes over as soon as the splash HTML parses. Task windows
+    // opened afterward already have the selected theme.
+    backgroundColor: getWindowTheme().background,
     // In production, electron-builder injects the icon from the app bundle.
     ...(import.meta.env.DEV && { icon: devIcon }),
     webPreferences: {

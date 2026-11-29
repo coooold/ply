@@ -35,9 +35,9 @@ interface FlatItem {
 }
 
 const STATUS_COLOR: Record<FlatItem['status'], string> = {
-  open: '#22c55e',
-  closed: '#ef4444',
-  merged: '#a855f7',
+  open: 'var(--em-foreground-success)',
+  closed: 'var(--em-foreground-error)',
+  merged: 'var(--em-foreground-info)',
 };
 
 function makeFlatItems(n: number): FlatItem[] {
@@ -251,7 +251,7 @@ export const ErrorSlot: Story = {
                   fontSize: 'var(--em-text-sm)',
                 }}
               >
-                <p style={{ color: 'var(--em-status-error)' }}>Failed to load items.</p>
+                <p style={{ color: 'var(--em-foreground-error)' }}>Failed to load items.</p>
               </div>
             }
             getItemKey={(x: never) => x}
@@ -415,7 +415,7 @@ function MultiSelectDemo() {
                 margin: '0.5rem',
                 padding: '0.5rem 0.75rem',
                 borderRadius: 'var(--em-radius-md)',
-                backgroundColor: 'var(--em-surface-overlay)',
+                backgroundColor: 'var(--em-surface-paper)',
                 border: '1px solid var(--em-border)',
                 display: 'flex',
                 alignItems: 'center',
@@ -530,7 +530,7 @@ function AgentRow({ agent, isLast }: { agent: AgentItem; isLast: boolean }) {
           width: 32,
           height: 32,
           borderRadius: 'var(--em-radius-md)',
-          backgroundColor: 'var(--em-surface-hover)',
+          backgroundColor: 'var(--em-surface-base-hover)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -560,7 +560,7 @@ function AgentRow({ agent, isLast }: { agent: AgentItem; isLast: boolean }) {
         <span
           style={{
             fontSize: 'var(--em-text-xs)',
-            color: 'var(--em-status-success)',
+            color: 'var(--em-foreground-success)',
             flexShrink: 0,
             alignSelf: 'center',
           }}

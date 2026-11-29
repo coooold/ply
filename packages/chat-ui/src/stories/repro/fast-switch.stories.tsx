@@ -158,7 +158,9 @@ function FastSwitchHarness(props: { autoThrash?: boolean }) {
         gap: '8px',
       }}
     >
-      <div style={{ 'font-size': '13px', color: '#555', 'max-width': '640px' }}>
+      <div
+        style={{ 'font-size': '13px', color: 'var(--em-foreground-muted)', 'max-width': '640px' }}
+      >
         <strong>Fast-switch repro.</strong> Switch tabs rapidly (or auto-thrash). After stopping,
         the active tab must show its full transcript and the pinned user-message header — never a
         blank viewport or a missing pin.
@@ -172,8 +174,11 @@ function FastSwitchHarness(props: { autoThrash?: boolean }) {
               style={{
                 padding: '4px 12px',
                 'border-radius': '4px',
-                border: activeIdx() === i() ? '2px solid #007aff' : '1px solid #ccc',
-                background: activeIdx() === i() ? '#e8f0fe' : 'white',
+                border:
+                  activeIdx() === i()
+                    ? '2px solid var(--em-border-primary)'
+                    : '1px solid var(--em-border)',
+                background: activeIdx() === i() ? 'var(--em-background-info)' : 'white',
                 cursor: 'pointer',
                 'font-weight': activeIdx() === i() ? 'bold' : 'normal',
               }}
@@ -193,8 +198,8 @@ function FastSwitchHarness(props: { autoThrash?: boolean }) {
               style={{
                 padding: '4px 12px',
                 'border-radius': '4px',
-                border: '1px solid #ccc',
-                background: 'white',
+                border: '1px solid var(--em-border)',
+                background: 'var(--em-background)',
                 cursor: 'pointer',
               }}
               onClick={startThrash}
@@ -207,8 +212,8 @@ function FastSwitchHarness(props: { autoThrash?: boolean }) {
             style={{
               padding: '4px 12px',
               'border-radius': '4px',
-              border: '1px solid #f00',
-              background: '#fff0f0',
+              border: '1px solid var(--em-foreground-error)',
+              background: 'var(--em-background-error)',
               cursor: 'pointer',
             }}
             onClick={stopThrash}

@@ -46,7 +46,7 @@ export function ExternalLinkChoiceDialog({
       <Dialog.Body className="space-y-4 pt-0 text-sm leading-relaxed">
         <p>选择打开此链接的方式。</p>
         <div className="bg-muted/50 relative rounded-md border border-border">
-          <div className="max-h-32 overflow-y-auto px-3 py-2.5 pr-10 font-mono text-[13px] leading-relaxed break-all text-foreground">
+          <div className="max-h-32 overflow-y-auto px-3 py-2.5 pr-10 font-mono text-sm leading-relaxed break-all text-foreground">
             {url}
           </div>
           <Tooltip.Provider>

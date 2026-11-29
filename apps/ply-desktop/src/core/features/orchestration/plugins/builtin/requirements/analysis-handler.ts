@@ -13,7 +13,9 @@ import {
 import type { AttemptContext, GrantedHost, Json, NodeHandler } from '../../../api/plugins/protocol';
 import {
   REQUIREMENT_ANALYSIS_DRAFT_KIND,
+  REQUIREMENT_ANALYSIS_FINISHED,
   REQUIREMENT_ANALYSIS_FORM_KIND,
+  REQUIREMENT_ANALYSIS_INTERRUPTED,
   authoringResultSchema,
   hasUnappliedRequirementClarifications,
   requirementAnalysisCheckpointSchema,
@@ -21,6 +23,7 @@ import {
   requirementAnalysisConfigSchema,
   requirementAnalysisDraftSchema,
   requirementAnalysisFormSchema,
+  requirementAnalysisQuestionText,
   requirementBriefSchema,
   requirementDocumentSchema,
   type RequirementAnalysisCheckpoint,
@@ -35,28 +38,61 @@ function checkpointPayload(state: Checkpoint): Record<string, Json> {
     documentInstructions,
     round,
     canRevise,
+    clarificationEnded,
     suggestion,
     sourceMaterialDraft,
     manualDraft,
     clarificationQuestions,
     feedback,
     pendingFeedback,
+    pendingClarification,
     answers,
     draftError,
+    draftFailure,
   } = state;
   return {
     documentInstructions,
     round,
     canRevise,
+    ...(clarificationEnded === undefined ? {} : { clarificationEnded }),
     ...(suggestion === undefined ? {} : { suggestion }),
     ...(sourceMaterialDraft === undefined ? {} : { sourceMaterialDraft }),
     ...(manualDraft === undefined ? {} : { manualDraft }),
     ...(clarificationQuestions === undefined ? {} : { clarificationQuestions }),
     ...(feedback === undefined ? {} : { feedback }),
     ...(pendingFeedback === undefined ? {} : { pendingFeedback }),
+    ...(pendingClarification === undefined ? {} : { pendingClarification }),
     ...(answers === undefined ? {} : { answers }),
     ...(draftError === undefined ? {} : { draftError }),
+    ...(draftFailure === undefined ? {} : { draftFailure }),
   };
+}
+
+function finishClarification(host: GrantedHost, state: Checkpoint, stoppedJob: boolean) {
+  const suggestion = state.suggestion;
+  // Before a successful new draft, answers to critical questions are not yet
+  // reflected in the document. Ending cannot turn them into accepted changes.
+  if (
+    !suggestion?.successCriteria.length ||
+    state.clarificationQuestions?.length ||
+    state.pendingClarification ||
+    hasUnappliedRequirementClarifications({ ...state, pendingFeedback: undefined }) ||
+    (state.documentInstructions === requirementAnalysisHarness &&
+      defaultRequirementTemplateIssue(suggestion.markdown))
+  ) {
+    return reviewDraft(host, {
+      ...state,
+      draftError: !suggestion
+        ? '尚未生成完整需求稿，请重新生成后再结束澄清。'
+        : '请完成关键澄清并保留完整需求稿后再结束。',
+    });
+  }
+  return reviewDraft(host, {
+    ...state,
+    clarificationEnded: true,
+    ...(stoppedJob && { pendingFeedback: undefined, feedback: undefined }),
+    draftError: undefined,
+  });
 }
 
 function reviewDraft(host: GrantedHost, state: Checkpoint) {
@@ -102,7 +138,7 @@ function runDraft(ctx: AttemptContext, host: GrantedHost, state: Checkpoint) {
         ...(researchMcpTools === undefined ? {} : { researchMcpTools }),
       },
     },
-    checkpointPayload(state)
+    checkpointPayload({ ...state, draftError: undefined, draftFailure: undefined })
   );
 }
 
@@ -142,8 +178,28 @@ export const requirementAnalysisHandler: NodeHandler = {
       assertEvent(event, 'job', jobId);
       const result = authoringResultSchema.parse(event.value);
       if (result.kind === 'runner-error') {
-        if (result.code === 'SCOPE_DENIED') return fail(result);
-        return reviewDraft(host, { ...current, draftError: result.message });
+        if (result.code === REQUIREMENT_ANALYSIS_FINISHED)
+          return finishClarification(host, { ...current, round: current.round + 1 }, true);
+        if (result.code === REQUIREMENT_ANALYSIS_INTERRUPTED)
+          return reviewDraft(host, {
+            ...current,
+            round: current.round + 1,
+            draftError: result.message,
+          });
+        if (
+          result.code === 'SCOPE_DENIED' &&
+          !current.suggestion &&
+          !current.pendingFeedback &&
+          !current.pendingClarification &&
+          !current.clarificationQuestions?.length &&
+          !current.answers?.length
+        )
+          return fail(result);
+        return reviewDraft(host, {
+          ...current,
+          draftError: result.message,
+          draftFailure: { id: jobId, ...(result.code && { code: result.code }) },
+        });
       }
       const clarification = requirementAnalysisClarificationSchema.safeParse(result.value);
       if (clarification.success) {
@@ -151,6 +207,7 @@ export const requirementAnalysisHandler: NodeHandler = {
           ...current,
           clarificationQuestions: clarification.data.questions,
           draftError: undefined,
+          draftFailure: undefined,
         });
       }
       const draft = requirementAnalysisDraftSchema.safeParse(result.value);
@@ -158,6 +215,7 @@ export const requirementAnalysisHandler: NodeHandler = {
         return reviewDraft(host, {
           ...current,
           draftError: 'Agent 未返回有效的需求 Markdown 草稿。',
+          draftFailure: { id: jobId, code: 'INVALID_OUTCOME' },
         });
       }
       await publish(
@@ -172,15 +230,27 @@ export const requirementAnalysisHandler: NodeHandler = {
         sourceMaterialDraft: result.origin === 'source-material' ? true : undefined,
         clarificationQuestions: draft.data.questions,
         pendingFeedback: undefined,
+        pendingClarification: undefined,
         manualDraft: undefined,
         draftError: undefined,
+        draftFailure: undefined,
       });
     }
 
     assertEvent(event, 'form', formId ?? '');
     const input = requirementAnalysisFormSchema.parse(event.value);
     const questions = current.clarificationQuestions ?? [];
-    const next = { ...current, round: current.round + 1, draftError: undefined };
+    const next = {
+      ...current,
+      round: current.round + 1,
+      draftError: undefined,
+      draftFailure: undefined,
+    };
+    const failure = { draftError: current.draftError, draftFailure: current.draftFailure };
+    if (input.kind === 'finish') {
+      if (current.pendingFeedback) return reviewDraft(host, { ...next, ...failure });
+      return finishClarification(host, next, false);
+    }
     const editedMarkdown = 'markdown' in input ? input.markdown : undefined;
     const withEditedSuggestion =
       editedMarkdown !== undefined && current.suggestion
@@ -214,26 +284,39 @@ export const requirementAnalysisHandler: NodeHandler = {
       return reviewDraft(host, {
         ...next,
         suggestion,
-        draftError: current.draftError,
+        ...failure,
       });
     }
     if (input.kind === 'retry') {
-      if (current.canRevise && current.draftError && questions.length === 0)
+      if (
+        current.canRevise &&
+        !current.clarificationEnded &&
+        current.draftError &&
+        questions.length === 0
+      )
         return runDraft(ctx, host, { ...next, suggestion: withEditedSuggestion });
-      return reviewDraft(host, { ...next, draftError: current.draftError });
+      return reviewDraft(host, { ...next, ...failure });
     }
     if (input.kind === 'clarify') {
-      if (current.canRevise && questions.length > 0 && questions.length === input.answers.length) {
+      if (
+        current.canRevise &&
+        !current.clarificationEnded &&
+        questions.length > 0 &&
+        questions.length === input.answers.length
+      ) {
         if (input.markdown !== undefined && !current.suggestion) {
           return reviewDraft(host, { ...next, draftError: '当前还没有可修改的需求草稿。' });
         }
         const answers = new Map(current.answers?.map(({ question, answer }) => [question, answer]));
-        questions.forEach((question, index) => answers.set(question, input.answers[index]));
+        questions.forEach((question, index) =>
+          answers.set(requirementAnalysisQuestionText(question), input.answers[index])
+        );
         if (answers.size <= 128) {
           return runDraft(ctx, host, {
             ...next,
             suggestion: withEditedSuggestion,
             answers: Array.from(answers, ([question, answer]) => ({ question, answer })),
+            pendingClarification: true,
             clarificationQuestions: undefined,
           });
         }
@@ -248,9 +331,8 @@ export const requirementAnalysisHandler: NodeHandler = {
       return reviewDraft(host, { ...next, draftError: '请先完成当前轮次的关键澄清。' });
     }
     if (input.kind === 'revise') {
-      if (!current.canRevise) return reviewDraft(host, next);
-      if (current.pendingFeedback)
-        return reviewDraft(host, { ...next, draftError: current.draftError });
+      if (!current.canRevise || current.clarificationEnded) return reviewDraft(host, next);
+      if (current.pendingFeedback) return reviewDraft(host, { ...next, ...failure });
       if (!withEditedSuggestion && (input.markdown !== undefined || input.successCriteria)) {
         return reviewDraft(host, { ...next, draftError: '当前还没有可修改的需求草稿。' });
       }
@@ -268,6 +350,7 @@ export const requirementAnalysisHandler: NodeHandler = {
     if (hasUnappliedRequirementClarifications(current)) {
       return reviewDraft(host, {
         ...next,
+        ...failure,
         draftError: current.draftError ?? '请先重新生成草稿，将已提交的澄清信息纳入正文。',
       });
     }
@@ -279,7 +362,9 @@ export const requirementAnalysisHandler: NodeHandler = {
         document = {
           ...document,
           successCriteria: input.successCriteria,
-          questions: document.questions.filter((question) => !answered.has(question)),
+          questions: document.questions.filter(
+            (question) => !answered.has(requirementAnalysisQuestionText(question))
+          ),
           markdown: input.markdown,
         };
       } else {
@@ -313,7 +398,10 @@ export const requirementAnalysisHandler: NodeHandler = {
         });
       }
     }
-    const ref = await publish(host, 'document', 'requirement.doc', document);
+    const ref = await publish(host, 'document', 'requirement.doc', {
+      ...document,
+      questions: document.questions.map(requirementAnalysisQuestionText),
+    });
     return deliver(ctx, host, '需求文档已提交，等待负责人验收', { outputs: { document: [ref] } });
   },
 };

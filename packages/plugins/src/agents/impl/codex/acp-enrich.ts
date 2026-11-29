@@ -1,5 +1,6 @@
 import type { CreateElicitationRequest } from '@agentclientprotocol/sdk';
 import {
+  ACP_FORM_CUSTOM_ANSWER_META_KEY,
   ACP_FORM_SECRET_META_KEY,
   ACP_FORM_TIMEOUT_META_KEY,
   type EnrichHook,
@@ -14,22 +15,46 @@ export function enrichCodexInputRequest(
   const timeout =
     metadata && 'autoResolutionMs' in metadata ? metadata.autoResolutionMs : undefined;
   const fields = Object.entries(params.requestedSchema.properties ?? {});
-  let hasSecrets = false;
+  let fieldsChanged = false;
   for (const [index, [id, field]] of fields.entries()) {
     const hints = codexMeta(field._meta);
-    if (field.type !== 'string' || !hints || !('isSecret' in hints) || hints.isSecret !== true)
-      continue;
-    hasSecrets = true;
-    fields[index] = [id, { ...field, _meta: { ...field._meta, [ACP_FORM_SECRET_META_KEY]: true } }];
+    if (field.type !== 'string' || !hints) continue;
+    const secret = 'isSecret' in hints && hints.isSecret === true;
+    const noteFor =
+      'role' in hints &&
+      hints.role === 'user_note' &&
+      'questionId' in hints &&
+      typeof hints.questionId === 'string'
+        ? hints.questionId
+        : undefined;
+    if (!secret && !noteFor) continue;
+    fieldsChanged = true;
+    fields[index] = [
+      id,
+      {
+        ...field,
+        _meta: {
+          ...field._meta,
+          ...(secret && { [ACP_FORM_SECRET_META_KEY]: true }),
+          ...(noteFor && {
+            [ACP_FORM_CUSTOM_ANSWER_META_KEY]: {
+              questionId: noteFor,
+              isCustomAnswer: true,
+              optionValue: 'None of the above',
+            },
+          }),
+        },
+      },
+    ];
   }
   const timed = typeof timeout === 'number' && Number.isFinite(timeout);
-  if (!timed && !hasSecrets) return params;
+  if (!timed && !fieldsChanged) return params;
   return {
     ...params,
     ...(timed && {
       _meta: { ...params._meta, [ACP_FORM_TIMEOUT_META_KEY]: Math.max(0, Math.floor(timeout)) },
     }),
-    ...(hasSecrets && {
+    ...(fieldsChanged && {
       requestedSchema: { ...params.requestedSchema, properties: Object.fromEntries(fields) },
     }),
   };

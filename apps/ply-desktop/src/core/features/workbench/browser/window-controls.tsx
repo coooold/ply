@@ -93,7 +93,7 @@ function ControlButton({
       onClick={onClick}
       className={cn(
         'flex h-10 w-12 items-center justify-center text-muted-foreground transition-colors hover:bg-muted',
-        danger && 'hover:bg-red-500 hover:text-white'
+        danger && 'hover:bg-background-destructive hover:text-foreground-destructive'
       )}
     >
       {children}

@@ -1,3 +1,6 @@
+import { DEFAULT_THEME_ID, THEME_MANIFEST, getThemeEntry, isThemeId } from '@ply/theme/manifest';
+import '@ply/theme/theme.css';
+import '@ply/theme/semantic.css';
 import type { Preview } from 'storybook-solidjs-vite';
 import { DebugContext } from '../src/components/contexts/debug-context';
 import { storyDecorator } from '../src/styles/storybook.css';
@@ -16,11 +19,14 @@ const preview: Preview = {
       // store in place. So globals must be read lazily inside the reactive tree
       // (accessors / JSX), never snapshotted here, or theme/debug won't update.
       const globals = context.globals as Record<string, string>;
-      const theme = () => globals['theme'] ?? 'emlight';
+      const theme = () => {
+        const id = globals['theme'];
+        return getThemeEntry(isThemeId(id) ? id : DEFAULT_THEME_ID);
+      };
       const debugOn = () => globals['debug'] === 'on';
       return (
         <DebugContext.Provider value={debugOn}>
-          <div class={`${theme()} ${storyDecorator}`}>
+          <div class={`${theme().selector.slice(1)} ${storyDecorator}`} data-ply-theme-scope>
             <Story />
           </div>
         </DebugContext.Provider>
@@ -30,14 +36,11 @@ const preview: Preview = {
   globalTypes: {
     theme: {
       description: 'Color theme',
-      defaultValue: 'emlight',
+      defaultValue: DEFAULT_THEME_ID,
       toolbar: {
         title: 'Theme',
         icon: 'circlehollow',
-        items: [
-          { value: 'emlight', title: 'Light' },
-          { value: 'emdark', title: 'Dark' },
-        ],
+        items: THEME_MANIFEST.map(({ id, label }) => ({ value: id, title: label })),
         dynamicTitle: true,
       },
     },

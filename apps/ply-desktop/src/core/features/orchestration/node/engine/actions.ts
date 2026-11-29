@@ -104,6 +104,16 @@ export function createWorkflowActions(
         case 'cancel':
           await engine.cancel(id, action.nodeId, action.attemptId);
           break;
+        case 'interrupt-requirement-analysis':
+        case 'finish-requirement-analysis':
+          await engine.stopRequirementAnalysis(
+            id,
+            action.nodeId,
+            action.attemptId,
+            action.requestId,
+            action.kind === 'interrupt-requirement-analysis' ? 'interrupt' : 'finish'
+          );
+          break;
         case 'recover':
           await recover(id, { retryPaused: true });
           break;

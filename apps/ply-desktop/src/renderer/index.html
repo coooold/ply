@@ -4,30 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ply</title>
-    <script>
-      (function () {
-        try {
-          var raw = localStorage.getItem('emdash-theme');
-          var pref = raw ? JSON.parse(raw) : null;
-          var effective =
-            pref === 'emlight' || pref === 'emdark'
-              ? pref
-              : window.matchMedia('(prefers-color-scheme: dark)').matches
-                ? 'emdark'
-                : 'emlight';
-          document.documentElement.classList.add(effective);
-          // sRGB approximations of the theme --background / --foreground
-          // tokens, applied before any stylesheet loads so the very first
-          // paint (and the boot splash) match the persisted theme.
-          var dark = effective === 'emdark';
-          var style = document.documentElement.style;
-          style.backgroundColor = dark ? '#111111' : '#fcfcfc';
-          style.setProperty('--boot-splash-bg', dark ? '#111111' : '#fcfcfc');
-          style.setProperty('--boot-splash-fg', dark ? '#eeeeee' : '#202020');
-        } catch (_) {}
-      })();
-    </script>
+    <!-- ply:startup-theme -->
     <style>
+      html:has(#boot-splash) {
+        background-color: var(--boot-splash-bg, var(--em-background));
+      }
       #boot-splash {
         position: fixed;
         inset: 0;
@@ -37,11 +18,9 @@
         align-items: center;
         justify-content: center;
         gap: 28px;
-        background-color: var(--boot-splash-bg, #fcfcfc);
-        color: var(--boot-splash-fg, #202020);
-        font-family:
-          -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell,
-          'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
+        background-color: var(--boot-splash-bg, var(--em-background));
+        color: var(--boot-splash-fg, var(--em-foreground));
+        font-family: var(--boot-splash-font, var(--em-font-sans));
         user-select: none;
         cursor: default;
         opacity: 1;
@@ -55,7 +34,7 @@
       #boot-splash .boot-splash-logo {
         height: 26px;
         width: auto;
-        fill: var(--boot-splash-fg, #202020);
+        fill: var(--boot-splash-fg, var(--em-foreground));
         opacity: 0.9;
       }
       #boot-splash .boot-splash-progress {
@@ -64,7 +43,11 @@
         height: 2px;
         border-radius: 1px;
         overflow: hidden;
-        background-color: color-mix(in srgb, var(--boot-splash-fg, #202020) 14%, transparent);
+        background-color: color-mix(
+          in srgb,
+          var(--boot-splash-fg, var(--em-foreground)) 14%,
+          transparent
+        );
         opacity: 0;
         animation: boot-splash-reveal 240ms ease-out 1200ms forwards;
       }
@@ -76,7 +59,11 @@
         left: 0;
         width: 40%;
         border-radius: 1px;
-        background-color: color-mix(in srgb, var(--boot-splash-fg, #202020) 55%, transparent);
+        background-color: color-mix(
+          in srgb,
+          var(--boot-splash-fg, var(--em-foreground)) 55%,
+          transparent
+        );
         animation: boot-splash-slide 1.3s ease-in-out infinite;
       }
       #boot-splash-escape {
@@ -86,8 +73,8 @@
         flex-direction: column;
         align-items: center;
         gap: 12px;
-        font-size: 13px;
-        color: color-mix(in srgb, var(--boot-splash-fg, #202020) 72%, transparent);
+        font-size: var(--em-text-sm);
+        color: color-mix(in srgb, var(--boot-splash-fg, var(--em-foreground)) 72%, transparent);
       }
       #boot-splash-escape[hidden] {
         display: none;
@@ -103,16 +90,21 @@
         -webkit-app-region: no-drag;
         appearance: none;
         font: inherit;
-        font-size: 12px;
-        color: var(--boot-splash-fg, #202020);
+        font-size: var(--em-text-xs);
+        color: var(--boot-splash-fg, var(--em-foreground));
         background: transparent;
-        border: 1px solid color-mix(in srgb, var(--boot-splash-fg, #202020) 30%, transparent);
+        border: 1px solid
+          color-mix(in srgb, var(--boot-splash-fg, var(--em-foreground)) 30%, transparent);
         border-radius: 6px;
         padding: 5px 12px;
         cursor: pointer;
       }
       .boot-splash-escape-actions button:hover {
-        background-color: color-mix(in srgb, var(--boot-splash-fg, #202020) 8%, transparent);
+        background-color: color-mix(
+          in srgb,
+          var(--boot-splash-fg, var(--em-foreground)) 8%,
+          transparent
+        );
       }
       @keyframes boot-splash-reveal {
         to {
@@ -142,7 +134,15 @@
     <div id="boot-splash">
       <svg class="boot-splash-logo" viewBox="0 0 240 70" xmlns="http://www.w3.org/2000/svg">
         <path d="M23.235 23.2454H103.519L80.2841 51.1252H0L23.235 23.2454Z" />
-        <text x="119" y="52" font-family="system-ui, sans-serif" font-size="54" font-weight="700">
+        <text
+          x="119"
+          y="52"
+          style="
+            font-family: var(--boot-splash-font, var(--em-font-sans));
+            font-size: calc(var(--em-text-4xl) * 1.5);
+          "
+          font-weight="700"
+        >
           ply
         </text>
       </svg>

@@ -19,6 +19,13 @@ const isMac = detectPlatformContext().os === 'mac';
 export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   // General
   {
+    id: 'general-agent-task',
+    label: '通用 Agent 任务',
+    tab: 'general',
+    description: '选择 Agent 类型、模型和思考强度，并测试当前配置。',
+    keywords: ['general agent task', 'reasoning effort'],
+  },
+  {
     id: 'version',
     label: '版本',
     tab: 'general',
@@ -222,11 +229,11 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     keywords: ['menu bar', 'system tray', 'task bar', 'icon', 'hide', 'disable'],
   },
   {
-    id: 'color-mode',
-    label: '配色模式',
+    id: 'switch-theme',
+    label: '切换主题',
     tab: 'interface',
-    description: '选择 ply 的外观。',
-    keywords: ['color mode', 'theme', 'dark mode', 'light mode', 'appearance', 'system'],
+    description: '选择工作台和编辑器共用的主题。',
+    keywords: ['配色模式', 'color theme', 'theme', 'dark mode', 'light mode', 'appearance'],
   },
   {
     id: 'default-terminal-shell',

@@ -1,7 +1,15 @@
 import { autorun } from 'mobx';
 import { observer } from 'mobx-react-lite';
 import type * as monacoNS from 'monaco-editor';
-import { createContext, useCallback, useContext, useEffect, useRef, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from 'react';
 import { encodeFacetUri } from '@core/features/editor/api/browser/facet-binder/facet-uri';
 import type { EditorViewStore } from '@core/features/editor/api/browser/task-editor/stores/editor-view-store';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
@@ -19,6 +27,7 @@ import { getLanguageServices } from '../lsp/language-services';
 import { installMonacoFacetBinder } from '../monaco/install-monaco-facet-binder';
 import { monacoBootstrap } from '../monaco/monaco-bootstrap';
 import { addMonacoKeyboardShortcuts, configureMonacoEditor } from '../monaco/monaco-config';
+import { getMonacoTypography } from '../monaco/monaco-themes';
 import { registerActiveCodeEditor } from '../renderers/activeCodeEditor';
 import { DEFAULT_EDITOR_OPTIONS } from '../renderers/utils';
 import { activeFileResource as getActiveFileResource } from './pane-selectors';
@@ -87,6 +96,8 @@ export const EditorProvider = observer(function EditorProvider({
 }) {
   const { paneId, pane: paneTabManager } = usePaneContext();
   const { effectiveTheme } = useTheme();
+  const themeRef = useRef(effectiveTheme);
+  themeRef.current = effectiveTheme;
   const liveActionDisabledReason = projectAvailabilityUi.getLiveActionDisabledReason(projectId);
   const saveActiveFile = () => {
     if (projectAvailabilityUi.getLiveActionDisabledReason(projectId)) return;
@@ -135,8 +146,9 @@ export const EditorProvider = observer(function EditorProvider({
   // Theme sync — update editor theme when app theme changes.
   // When this pane's editor is created it will inherit the current theme.
   // ---------------------------------------------------------------------------
-  useEffect(() => {
+  useLayoutEffect(() => {
     monacoBootstrap.setTheme(effectiveTheme);
+    editorRef.current?.updateOptions(getMonacoTypography(effectiveTheme));
   }, [effectiveTheme]);
 
   // ---------------------------------------------------------------------------
@@ -154,7 +166,11 @@ export const EditorProvider = observer(function EditorProvider({
     container.style.height = '100%';
     containerRef.current = container;
 
-    const editor = m.editor.create(container, { ...DEFAULT_EDITOR_OPTIONS, glyphMargin: true });
+    const editor = m.editor.create(container, {
+      ...DEFAULT_EDITOR_OPTIONS,
+      ...getMonacoTypography(themeRef.current),
+      glyphMargin: true,
+    });
     editorRef.current = editor;
 
     configureMonacoEditor(editor);

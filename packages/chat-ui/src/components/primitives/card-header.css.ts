@@ -86,7 +86,7 @@ export const cardHoverChevron = style({
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
-  fontSize: '10px',
+  fontSize: 'var(--em-text-micro)',
   opacity: 0,
   transition: 'opacity 120ms ease-out, transform 150ms ease-out',
   selectors: {
@@ -105,5 +105,5 @@ export const cardErrorIcon = style({
 
 export const cardPermissionIcon = style({
   display: 'flex',
-  color: '#eab308',
+  color: 'var(--em-foreground-warning)',
 });

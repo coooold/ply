@@ -29,6 +29,7 @@ import type {
   AgentUpdateError,
   InstallMethod,
 } from '@core/primitives/agents/api';
+import { generalAgentTaskExecutionSchema } from '@core/primitives/agents/api/general-agent-task-execution';
 import type { ProviderCustomConfig } from '@core/primitives/app-settings/api';
 
 const hostInputSchema = z.object({ host: hostRefSchema });
@@ -42,6 +43,11 @@ const agentsAuthErrorSchema = z.union([agentConfigAuthErrorSchema, runtimeResolv
 export const agentsDomain = 'agents' as const;
 
 export const agentsContract = defineContract({
+  testGeneralAgentTask: procedure({
+    input: z.strictObject({ execution: generalAgentTaskExecutionSchema }),
+    output: z.object({ success: z.boolean(), message: z.string() }),
+    callTimeoutMs: 0,
+  }),
   // Static plugin-registry metadata (icons, display names); identical on every host.
   listMetadata: procedure({ input: z.void(), output: z.custom<AgentMetadata[]>() }),
   list: fallible({

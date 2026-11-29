@@ -78,7 +78,7 @@ export const name = style({
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
-  fontSize: '13px',
+  fontSize: 'var(--em-text-sm)',
   selectors: {
     '&[data-tone="success"]': {
       color: vars.foregroundSuccess,

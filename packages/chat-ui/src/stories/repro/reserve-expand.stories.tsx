@@ -129,7 +129,9 @@ function ReserveExpandHarness() {
         gap: '8px',
       }}
     >
-      <div style={{ 'font-size': '13px', color: '#555', 'max-width': '640px' }}>
+      <div
+        style={{ 'font-size': '13px', color: 'var(--em-foreground-muted)', 'max-width': '640px' }}
+      >
         <strong>Reserve-active expand repro.</strong> Click the thinking header to expand /
         collapse. The header should stay at its current viewport position — it must NOT jump to the
         bottom or top of the scroll container.

@@ -9,7 +9,7 @@ import { workspaceRowLabel } from './workspace-row-label';
 
 type PillTone = 'warning' | 'destructive';
 
-const PILL_BASE = 'shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] tracking-wide uppercase';
+const PILL_BASE = 'shrink-0 rounded-full border px-1.5 py-0.5 text-micro tracking-wide uppercase';
 
 function pillClass(tone: PillTone, options: { pulse?: boolean; className?: string } = {}): string {
   return cn(

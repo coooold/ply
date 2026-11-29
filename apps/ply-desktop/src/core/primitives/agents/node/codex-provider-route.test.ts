@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { resolveResearchRoute } from './requirement-research-route';
+import { resolveCodexProviderRoute } from './codex-provider-route';
 
 let sourceHome: string;
 beforeEach(async () => {
@@ -25,7 +25,7 @@ it('projects only the effective enterprise model route and its referenced auth, 
       'command = "/not-forwarded"',
     ].join('\n')
   );
-  const route = await resolveResearchRoute({
+  const route = await resolveCodexProviderRoute({
     sourceHome,
     processEnv: { COMPANY_KEY: 'old', TENANT: 'org', UNRELATED: 'private' },
     providerEnv: { COMPANY_KEY: 'new' },
@@ -55,27 +55,30 @@ it.each([
   'model_provider = "local"\n[model_providers.local]\nbase_url = "https://example.test"\n[model_providers.local.auth]\ncommand = "login"',
 ])('never silently falls back to another data recipient', async (toml) => {
   await writeFile(join(sourceHome, 'config.toml'), toml);
-  await expect(resolveResearchRoute({ sourceHome, processEnv: {} })).rejects.toThrow(
+  await expect(resolveCodexProviderRoute({ sourceHome, processEnv: {} })).rejects.toThrow(
     '未向其他服务发送'
   );
 });
 
 it('retains explicit API base overrides and refuses indeterminate adapter overrides', async () => {
   await expect(
-    resolveResearchRoute({
+    resolveCodexProviderRoute({
       sourceHome,
       processEnv: {},
       providerEnv: { OPENAI_BASE_URL: 'https://proxy.example.test/v1' },
     })
   ).resolves.toEqual({ config: {}, env: { OPENAI_BASE_URL: 'https://proxy.example.test/v1' } });
   await expect(
-    resolveResearchRoute({ sourceHome, processEnv: { CODEX_CONFIG: '{"model_provider":"other"}' } })
+    resolveCodexProviderRoute({
+      sourceHome,
+      processEnv: { CODEX_CONFIG: '{"model_provider":"other"}' },
+    })
   ).rejects.toThrow('模型');
 });
 
 it('refuses an adapter-specific MODEL_PROVIDER override rather than falling back to OpenAI', async () => {
   await expect(
-    resolveResearchRoute({ sourceHome, processEnv: { MODEL_PROVIDER: 'company' } })
+    resolveCodexProviderRoute({ sourceHome, processEnv: { MODEL_PROVIDER: 'company' } })
   ).rejects.toThrow('未向其他服务发送');
 });
 
@@ -89,7 +92,7 @@ it('缺少已选提供方的认证变量时返回权限错误而不泄漏变量�
       'env_key = "PRIVATE_MODEL_VARIABLE"',
     ].join('\n')
   );
-  await expect(resolveResearchRoute({ sourceHome, processEnv: {} })).rejects.toMatchObject({
+  await expect(resolveCodexProviderRoute({ sourceHome, processEnv: {} })).rejects.toMatchObject({
     code: 'SCOPE_DENIED',
     message: expect.not.stringContaining('PRIVATE_MODEL_VARIABLE'),
   });

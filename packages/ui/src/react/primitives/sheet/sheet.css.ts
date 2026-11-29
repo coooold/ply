@@ -22,7 +22,7 @@ export const backdrop = style({
   position: 'fixed',
   inset: 0,
   zIndex: 50,
-  backgroundColor: 'rgba(0,0,0,0.4)',
+  backgroundColor: 'var(--em-backdrop)',
   selectors: {
     '&[data-open]': { animation: `${kfFadeIn} 150ms both` },
     '&[data-closed]': { animation: `${kfFadeOut} 150ms both` },
@@ -39,8 +39,9 @@ export const sheetContent = recipe({
     overflow: 'hidden',
     fontSize: tokenVars.textSm,
     color: vars.foreground,
-    backgroundColor: vars.surface,
-    boxShadow: `${vars.shadowLg}, 0 0 0 1px color-mix(in srgb, ${vars.foreground} 10%, transparent)`,
+    vars: { [vars.background]: 'var(--em-dialog-background)' },
+    backgroundColor: vars.background,
+    boxShadow: vars.shadowLg,
     outline: 'none',
   },
   variants: {

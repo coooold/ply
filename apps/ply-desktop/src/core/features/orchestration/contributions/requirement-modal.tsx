@@ -22,6 +22,7 @@ import {
   isSimpleWorkbenchTemplate,
   isV2RequirementWorkbenchTemplate,
 } from '../api/workbench-contract';
+import { WorkbenchExecutionErrorDialog } from '../browser/workbench-execution-error-dialog';
 import {
   useWorkbenchTemplates,
   workbenchRequirementsKey,
@@ -84,7 +85,7 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
   const [content, setContent] = useState('');
   const [strategy, setStrategy] = useState<CreateInput['strategy']>('branch');
   const [preparing, setPreparing] = useState(false);
-  const [prepareError, setPrepareError] = useState<string>();
+  const [prepareError, setPrepareError] = useState<{ message: string }>();
   const [preview, setPreview] = useState<Preview>();
   const [creating, setCreating] = useState(false);
   const sourceHintId = useId();
@@ -246,7 +247,7 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
       });
     } catch (cause) {
       if (!controller.signal.aborted) {
-        setPrepareError(cause instanceof Error ? cause.message : String(cause));
+        setPrepareError({ message: cause instanceof Error ? cause.message : String(cause) });
       }
     } finally {
       if (request.current === controller) {
@@ -633,11 +634,6 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
             {simple ? '正在校验 Git 基线并生成集成分支…' : 'Agent 正在整理需求内容…'}
           </p>
         )}
-        {prepareError && (
-          <p role="alert" className="mt-2 text-sm">
-            {simple ? '生成流程预览失败' : '生成需求预览失败'}：{prepareError}
-          </p>
-        )}
         {disabledReason && (
           <p role="status" className="mt-2 text-xs text-foreground-muted">
             {disabledReason}
@@ -666,6 +662,12 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
           {preparing ? '生成预览中…' : simple ? '预览流程' : '提交需求'}
         </ConfirmButton>
       </Dialog.Footer>
+      {prepareError && (
+        <WorkbenchExecutionErrorDialog
+          failure={prepareError}
+          dismiss={() => setPrepareError(undefined)}
+        />
+      )}
     </>
   );
 });

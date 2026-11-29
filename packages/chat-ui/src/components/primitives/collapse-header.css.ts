@@ -26,7 +26,7 @@ export const collapseHeader = style([
 
 export const chevron = style({
   display: 'inline-block',
-  fontSize: '10px',
+  fontSize: 'var(--em-text-micro)',
   transition: 'transform 150ms ease-out',
 });
 
@@ -43,5 +43,5 @@ export const collapseStatusError = style({
 export const collapseStatusPermission = style({
   marginLeft: 'auto',
   display: 'flex',
-  color: '#eab308',
+  color: 'var(--em-foreground-warning)',
 });

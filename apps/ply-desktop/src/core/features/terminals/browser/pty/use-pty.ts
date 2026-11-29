@@ -1,15 +1,17 @@
 import { type Terminal } from '@xterm/xterm';
 import { reaction } from 'mobx';
 import { useCallback, useEffect, useRef } from 'react';
-import type { FrontendPty, SessionTheme } from '@core/features/terminals/api/browser/pty/pty';
+import {
+  TERMINAL_THEME_FONT_CHANGED,
+  type FrontendPty,
+  type SessionTheme,
+} from '@core/features/terminals/api/browser/pty/pty';
 import { TERMINAL_PADDING_PX } from '@core/features/terminals/api/browser/pty/pty';
 import { measureDimensions } from '@core/features/terminals/api/browser/pty/pty-dimensions';
-import { buildTerminalFontFamily } from '@core/features/terminals/api/browser/pty/terminal-font';
 import { getCellMetrics } from '@core/features/terminals/api/browser/pty/xterm-cell-metrics';
 import { usePaneSizingContext } from '@core/features/terminals/contributions/browser/pty/pane-sizing-context';
 import { getHostClient } from '@core/primitives/desktop-host/browser/host-client';
 import { log } from '@core/primitives/logging/browser/logger';
-import { TERMINAL_FONT_SIZE_DEFAULT } from '@core/primitives/terminals/api';
 import type { AppSettings } from '@core/services/settings/api';
 import { getAppSettingsClient } from '@core/services/settings/api/client';
 import { isRealTaskInput, SubmittedInputBuffer } from './pty-input-buffer';
@@ -330,7 +332,6 @@ export function usePty(
       measureAndResize();
 
       // ── Load settings ──────────────────────────────────────────────────────
-      let customFontFamily = '';
       void getAppSettingsClient()
         .then(async (client) => {
           const settings = (await client.get({
@@ -339,14 +340,10 @@ export function usePty(
           return settings;
         })
         .then((terminalSettings) => {
-          if (terminalSettings?.fontFamily) {
-            customFontFamily = terminalSettings.fontFamily.trim();
-            if (customFontFamily) {
-              frontendPty.terminal.options.fontFamily = buildTerminalFontFamily(customFontFamily);
-            }
-          }
-          frontendPty.terminal.options.fontSize =
-            terminalSettings?.fontSize ?? TERMINAL_FONT_SIZE_DEFAULT;
+          frontendPty.setFontOverrides({
+            fontFamily: terminalSettings?.fontFamily,
+            fontSize: terminalSettings?.fontSize,
+          });
           measureAndResize();
           autoCopyOnSelectionRef.current = terminalSettings?.autoCopyOnSelection ?? false;
           frontendPty.terminal.options.macOptionIsMeta = terminalSettings?.macOptionIsMeta ?? false;
@@ -584,15 +581,10 @@ export function usePty(
       // ── Font / setting change events ───────────────────────────────────────
       const handleFontChange = (e: Event) => {
         const detail = (e as CustomEvent<{ fontFamily?: string; fontSize?: number }>).detail;
-        if (detail?.fontFamily !== undefined) {
-          customFontFamily = detail.fontFamily.trim();
-          terminal.options.fontFamily = buildTerminalFontFamily(customFontFamily);
-        }
-        if (detail?.fontSize !== undefined) {
-          terminal.options.fontSize = detail.fontSize;
-        }
+        if (detail) frontendPty.setFontOverrides(detail);
         measureAndResize();
       };
+      const handleThemeFontChange = () => measureAndResize();
       const handleAutoCopyChange = (e: Event) => {
         const detail = (e as CustomEvent<{ autoCopyOnSelection?: boolean }>).detail;
         autoCopyOnSelectionRef.current = detail?.autoCopyOnSelection ?? false;
@@ -602,10 +594,12 @@ export function usePty(
         terminal.options.macOptionIsMeta = detail?.macOptionIsMeta ?? false;
       };
       window.addEventListener('terminal-font-changed', handleFontChange);
+      window.addEventListener(TERMINAL_THEME_FONT_CHANGED, handleThemeFontChange);
       window.addEventListener('terminal-auto-copy-changed', handleAutoCopyChange);
       window.addEventListener('terminal-mac-option-is-meta-changed', handleMacOptionIsMetaChange);
       cleanups.push(
         () => window.removeEventListener('terminal-font-changed', handleFontChange),
+        () => window.removeEventListener(TERMINAL_THEME_FONT_CHANGED, handleThemeFontChange),
         () => window.removeEventListener('terminal-auto-copy-changed', handleAutoCopyChange),
         () =>
           window.removeEventListener(

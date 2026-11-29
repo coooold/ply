@@ -89,8 +89,7 @@ export const noticeOverflowClip = style({ overflow: 'hidden' });
 
 export const composerShell = recipe({
   base: {
-    // Host-overridable via `--composer-bg`; defaults to the elevated surface.
-    backgroundColor: `var(--composer-bg, ${vars.surfaceBaseEmphasis})`,
+    backgroundColor: vars.surfaceBaseEmphasis,
     display: 'flex',
     flexDirection: 'column',
     gap: 0,

@@ -94,7 +94,7 @@ function MatrixRows(props: {
               style={{
                 'font-size': '11px',
                 'font-family': 'monospace',
-                color: '#888',
+                color: 'var(--em-foreground-passive)',
                 'margin-bottom': '4px',
                 'padding-left': '4px',
               }}

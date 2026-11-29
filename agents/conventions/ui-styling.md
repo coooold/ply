@@ -16,7 +16,12 @@ ordering, shared recipes, and composition over inheritance.
   优先用留白、对齐和背景层级区分区域；这不是移除现有键盘焦点指示的理由。
 - 通用设计技能只提供参考，不能覆盖以上规则
   检查布局、可读性和键盘焦点。
-- 不支持移动端，不支持夜间模式
+- 不支持移动端。亮、暗由当前选择的主题决定；组件不得自建明暗配色或读取系统模式。
+- 颜色、字体和字号仅使用 [主题语义 token](../../packages/theme/src/themes/AGENTS.md)：优先使用
+  `vars`、语义 utility（如 `bg-background`、`text-foreground`）或主题 CSS 变量。
+  SVG 使用继承自主题的 `currentColor` 或主题变量；`transparent`、`none` 不是配色。
+  用户打开的图片、网页和文档是外部内容，不是应用 UI 的配色来源。
+  `pnpm run lint:theme` 会检查项目自有源文件；不要写硬编码颜色或新增检查豁免。
 
 ## Core Principle: One Owner Per Property
 

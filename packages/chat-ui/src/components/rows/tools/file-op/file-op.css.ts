@@ -58,7 +58,7 @@ export const fileOpHeader = style({
 });
 
 export const monoRunning = style({
-  fontFamily: 'monospace',
+  fontFamily: 'var(--em-font-mono)',
   fontSize: vars.typeBodyFontSize,
   color: vars.fgPassive,
 });
@@ -79,7 +79,7 @@ export const fileOpStatusIcon = style({
 export const fileOpPermissionIcon = style([
   fileOpStatusIcon,
   {
-    color: '#eab308',
+    color: 'var(--em-foreground-warning)',
   },
 ]);
 
@@ -93,7 +93,7 @@ export const fileOpErrorIcon = style([
 export const chevronSm = recipe({
   base: {
     display: 'inline-block',
-    fontSize: '10px',
+    fontSize: 'var(--em-text-micro)',
     transition: 'transform 150ms ease-out',
   },
   variants: {

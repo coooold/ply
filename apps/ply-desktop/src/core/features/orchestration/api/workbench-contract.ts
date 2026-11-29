@@ -5,6 +5,7 @@ import {
   REQUIREMENT_ANALYSIS_VERSION,
   requirementAnalysisManifest,
 } from '../plugins/builtin/requirements/manifest';
+import { requirementAnalysisProgressSchema } from './requirement-analysis-progress';
 import { activitySchema, cleanupSchema } from './rollback-activity';
 import type { WorkflowState, workflowActionsFor } from './workflow-state';
 
@@ -72,6 +73,7 @@ const detail = summary.extend({
   availableActions: z.custom<ReturnType<typeof workflowActionsFor>>(),
   nodeTitles: z.record(z.string(), z.string()),
   nativeTaskByNode: z.record(z.string(), nativeTaskSchema),
+  requirementAnalysisProgress: requirementAnalysisProgressSchema.optional(),
   rollbackStatus: activitySchema,
   requirementDocumentSaveError: z.string().optional(),
 });
@@ -159,6 +161,8 @@ const rollback = node.extend({ toDeliveryId: id.nullable() });
 const action = z.discriminatedUnion('kind', [
   node.extend({ kind: z.literal('start') }),
   node.extend({ kind: z.literal('cancel'), attemptId: id }),
+  node.extend({ kind: z.literal('interrupt-requirement-analysis'), attemptId: id, requestId: id }),
+  node.extend({ kind: z.literal('finish-requirement-analysis'), attemptId: id, requestId: id }),
   node.extend({ kind: z.literal('reuse'), reason: z.string().trim().min(1).max(8000) }),
   node.extend({ kind: z.literal('revise'), reason: z.string().trim().min(1).max(8000) }),
   node.extend({

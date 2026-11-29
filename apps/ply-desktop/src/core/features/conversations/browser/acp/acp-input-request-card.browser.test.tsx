@@ -74,16 +74,26 @@ it('提交 ACP 类型化字段值，并省略未填写的可选项', async () =>
   );
 
   const form = page.getByRole('form', { name: 'Agent 问询' });
+  const next = form.getByRole('button', { name: '下一题' });
   await expect.element(form.getByText('共 2 条待回答')).toBeVisible();
+  await expect.element(form.getByRole('radio', { name: '亚洲' })).not.toBeInTheDocument();
+  await act(async () => {
+    await form.getByRole('textbox', { name: '发布备注（必填）' }).fill('发布候选');
+    await next.click();
+  });
   await expect
     .element(form.getByRole('radio', { name: '亚洲' }))
     .toHaveAccessibleDescription('优先区域');
   await act(async () => {
-    await form.getByRole('textbox', { name: '发布备注（必填）' }).fill('发布候选');
     await form.getByText('亚洲', { exact: true }).click();
+    await next.click();
     await form.getByText('集成测试', { exact: true }).click();
+    await next.click();
+    await next.click(); // The replica count already has an explicit default.
     await form.getByRole('spinbutton', { name: '灰度比例（必填）' }).fill('0.5');
+    await next.click();
     await form.getByRole('radio', { name: '否' }).click();
+    await next.click();
     await form.getByRole('button', { name: '提交回答' }).click();
   });
   expect(onResolve).toHaveBeenCalledWith({
@@ -129,6 +139,101 @@ it('校验答案，提交时防重，失败后保留输入以便重试', async (
   await act(async () => submit.click());
   expect(onResolve).toHaveBeenCalledTimes(2);
   expect(onResolve).toHaveBeenLastCalledWith({ action: 'accept', content: { retries: 3 } });
+});
+
+it('Claude 的 Other 跟随原题，多选保留选项，切回单选预设时不发送隐藏文字', async () => {
+  await render({
+    ...request,
+    fields: [
+      {
+        id: 'question_0',
+        type: 'single-select',
+        title: '环境',
+        options: [{ title: '本地', value: 'Local' }],
+        required: false,
+      },
+      {
+        id: 'question_0_custom',
+        type: 'text',
+        title: 'Other',
+        customAnswerFor: { fieldId: 'question_0' },
+        required: false,
+      },
+      {
+        id: 'question_1',
+        type: 'multi-select',
+        title: '测试范围',
+        options: [{ title: '单元', value: 'Unit' }],
+        required: false,
+      },
+      {
+        id: 'question_1_custom',
+        type: 'text',
+        title: 'Other',
+        customAnswerFor: { fieldId: 'question_1' },
+        required: false,
+      },
+    ],
+  });
+  const other = page.getByRole('textbox', { name: '其他回答（必填）' });
+  await expect.element(other).not.toBeInTheDocument();
+  await act(async () => page.getByRole('radio', { name: '其他' }).click());
+  await act(async () => other.fill('此值将隐藏'));
+  await act(async () => page.getByRole('radio', { name: '本地' }).click());
+  await expect.element(other).not.toBeInTheDocument();
+  await act(async () => page.getByRole('button', { name: '下一题' }).click());
+  await expect.element(page.getByRole('radio', { name: '本地' })).not.toBeInTheDocument();
+  await act(async () => page.getByRole('checkbox', { name: '单元' }).click());
+  await act(async () => page.getByRole('checkbox', { name: '其他' }).click());
+  await act(async () => other.fill('API, with "fixtures"'));
+  await act(async () => page.getByRole('button', { name: '提交回答' }).click());
+  expect(onResolve).toHaveBeenCalledExactlyOnceWith({
+    action: 'accept',
+    content: {
+      question_0: 'Local',
+      question_1: ['Unit'],
+      question_1_custom: 'API, with "fixtures"',
+    },
+  });
+});
+
+it('Claude 单选选择其他时只发送自定义答案；普通封闭枚举不添选项', async () => {
+  await render({
+    ...request,
+    fields: [
+      {
+        id: 'closed',
+        title: '通用环境',
+        type: 'single-select',
+        options: [{ value: 'local', title: '本地' }],
+        required: false,
+      },
+      {
+        id: 'question_0',
+        title: 'Provider 环境',
+        type: 'single-select',
+        options: [{ value: 'Local', title: '本地' }],
+        required: false,
+        defaultValue: 'Local',
+      },
+      {
+        id: 'question_0_custom',
+        title: 'Other',
+        type: 'text',
+        customAnswerFor: { fieldId: 'question_0' },
+        required: false,
+      },
+    ],
+  });
+  expect(document.querySelectorAll('[role="radio"]')).toHaveLength(1);
+  await act(async () => page.getByRole('button', { name: '下一题' }).click());
+  await act(async () => page.getByRole('radio', { name: '其他' }).click());
+  await act(async () => page.getByRole('textbox', { name: '其他回答（必填）' }).fill('临时环境'));
+  await act(async () => page.getByRole('button', { name: '提交回答' }).click());
+  expect(onResolve).toHaveBeenCalledExactlyOnceWith({
+    action: 'accept',
+    content: { question_0_custom: '临时环境' },
+  });
 });
 
 it('不回答不触发表单校验，下一张问询卡不沿用上一张的草稿', async () => {
@@ -198,4 +303,33 @@ it('明确提示标准文本格式，校验失败时不提交', async () => {
     action: 'accept',
     content: { contact: 'person@example.com' },
   });
+});
+
+it('非聚焦会话不会弹出问询，聚焦后允许稍后打开且不会重复渲染表单', async () => {
+  const change = vi.fn();
+  const show = async (focused: boolean, dismissed = false) => {
+    await act(async () => {
+      root.render(
+        <AcpInputRequestCard
+          request={request}
+          queueCount={1}
+          onResolve={onResolve}
+          dialog={{ focused, dismissed, onDismissedChange: change }}
+        />
+      );
+    });
+  };
+  const dialog = page.getByRole('dialog', { name: 'Agent 问询' });
+  await show(false);
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: '回答 Agent 问询' })).toBeVisible();
+  await show(true);
+  await expect.element(dialog).toBeVisible();
+  expect(document.querySelectorAll('form')).toHaveLength(1);
+  await act(async () => dialog.getByRole('button', { name: '稍后回答' }).click());
+  expect(change).toHaveBeenLastCalledWith(true);
+  await show(false, true);
+  await show(true, true);
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: '回答 Agent 问询' })).toBeVisible();
 });

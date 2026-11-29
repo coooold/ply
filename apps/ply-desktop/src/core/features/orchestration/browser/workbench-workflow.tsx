@@ -1,8 +1,8 @@
 import { EmptyState } from '@ply/ui/react/components';
 import { Button, Checkbox, Spinner, Tabs } from '@ply/ui/react/primitives';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   getProjectStore,
   projectData,
@@ -13,24 +13,35 @@ import { allRequirementsEventKey } from '../api/contract';
 import type { TemplateNode } from '../api/plugins/graph';
 import { refSchema, type Json, type Ref } from '../api/plugins/protocol';
 import {
+  authoringResultSchema,
   candidateSetSchema,
   developmentPlanSchema,
+  REQUIREMENT_ANALYSIS_FINISHED,
   REQUIREMENT_ANALYSIS_FORM_KIND,
+  REQUIREMENT_ANALYSIS_INTERRUPTED,
   requirementAnalysisCheckpointSchema,
   taskConfigSchema,
   testPlanSchema,
   type DevelopmentPlan,
+  type RequirementAnalysisCheckpoint,
 } from '../api/plugins/schemas';
 import type { WorkbenchAction, WorkbenchDetail } from '../api/workbench-contract';
 import {
   activeWorkflowAttempt,
   currentWorkflowArchive,
   refKey,
+  resolveWorkflowInputs,
   selectedWorkflowDelivery,
+  type WorkflowAttempt,
   type WorkflowDelivery,
   type WorkflowState,
 } from '../api/workflow-state';
 import { REQUIREMENT_ANALYSIS_VERSION } from '../plugins/builtin/requirements/manifest';
+import { useRequirementAnalysisProgress } from './use-requirement-analysis-progress';
+import type {
+  RequirementDraftSave,
+  RequirementDraftSaveAck,
+} from './use-requirement-draft-autosave';
 import {
   downloadWorkbenchReport,
   workbenchArtifactMarkdown,
@@ -42,6 +53,8 @@ import {
   type WorkbenchDocumentNavigation,
   type WorkbenchDocumentTarget,
 } from './workbench-evidence';
+import { WorkbenchExecutionErrorDialog } from './workbench-execution-error-dialog';
+import { WorkbenchFlowDiagram, type WorkflowDiagramNode } from './workbench-flow-diagram';
 import { WorkbenchForm } from './workbench-form';
 import { WorkbenchAttemptHistory } from './workbench-history';
 import { WorkbenchField, WorkbenchTextarea } from './workbench-plan-editor';
@@ -61,10 +74,12 @@ type Decide = Extract<WorkbenchAction, { kind: 'decide' }>;
 type DecisionItems = Decide['items'];
 type Invoke = (
   action: WorkbenchAction,
-  followUp?: 'retry-requirement-analysis'
+  followUp?: 'retry-requirement-analysis' | 'autosave-requirement-draft'
 ) => Promise<boolean>;
 type DetailWithWorkflow = WorkbenchDetail & { state: WorkflowState };
 type ProjectBinding = WorkbenchDetail['projects'][number];
+type AnalysisFailure = { id: string; message: string; code?: string; savingDraft?: boolean };
+type CommandError = AnalysisFailure & { requirementId: string };
 
 const detailKey = (id: string) => ['orchestration-workflow', id] as const;
 const types: Record<string, string> = {
@@ -127,10 +142,112 @@ function nodeStatus(state: WorkflowState, nodeId: string, canStart: boolean) {
   return canStart ? '可开始' : '待前置交付';
 }
 
+type StepStatus = Pick<WorkflowDiagramNode, 'status' | 'tone' | 'disabled'>;
+
+function diagramNodeStatus(
+  node: TemplateNode,
+  detail: DetailWithWorkflow,
+  artifacts: ArtifactIndex,
+  previouslyReached: ReadonlySet<string>,
+  archivedNodeId: string | undefined
+): StepStatus {
+  const { state } = detail;
+  const actions = detail.availableActions[node.id];
+  const canStart = !!actions?.start;
+  // Being allowed to execute a plugin and having reached its stage are separate.
+  // A disabled plugin can still be inspected when its inputs are ready.
+  const disabledPluginReady =
+    actions?.pluginEnabled === false && resolveWorkflowInputs(state, node) !== null;
+  if (!canStart && !previouslyReached.has(node.id) && !disabledPluginReady) {
+    return { status: '未到达', tone: 'neutral', disabled: true };
+  }
+
+  const view = (status: string, tone: StepStatus['tone']): StepStatus => ({
+    status,
+    tone,
+    disabled: false,
+  });
+  if (node.id === archivedNodeId) return view('归档完成', 'success');
+  const attempt = activeWorkflowAttempt(state, node.id);
+  if (
+    node.type === 'ply.archive' &&
+    !attempt &&
+    canStart &&
+    selectedWorkflowDelivery(state, node.id)
+  )
+    return view('待重新核对', 'warning');
+  const analysis = isRequirementAnalysisNode(node);
+  if (analysis && attempt?.status === 'waiting' && attempt.waiting?.request.kind === 'form') {
+    const checkpoint = requirementAnalysisCheckpointSchema.safeParse(
+      artifacts.get(refKey(attempt.waiting.checkpoint))?.value
+    ).data;
+    if (checkpointFailure(attempt, checkpoint)) return view('草稿生成失败', 'error');
+  }
+  const status = nodeStatus(state, node.id, canStart);
+  switch (status) {
+    case '已签收':
+      return view(analysis ? '已验收' : status, 'success');
+    case '交付已验证':
+      return actions?.accept
+        ? view(analysis ? '待验收' : '待签收', 'active')
+        : view(status, 'success');
+    case '执行失败':
+      return view(status, 'error');
+    case '待复核':
+    case '暂停待核对':
+    case '本轮已停止':
+    case '已退回':
+    case '需要返工':
+      return view(status, 'warning');
+    case '待前置交付':
+      return disabledPluginReady ? view('插件已禁用', 'warning') : view(status, 'neutral');
+    default:
+      return view(status, 'active');
+  }
+}
+
+function developmentStatus(nodes: readonly StepStatus[]): StepStatus {
+  const first = nodes[0];
+  if (!first) return { status: '待生成', tone: 'neutral', disabled: true };
+  if (nodes.length === 1) return first;
+  if (nodes.every((node) => node.tone === 'success')) {
+    return { status: '已完成', tone: 'success', disabled: false };
+  }
+  for (const tone of ['error', 'warning', 'active'] as const) {
+    const matching = nodes.find((node) => node.tone === tone);
+    if (matching) return matching;
+  }
+  return nodes.some((node) => !node.disabled)
+    ? { status: '待前置交付', tone: 'neutral', disabled: false }
+    : first;
+}
+
+function checkpointFailure(
+  attempt: WorkflowAttempt | undefined,
+  analysis: RequirementAnalysisCheckpoint | undefined
+): AnalysisFailure | undefined {
+  if (!attempt || !analysis?.draftError) return;
+  const { draftFailure, draftError } = analysis;
+  if (draftFailure) return { ...draftFailure, message: draftError };
+  // Older checkpoints did not identify execution errors separately. Match only a
+  // recorded runner failure, not local validation guidance or an intentional stop.
+  const event = [...attempt.consumedEvents].reverse().find((item) => item.kind === 'job');
+  const result = authoringResultSchema.safeParse(event?.value).data;
+  if (
+    event &&
+    result?.kind === 'runner-error' &&
+    result.message === draftError &&
+    result.code !== REQUIREMENT_ANALYSIS_INTERRUPTED &&
+    result.code !== REQUIREMENT_ANALYSIS_FINISHED
+  )
+    return { id: event.id, code: result.code, message: draftError };
+}
+
 function NodeCard({
   node,
   detail,
   busy,
+  activePanel,
   commandError,
   execute,
   artifacts,
@@ -145,7 +262,8 @@ function NodeCard({
   node: TemplateNode;
   detail: DetailWithWorkflow;
   busy: boolean;
-  commandError?: string;
+  activePanel: boolean;
+  commandError?: CommandError;
   execute: Invoke;
   artifacts: ArtifactIndex;
   documents: WorkbenchDocumentNavigation;
@@ -156,6 +274,7 @@ function NodeCard({
   selectForBatch: (deliveryId: string, value: boolean) => void;
   nested: boolean;
 }) {
+  const queries = useQueryClient();
   const { state } = detail;
   const attempt = activeWorkflowAttempt(state, node.id);
   const selected = selectedWorkflowDelivery(state, node.id);
@@ -166,6 +285,7 @@ function NodeCard({
   const review = state.reviews.find((item) => item.nodeId === node.id);
   const task = detail.nativeTaskByNode?.[node.id];
   const [note, setNote] = useState('');
+  const [dismissedFailures, setDismissedFailures] = useState<ReadonlySet<string>>(() => new Set());
   const [reason, setReason] = useState('');
   const [openError, setOpenError] = useState('');
   const [openingTask, setOpeningTask] = useState(false);
@@ -177,6 +297,9 @@ function NodeCard({
     currentWorkflowArchive(state)?.delivery.nodeId === node.id;
   // Reuse a request token after transport errors so the host can safely replay the event.
   const formEvent = useRef<{ request: string; value: string; id: string } | undefined>(undefined);
+  const draftSaveEvent = useRef<{ requestId: string; value: string; criteria: string } | undefined>(
+    undefined
+  );
   const formProjects = detail.projects.map((binding) => ({
     id: binding.repositoryId,
     name: projects.get(binding.repositoryId) ?? binding.projectId,
@@ -196,14 +319,23 @@ function NodeCard({
         ref.kind === request.schema.kind &&
         ref.schemaVersion === request.schema.schemaVersion
     );
-  const checkpointValue = waiting && artifacts.get(refKey(waiting.checkpoint))?.value;
+  const isRequirementAnalysis = isRequirementAnalysisNode(node);
+  const terminalAnalysis = isRequirementAnalysis && attempt?.status === 'failed';
+  const checkpointValue = waiting
+    ? artifacts.get(refKey(waiting.checkpoint))?.value
+    : terminalAnalysis
+      ? [...state.artifacts]
+          .reverse()
+          .find(
+            (entry) => entry.attemptId === attempt.id && entry.ref.kind === 'workbench.checkpoint'
+          )?.value
+      : undefined;
   const checkpoint =
     checkpointValue && typeof checkpointValue === 'object' && !Array.isArray(checkpointValue)
       ? checkpointValue
       : undefined;
   const suggestion = checkpoint?.suggestion;
   const draft = suggestion ?? (previous && artifacts.get(refKey(previous))?.value);
-  const isRequirementAnalysis = isRequirementAnalysisNode(node);
   const analysisForm =
     isRequirementAnalysis &&
     request?.kind === 'form' &&
@@ -213,6 +345,55 @@ function NodeCard({
     ? requirementAnalysisCheckpointSchema.safeParse(checkpoint).data
     : undefined;
   const analysisDraft = analysis?.suggestion?.markdown;
+  const draftFailure = isRequirementAnalysis ? checkpointFailure(attempt, analysis) : undefined;
+  const jobFailure =
+    terminalAnalysis && attempt.failure
+      ? { id: 'attempt:' + attempt.id, ...attempt.failure }
+      : draftFailure && { ...draftFailure, id: 'job:' + attempt?.id + '/' + draftFailure.id };
+  const diskFailure = detail.requirementDocumentSaveError
+    ? {
+        id: 'document:' + detail.requirementDocumentSaveError,
+        message: '需求文档保存失败：' + detail.requirementDocumentSaveError,
+      }
+    : undefined;
+  const activeFailure =
+    isRequirementAnalysis && activePanel
+      ? [commandError, diskFailure, jobFailure].find(
+          (item) => item && !dismissedFailures.has(item.id)
+        )
+      : undefined;
+  const analysisJob = isRequirementAnalysis && request?.kind === 'job' ? request : undefined;
+  const pendingFormValue =
+    attempt?.pendingEvent?.kind === 'form' ? attempt.pendingEvent.value : undefined;
+  const analysisSaving =
+    analysisForm &&
+    attempt?.status === 'running' &&
+    pendingFormValue !== null &&
+    typeof pendingFormValue === 'object' &&
+    !Array.isArray(pendingFormValue) &&
+    pendingFormValue.kind === 'save';
+  const analysisRunning =
+    isRequirementAnalysis &&
+    ((attempt?.status === 'running' && !analysisSaving) ||
+      (!!analysisJob && attempt?.status === 'waiting'));
+  const analysisStopping = !!analysisJob && attempt?.status === 'cancelling';
+  const liveProgress = useRequirementAnalysisProgress(
+    detail.id,
+    analysisRunning && analysisJob ? attempt?.id : undefined,
+    analysisRunning ? analysisJob?.id : undefined,
+    detail.requirementAnalysisProgress
+  );
+  const analysisEditable =
+    analysisForm && (!!actions?.resume || analysisSaving) && detail.status !== 'archived';
+  const analysisBusy = analysisRunning || analysisStopping;
+  const showAnalysisEditor =
+    analysisBusy || analysisEditable || (terminalAnalysis && (!selected || !!analysisDraft));
+
+  function controlAnalysis(kind: 'interrupt-requirement-analysis' | 'finish-requirement-analysis') {
+    if (busy || !analysisRunning || !attempt || !analysisJob) return;
+    void execute({ kind, nodeId: node.id, attemptId: attempt.id, requestId: analysisJob.id });
+  }
+
   // Do not list analysis history, but preserve exact upstream document links from other stages.
   const shownDeliveries = isRequirementAnalysis
     ? deliveries.filter(
@@ -273,9 +454,11 @@ function NodeCard({
     ? inputScenarios.filter(({ repositoryIds }) => repositoryIds.some((id) => changed.has(id)))
     : inputScenarios;
 
-  async function submit(value: Json) {
-    if (!attempt || request?.kind !== 'form') return false;
-    const key = attempt.id + '/' + request.id;
+  async function submit(value: Json, expectedRequestId?: string, quiet = false) {
+    if (!attempt || (!expectedRequestId && request?.kind !== 'form')) return false;
+    const requestId = expectedRequestId ?? request?.id;
+    if (!requestId) return false;
+    const key = attempt.id + '/' + requestId;
     const data = JSON.stringify(value);
     if (
       !formEvent.current ||
@@ -284,14 +467,60 @@ function NodeCard({
     ) {
       formEvent.current = { request: key, value: data, id: crypto.randomUUID() };
     }
-    return execute({
-      kind: 'resume',
-      nodeId: node.id,
-      attemptId: attempt.id,
-      requestId: request.id,
-      eventId: formEvent.current.id,
-      value,
-    });
+    return execute(
+      {
+        kind: 'resume',
+        nodeId: node.id,
+        attemptId: attempt.id,
+        requestId,
+        eventId: formEvent.current.id,
+        value,
+      },
+      quiet ? 'autosave-requirement-draft' : undefined
+    );
+  }
+
+  function cachedAnalysisForm() {
+    const latest = queries.getQueryData<WorkbenchDetail>(detailKey(detail.id));
+    const current = latest?.state && activeWorkflowAttempt(latest.state, node.id);
+    if (!current || current.id !== attempt?.id || current.waiting?.request.kind !== 'form') return;
+    const { request, checkpoint } = current.waiting;
+    const artifact = latest.state?.artifacts.find(
+      (item) => refKey(item.ref) === refKey(checkpoint)
+    );
+    const checkpointValue = requirementAnalysisCheckpointSchema.safeParse(artifact?.value).data;
+    if (!checkpointValue?.suggestion) return;
+    return { requestId: request.id, suggestion: checkpointValue.suggestion };
+  }
+
+  async function saveDraft(
+    value: RequirementDraftSave,
+    expectedRequestId: string
+  ): Promise<RequirementDraftSaveAck | undefined> {
+    const before = cachedAnalysisForm();
+    if (!before) return;
+    const encoded = JSON.stringify(value);
+    const exactReplay =
+      draftSaveEvent.current?.requestId === expectedRequestId &&
+      draftSaveEvent.current.value === encoded &&
+      formEvent.current?.request === attempt?.id + '/' + expectedRequestId &&
+      formEvent.current.value === encoded;
+    if (before.requestId !== expectedRequestId && !exactReplay) return;
+    const criteria =
+      exactReplay && draftSaveEvent.current
+        ? draftSaveEvent.current.criteria
+        : (value.successCriteria ?? before.suggestion.successCriteria).join('\n');
+    draftSaveEvent.current = { requestId: expectedRequestId, value: encoded, criteria };
+    if (!(await submit(value, expectedRequestId, true))) return;
+    const after = cachedAnalysisForm();
+    if (
+      !after ||
+      after.requestId === expectedRequestId ||
+      after.suggestion.markdown !== value.markdown ||
+      after.suggestion.successCriteria.join('\n') !== criteria
+    )
+      return;
+    return { requestId: after.requestId, markdown: value.markdown, criteria };
   }
 
   async function decide(decision: Decide['decision']) {
@@ -302,15 +531,8 @@ function NodeCard({
 
   const title = titleById(node.id);
   const dependencies = workflowDependencies(node);
-  const analysisStatus = analysisForm
-    ? analysis?.clarificationQuestions?.length
-      ? '待澄清'
-      : analysisDraft
-        ? '待核对草稿'
-        : '待补充材料'
-    : isRequirementAnalysis && actions?.accept && showDecision
-      ? '待验收'
-      : undefined;
+  const analysisStatus =
+    isRequirementAnalysis && actions?.accept && showDecision ? '待验收' : undefined;
   const status = canExport
     ? '归档完成'
     : node.type === 'ply.archive' && selected && !attempt && actions?.start
@@ -327,56 +549,75 @@ function NodeCard({
   return (
     <article
       aria-label={title}
-      className={nested ? 'min-w-0 space-y-3 rounded-md bg-background p-3' : noteSurface}
+      className={
+        isRequirementAnalysis
+          ? 'min-w-0 space-y-3'
+          : nested
+            ? 'min-w-0 space-y-3 rounded-md bg-background p-3'
+            : noteSurface
+      }
     >
-      <header className="space-y-2">
-        <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <Heading className="min-w-0 text-sm font-semibold wrap-anywhere">{title}</Heading>
-          <span
-            data-tone={tone}
-            className="rounded-sm px-2 py-0.5 text-xs text-foreground-muted data-[tone=active]:bg-background-secondary-2 data-[tone=active]:text-foreground data-[tone=success]:bg-background-success data-[tone=success]:text-foreground"
-          >
-            {isRequirementAnalysis && status === '已签收' ? '已验收' : status}
-          </span>
-        </div>
-        {dependencies.size > 0 && (
-          <p className="text-xs wrap-anywhere text-foreground-muted">
-            前置：
-            {Array.from(
-              dependencies,
-              ([id, gate]) =>
-                titleById(id) +
-                (gate === 'accepted' ? '（签收）' : gate === 'checked' ? '（验证）' : '（交付）')
-            ).join('、')}
-          </p>
-        )}
-        <p className="text-xs wrap-anywhere text-foreground-muted">
-          {node.scope.repositoryId && (
-            <>{projects.get(node.scope.repositoryId) ?? node.scope.repositoryId} · </>
+      {!isRequirementAnalysis && (
+        <header className="space-y-2">
+          <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <Heading className="min-w-0 text-sm font-semibold wrap-anywhere">{title}</Heading>
+            <span
+              data-tone={tone}
+              className="rounded-sm px-2 py-0.5 text-xs text-foreground-muted data-[tone=active]:bg-background-secondary-2 data-[tone=active]:text-foreground data-[tone=success]:bg-background-success data-[tone=success]:text-foreground"
+            >
+              {status}
+            </span>
+          </div>
+          {dependencies.size > 0 && (
+            <p className="text-xs wrap-anywhere text-foreground-muted">
+              前置：
+              {Array.from(
+                dependencies,
+                ([id, gate]) =>
+                  titleById(id) +
+                  (gate === 'accepted' ? '（签收）' : gate === 'checked' ? '（验证）' : '（交付）')
+              ).join('、')}
+            </p>
           )}
-          <code>
-            {node.type}@{node.version}
-          </code>
-        </p>
-      </header>
+          <p className="text-xs wrap-anywhere text-foreground-muted">
+            {node.scope.repositoryId && (
+              <>{projects.get(node.scope.repositoryId) ?? node.scope.repositoryId} · </>
+            )}
+            <code>
+              {node.type}@{node.version}
+            </code>
+          </p>
+        </header>
+      )}
+      {isRequirementAnalysis && (status === '待验收' || status === '已签收') && (
+        <p className="text-xs text-foreground-muted">{status === '已签收' ? '已验收' : status}</p>
+      )}
       {actions?.pluginEnabled === false && (
         <p className="text-sm text-foreground-muted">
           此插件已禁用。要执行此节点，请在设置中启用「{detail.nodeTitles[node.id] ?? node.type}」。
         </p>
       )}
-      {commandError && (
+      {!isRequirementAnalysis && commandError && (
         <p role="alert" className="text-sm break-words">
-          {commandError}
+          {commandError.message}
         </p>
       )}
-      {waiting && (
+      {activeFailure && (
+        <WorkbenchExecutionErrorDialog
+          key={activeFailure.id}
+          failure={activeFailure}
+          savingDraft={'savingDraft' in activeFailure && activeFailure.savingDraft === true}
+          retryDocument={
+            activeFailure === diskFailure
+              ? { run: () => void execute({ kind: 'recover' }), busy }
+              : undefined
+          }
+          dismiss={() => setDismissedFailures((seen) => new Set([...seen, activeFailure.id]))}
+        />
+      )}
+      {!isRequirementAnalysis && waiting && (
         <p role="status" className="text-sm">
-          {analysisForm &&
-          analysis?.draftError &&
-          !analysis.suggestion &&
-          !analysis.clarificationQuestions?.length
-            ? '需求草稿生成失败'
-            : waiting.reason}
+          {waiting.reason}
         </p>
       )}
       {waiting && signed && signedSet && (
@@ -395,7 +636,7 @@ function NodeCard({
           )}
         </div>
       )}
-      {attempt?.failure && (
+      {!isRequirementAnalysis && attempt?.failure && (
         <div role="alert" className="space-y-1 text-sm">
           <p>
             {attempt.failure.message}（{attempt.failure.code}）
@@ -522,7 +763,7 @@ function NodeCard({
           {openError}
         </p>
       )}
-      {isRequirementAnalysis && detail.requirementDocumentSaveError && (
+      {isRequirementAnalysis && diskFailure && dismissedFailures.has(diskFailure.id) && (
         <div role="alert" className="space-y-2 text-sm wrap-anywhere">
           <p>需求文档保存失败：{detail.requirementDocumentSaveError}</p>
           <Button size="sm" disabled={busy} onClick={() => void execute({ kind: 'recover' })}>
@@ -530,39 +771,57 @@ function NodeCard({
           </Button>
         </div>
       )}
-      {analysisDraft && !(analysisForm && actions?.resume) && (
-        <WorkbenchRequirementDraft
-          markdown={analysisDraft}
-          sourceMaterial={analysis?.sourceMaterialDraft}
+      {showAnalysisEditor && attempt ? (
+        <WorkbenchRequirementAnalysis
+          key={attempt.id}
+          busy={busy || analysisStopping}
+          analysis={analysis}
+          terminalFailure={terminalAnalysis}
+          diskSaveFailed={!!diskFailure}
+          draftFailureReported={!!draftFailure}
+          running={analysisBusy}
+          liveMarkdown={liveProgress?.markdown}
+          activity={
+            analysisStopping
+              ? '正在停止本轮分析…'
+              : analysisRunning
+                ? (liveProgress?.activity ?? '正在生成需求文档…')
+                : undefined
+          }
+          onInterrupt={
+            analysisRunning && analysisJob
+              ? () => controlAnalysis('interrupt-requirement-analysis')
+              : undefined
+          }
+          onFinish={
+            analysisRunning && analysisJob && analysisDraft
+              ? () => controlAnalysis('finish-requirement-analysis')
+              : undefined
+          }
+          visible={activePanel}
+          onSaveDraft={saveDraft}
+          onSubmit={submit}
+        />
+      ) : isRequirementAnalysis && analysisDraft ? (
+        <WorkbenchRequirementDraft markdown={analysisDraft} />
+      ) : null}
+      {!isRequirementAnalysis && actions?.resume && request?.kind === 'form' && attempt && (
+        <WorkbenchForm
+          key={attempt.id + '/' + request.id}
+          schema={request.schema}
+          busy={busy}
+          title={detail.title}
+          projects={formProjects}
+          scenarios={scenarios}
+          draft={draft}
+          documentInstructions={
+            typeof checkpoint?.documentInstructions === 'string'
+              ? checkpoint.documentInstructions
+              : undefined
+          }
+          onSubmit={submit}
         />
       )}
-      {actions?.resume &&
-        request?.kind === 'form' &&
-        attempt &&
-        (analysisForm ? (
-          <WorkbenchRequirementAnalysis
-            key={attempt.id + '/' + request.id}
-            busy={busy}
-            analysis={analysis}
-            onSubmit={submit}
-          />
-        ) : (
-          <WorkbenchForm
-            key={attempt.id + '/' + request.id}
-            schema={request.schema}
-            busy={busy}
-            title={detail.title}
-            projects={formProjects}
-            scenarios={scenarios}
-            draft={draft}
-            documentInstructions={
-              typeof checkpoint?.documentInstructions === 'string'
-                ? checkpoint.documentInstructions
-                : undefined
-            }
-            onSubmit={submit}
-          />
-        ))}
       {!isRequirementAnalysis && review && (
         <div className="space-y-1 text-sm">
           <p>
@@ -742,12 +1001,14 @@ function WorkflowNodes({
   execute,
   pending,
   errors,
+  scrollHost,
 }: {
   detail: DetailWithWorkflow;
   projects: ReadonlyMap<string, string>;
   execute: Invoke;
   pending: ReadonlySet<string>;
-  errors: Readonly<Record<string, string>>;
+  errors: Readonly<Record<string, CommandError>>;
+  scrollHost: RefObject<HTMLDivElement | null>;
 }) {
   const { state } = detail;
   const [batchSelected, setBatchSelected] = useState<ReadonlySet<string>>(() => new Set());
@@ -761,16 +1022,35 @@ function WorkflowNodes({
   };
   const { lanes, development } = layoutWorkbenchSteps(nodes, state.template.workflow);
   const steps = lanes.flat();
-  const stepsWithTitles = steps.map((step) => ({
-    step,
-    title:
-      step.kind === 'node'
-        ? state.template.workflow === 'simple' && step.node.type === 'ply.manual-acceptance'
-          ? '测试'
-          : titleById(step.id)
-        : step.title,
-  }));
-  const stepTitles = new Map(stepsWithTitles.map(({ step, title }) => [step.id, title]));
+  const archive = detail.status === 'archived' ? currentWorkflowArchive(state) : null;
+  const archivedNodeId = archive?.delivery.nodeId;
+  const previouslyReached = new Set(
+    [state.attempts, state.deliveries, state.reviews].flatMap((entries) =>
+      entries.map(({ nodeId }) => nodeId)
+    )
+  );
+  const statusByNode = (node: TemplateNode) =>
+    diagramNodeStatus(node, detail, artifacts, previouslyReached, archivedNodeId);
+  const diagramLanes = lanes.map((lane) =>
+    lane.map((step): WorkflowDiagramNode => {
+      const status =
+        step.kind === 'node'
+          ? statusByNode(step.node)
+          : developmentStatus(step.kind === 'development' ? development.map(statusByNode) : []);
+      const title =
+        step.kind === 'node'
+          ? state.template.workflow === 'simple' && step.node.type === 'ply.manual-acceptance'
+            ? '测试'
+            : titleById(step.id)
+          : step.title;
+      return { id: step.id, tabId: step.tabId, title, dependencies: step.dependencies, ...status };
+    })
+  );
+  const diagramNodes = diagramLanes.flat();
+  const reachedTabs = new Set(
+    diagramNodes.filter((step) => !step.disabled).map((step) => step.tabId)
+  );
+  const stepTitles = new Map(diagramNodes.map(({ id, title }) => [id, title]));
   function needsAttention(node: TemplateNode) {
     const attempt = activeWorkflowAttempt(state, node.id);
     const actions = detail.availableActions[node.id];
@@ -783,27 +1063,28 @@ function WorkflowNodes({
       state.reviews.some((review) => review.nodeId === node.id)
     );
   }
-  const archive = detail.status === 'archived' ? currentWorkflowArchive(state) : null;
   const suggestedTabId =
-    (archive && steps.find((step) => step.id === archive.delivery.nodeId)?.tabId) ||
-    steps.find((step) =>
-      step.kind === 'node'
-        ? needsAttention(step.node)
-        : step.kind === 'development' && development.some(needsAttention)
+    (archivedNodeId && steps.find((step) => step.id === archivedNodeId)?.tabId) ||
+    steps.find(
+      (step) =>
+        reachedTabs.has(step.tabId) &&
+        (step.kind === 'node'
+          ? needsAttention(step.node)
+          : step.kind === 'development' && development.some(needsAttention))
     )?.tabId ||
-    steps[0]?.tabId;
+    reachedTabs.values().next().value;
   const [tabs, setTabs] = useState(() => ({
     selected: suggestedTabId,
     visited: new Set(suggestedTabId ? [suggestedTabId] : []),
   }));
-  const selectedTabId = steps.some((step) => step.tabId === tabs.selected)
-    ? tabs.selected
-    : suggestedTabId;
+  const selectedTabId =
+    tabs.selected && reachedTabs.has(tabs.selected) ? tabs.selected : suggestedTabId;
   const showingRequirementAnalysis = steps.some(
     (step) =>
       step.tabId === selectedTabId && step.kind === 'node' && isRequirementAnalysisNode(step.node)
   );
   const documentScope = useId();
+  const flowHeader = useRef<HTMLDivElement>(null);
   const [pendingDocument, setPendingDocument] = useState<WorkbenchDocumentTarget>();
   const documentTabs = new Map(
     steps.flatMap((step) => (step.kind === 'node' ? [[step.id, step.tabId]] : []))
@@ -822,6 +1103,7 @@ function WorkflowNodes({
     }
   }
   function selectTab(tabId: string) {
+    if (!reachedTabs.has(tabId) || tabId === selectedTabId) return;
     setTabs((current) => ({
       selected: tabId,
       visited: new Set([...current.visited, ...(selectedTabId ? [selectedTabId, tabId] : [tabId])]),
@@ -839,11 +1121,22 @@ function WorkflowNodes({
     if (!pendingDocument) return;
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById(pendingDocument.id);
-      target?.scrollIntoView({ block: 'nearest' });
-      target?.focus({ preventScroll: true });
+      const viewport = scrollHost.current;
+      const header = flowHeader.current;
+      if (!target || !viewport || !header) return;
+      const { bottom } = viewport.getBoundingClientRect();
+      const top = header.getBoundingClientRect().bottom;
+      const bounds = target.getBoundingClientRect();
+      // The sticky diagram covers the viewport's first row; place the document below it.
+      if (bounds.top < top || (bounds.bottom > bottom && bounds.height > bottom - top)) {
+        viewport.scrollBy({ top: bounds.top - top });
+      } else if (bounds.bottom > bottom) {
+        viewport.scrollBy({ top: bounds.bottom - bottom });
+      }
+      target.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [pendingDocument]);
+  }, [pendingDocument, scrollHost]);
   const groups = new Map<string | undefined, TemplateNode[]>();
   for (const node of development) {
     const id = node.scope.milestoneId;
@@ -859,7 +1152,7 @@ function WorkflowNodes({
       return next;
     });
   }
-  function nodeCard(node: TemplateNode, nested: boolean) {
+  function nodeCard(node: TemplateNode, nested: boolean, activePanel = true) {
     const selected = selectedWorkflowDelivery(state, node.id);
     return (
       <NodeCard
@@ -868,7 +1161,8 @@ function WorkflowNodes({
         detail={detail}
         nested={nested}
         busy={pending.has(node.id) || pending.has('*')}
-        commandError={errors[node.id]}
+        activePanel={activePanel}
+        commandError={errors[node.id]?.requirementId === detail.id ? errors[node.id] : undefined}
         execute={execute}
         artifacts={artifacts}
         documents={documents}
@@ -974,56 +1268,35 @@ function WorkflowNodes({
   return (
     <section
       aria-label={state.template.workflow === 'simple' ? '流程步骤' : '需求步骤'}
-      className="space-y-5"
+      className="min-w-0 space-y-5"
     >
       <Tabs.Root
-        value={selectedTabId}
+        value={selectedTabId ?? null}
         onValueChange={(value) => {
-          if (typeof value === 'string') selectTab(value);
+          if (typeof value !== 'string' || value === selectedTabId || !reachedTabs.has(value))
+            return;
+          selectTab(value);
+          scrollHost.current?.scrollTo({ top: 0 });
         }}
-        className="space-y-4"
+        className="min-w-0 space-y-3"
       >
-        <Tabs.List
-          aria-label={state.template.workflow === 'simple' ? '流程步骤' : '需求步骤'}
-          activateOnFocus
-          className="max-w-full flex-wrap px-1"
-        >
-          {stepsWithTitles.map(({ step, title }) => (
-            <Tabs.Tab
-              key={step.tabId}
-              value={step.tabId}
-              title={title}
-              className="max-w-48 min-w-0"
-            >
-              <span
-                data-current={selectedTabId === step.tabId}
-                className="min-w-0 truncate rounded-sm px-2 py-0.5 text-xs text-foreground-muted data-[current=true]:bg-background-secondary-2 data-[current=true]:font-medium data-[current=true]:text-foreground"
-              >
-                {title}
-              </span>
-            </Tabs.Tab>
-          ))}
-        </Tabs.List>
-        {stepsWithTitles.map(({ step, title }) => (
+        <div ref={flowHeader} className="sticky top-0 z-10 bg-background">
+          <WorkbenchFlowDiagram
+            label={state.template.workflow === 'simple' ? '流程步骤' : '需求步骤'}
+            lanes={diagramLanes}
+            selectedTabId={selectedTabId}
+          />
+        </div>
+        {steps.map((step) => (
           <Tabs.Panel key={step.tabId} value={step.tabId} keepMounted className="group/step-panel">
-            {(selectedTabId === step.tabId || tabs.visited.has(step.tabId)) && (
-              <div className="rounded-lg group-focus-visible/step-panel:ring-2 group-focus-visible/step-panel:ring-border-primary">
-                {step.kind === 'node' ? (
-                  nodeCard(step.node, false)
-                ) : step.kind === 'development' ? (
-                  developmentSection(step.id, step.dependencies)
-                ) : (
-                  <article aria-label={title} className={noteSurface}>
-                    <header className="flex flex-wrap items-baseline justify-between gap-2">
-                      <h3 className="text-sm font-semibold wrap-anywhere">{title}</h3>
-                      <span className="px-2 py-0.5 text-xs text-foreground-muted">待生成</span>
-                    </header>
-                    {stepPrerequisites(step.dependencies)}
-                    <p className="text-xs text-foreground-muted">{step.pending}</p>
-                  </article>
-                )}
-              </div>
-            )}
+            {step.kind !== 'planned' &&
+              (selectedTabId === step.tabId || tabs.visited.has(step.tabId)) && (
+                <div className="rounded-lg group-focus-visible/step-panel:ring-2 group-focus-visible/step-panel:ring-border-primary">
+                  {step.kind === 'node'
+                    ? nodeCard(step.node, false, selectedTabId === step.tabId)
+                    : developmentSection(step.id, step.dependencies)}
+                </div>
+              )}
           </Tabs.Panel>
         ))}
       </Tabs.Root>
@@ -1056,9 +1329,18 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
     queryKey: detailKey(requirementId),
     queryFn: async () => (await getOrchestrationClient()).workbenchGet({ id: requirementId }),
     retry: false,
+    structuralSharing: (old, next) => {
+      const previous = old as WorkbenchDetail | undefined;
+      const incoming = next as WorkbenchDetail;
+      return previous && previous.revision > incoming.revision
+        ? previous
+        : replaceEqualDeep(previous, incoming);
+    },
   });
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, CommandError>>({});
+  const errorSequence = useRef(0);
   const running = useRef(new Set<string>());
+  const scrollHost = useRef<HTMLDivElement>(null);
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     let disposed = false;
@@ -1093,7 +1375,7 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
     );
   }
 
-  async function run(keys: string[], command: () => Promise<WorkbenchDetail>) {
+  async function run(keys: string[], command: () => Promise<WorkbenchDetail>, quiet = false) {
     if (
       keys.some((key) => running.current.has(key)) ||
       running.current.has('*') ||
@@ -1101,22 +1383,40 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
     )
       return false;
     for (const key of keys) running.current.add(key);
-    setPending(new Set(running.current));
     const errorKey = keys[0] ?? '*';
-    setErrors((current) => {
-      const next = { ...current };
-      for (const key of keys) delete next[key];
-      return next;
-    });
+    if (!quiet) {
+      setPending((current) => new Set([...current, ...keys]));
+      setErrors((current) => {
+        const next = { ...current };
+        for (const key of keys) delete next[key];
+        return next;
+      });
+    }
     try {
       updateDetailCache(await command());
+      if (quiet) {
+        setErrors((current) => {
+          if (!current[errorKey]?.savingDraft || current[errorKey].requirementId !== requirementId)
+            return current;
+          const next = { ...current };
+          delete next[errorKey];
+          return next;
+        });
+      }
       return true;
     } catch (error) {
-      setErrors((current) => ({ ...current, [errorKey]: errorText(error) }));
+      const failure = {
+        requirementId,
+        id: 'command:' + ++errorSequence.current,
+        message: errorText(error),
+        savingDraft: quiet,
+      };
+      setErrors((current) => ({ ...current, [errorKey]: failure }));
       return false;
     } finally {
       for (const key of keys) running.current.delete(key);
-      setPending(new Set(running.current));
+      if (!quiet)
+        setPending((current) => new Set([...current].filter((key) => !keys.includes(key))));
       void queries.invalidateQueries({ queryKey: detailKey(requirementId), exact: true });
     }
   }
@@ -1145,7 +1445,7 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
     detail.projects.map((project) => [project.repositoryId, projectName(project)])
   );
   return (
-    <div className="min-h-0 min-w-0 flex-1 space-y-7 overflow-y-auto pb-4">
+    <div ref={scrollHost} className="min-h-0 min-w-0 flex-1 space-y-7 overflow-y-auto pb-4">
       <WorkbenchRequirementHeader
         key={detail.id}
         detail={detail}
@@ -1166,9 +1466,9 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
           })
         }
       />
-      {errors['*'] && (
+      {errors['*']?.requirementId === detail.id && (
         <p role="alert" className="text-sm break-words">
-          {errors['*']}
+          {errors['*'].message}
         </p>
       )}
       {query.error && (
@@ -1181,10 +1481,12 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
       )}
       {detail.state ? (
         <WorkflowNodes
+          key={'workflow:' + detail.id}
           detail={{ ...detail, state: detail.state }}
           projects={projects}
           pending={pending}
           errors={errors}
+          scrollHost={scrollHost}
           execute={(action, followUp) =>
             run(
               'nodeId' in action
@@ -1204,7 +1506,8 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
                   });
                 }
                 return latest;
-              }
+              },
+              followUp === 'autosave-requirement-draft'
             )
           }
         />

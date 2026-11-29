@@ -2,7 +2,6 @@ import { archivePlugin } from '../../plugins/builtin/archive';
 import { bundleVerifyPlugin } from '../../plugins/builtin/bundle-verify';
 import { candidateReviewPlugin } from '../../plugins/builtin/candidate-review';
 import { developmentPlanPlugin } from '../../plugins/builtin/development-plan';
-import { legacyPlugin } from '../../plugins/builtin/legacy';
 import {
   manualAcceptancePlugin,
   simpleManualAcceptancePlugin,
@@ -34,7 +33,6 @@ const defaultTemplatePlugins: readonly NodePlugin[] = [
   candidateReviewPlugin,
   manualAcceptancePlugin,
   archivePlugin,
-  legacyPlugin,
 ];
 
 export const builtinPlugins: readonly NodePlugin[] = [

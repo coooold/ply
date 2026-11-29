@@ -24,7 +24,12 @@ export function PlyLogo({
       xmlns="http://www.w3.org/2000/svg"
     >
       <path d={PLY_MARK_PATH} />
-      <text x="119" y="52" fontFamily="system-ui, sans-serif" fontSize="54" fontWeight="700">
+      <text
+        x="119"
+        y="52"
+        style={{ fontFamily: 'var(--em-font-sans)', fontSize: 'calc(var(--em-text-4xl) * 1.5)' }}
+        fontWeight="700"
+      >
         ply
       </text>
     </svg>

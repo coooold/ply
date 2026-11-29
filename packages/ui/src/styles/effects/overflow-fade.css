@@ -37,20 +37,21 @@
 
   /*
    * Single-layer mask: transparent top band → opaque rest.
-   * When --sf-t = 0: top stop is "transparent 0, #000 0" = no top fade.
-   * When --sf-t = 1: top stop is "transparent 0, #000 24px" = 24px top fade.
+   * When --sf-t = 0: top stop is "transparent 0, currentColor 0" = no top fade.
+   * When --sf-t = 1: top stop is "transparent 0, currentColor 24px" = 24px top fade.
    */
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0,
-    #000 calc(var(--sf-t) * var(--fade-size)),
-    #000 100%
+    currentColor calc(var(--sf-t) * var(--fade-size)),
+    currentColor 100%
   );
+  mask-mode: alpha;
   mask-image: linear-gradient(
     to bottom,
     transparent 0,
-    #000 calc(var(--sf-t) * var(--fade-size)),
-    #000 100%
+    currentColor calc(var(--sf-t) * var(--fade-size)),
+    currentColor 100%
   );
 
   /*

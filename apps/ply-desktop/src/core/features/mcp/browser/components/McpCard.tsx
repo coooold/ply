@@ -73,7 +73,7 @@ export const McpCard: React.FC<McpCardProps> = ({
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex min-w-0 items-center gap-2">
           <h3 className="text-smd min-w-0 truncate">{name}</h3>
-          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-background-2 px-1 py-0.5 text-[10px] text-foreground-muted">
+          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-background-2 px-1 py-0.5 text-micro text-foreground-muted">
             {transport === 'http' ? <Globe className="size-2" /> : <Terminal className="size-2" />}
             {transport}
           </span>
@@ -85,7 +85,7 @@ export const McpCard: React.FC<McpCardProps> = ({
               <AgentIcon key={id} id={id} size={14} className="rounded-sm" />
             ))}
             {hiddenProviderCount > 0 && (
-              <span className="text-[10px] leading-none text-foreground-muted">
+              <span className="text-micro leading-none text-foreground-muted">
                 +{hiddenProviderCount}
               </span>
             )}

@@ -92,7 +92,7 @@ export const subagentStatusRowCollapsible = style({
 
 export const subagentChevron = style({
   display: 'inline-block',
-  fontSize: '10px',
+  fontSize: 'var(--em-text-micro)',
   transition: 'transform 150ms ease-out',
 });
 

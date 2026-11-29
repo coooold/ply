@@ -161,7 +161,7 @@ function AgentRowBase({
         <span
           style={{
             fontSize: 'var(--em-text-xs)',
-            color: 'var(--em-status-success)',
+            color: 'var(--em-foreground-success)',
             flexShrink: 0,
           }}
         >
@@ -289,9 +289,9 @@ function FilterSortDemo() {
                 padding: '2px 8px',
                 borderRadius: 4,
                 border: '1px solid var(--em-border)',
-                background: filter.model.status === s ? 'var(--em-accent-9)' : 'none',
+                background: filter.model.status === s ? 'var(--em-selection)' : 'none',
                 color:
-                  filter.model.status === s ? 'var(--em-accent-contrast)' : 'var(--em-foreground)',
+                  filter.model.status === s ? 'var(--em-selection-foreground)' : 'var(--em-foreground)',
                 cursor: 'pointer',
                 fontSize: 'var(--em-text-xs)',
               }}
@@ -431,7 +431,7 @@ function SelectDemo() {
               margin: '0.5rem',
               padding: '0.5rem 0.75rem',
               borderRadius: 'var(--em-radius-md)',
-              backgroundColor: 'var(--em-surface-overlay)',
+              backgroundColor: 'var(--em-surface-paper)',
               border: '1px solid var(--em-border)',
               display: 'flex',
               alignItems: 'center',

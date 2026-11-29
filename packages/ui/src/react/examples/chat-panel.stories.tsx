@@ -363,7 +363,6 @@ function LiveChatPanel({
               s.maxW2xl,
               sx({ paddingBottom: '2' })
             )}
-            style={{ '--composer-bg': 'var(--em-surface-paper)' } as React.CSSProperties}
           >
             <ChatComposer
               onSubmit={handleSubmit}

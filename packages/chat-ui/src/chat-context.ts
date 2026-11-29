@@ -16,11 +16,12 @@
  *   const view  = createChatView({ context: ctx, state, parent });
  */
 
+import type { ThemeId } from '@ply/theme/manifest';
 import { createRoot, createSignal } from 'solid-js';
 import type { SharedCaches } from './core/caches';
 import { createSharedCaches } from './core/caches';
 import type { ChatConfig } from './core/config';
-import { DEFAULT_CONFIG, buildChatTheme } from './core/config';
+import { DEFAULT_CONFIG, buildChatTheme, chatConfigForTheme } from './core/config';
 import type { ChatHighlighter } from './core/highlight/highlighter';
 import type { CommandProvider } from './core/markdown/command-provider';
 import type { MentionProvider } from './core/markdown/mention-provider';
@@ -78,6 +79,8 @@ export type ChatContext = {
    * Call after fonts load (handled automatically) or after a typography change.
    */
   bumpEpoch(): void;
+  /** Synchronize built-in theme typography. Custom host config remains authoritative. */
+  setBuiltinTheme(themeId: ThemeId): void;
   /** Dispose the context's reactive root. Safe to call after all views are disposed. */
   dispose(): void;
 };
@@ -91,7 +94,7 @@ export type ChatContext = {
  */
 export function createChatContext(opts: ChatContextOptions = {}): ChatContext {
   const config = opts.config ?? DEFAULT_CONFIG;
-  const theme = opts.theme ?? buildChatTheme(config);
+  const [theme, setTheme] = createSignal(opts.theme ?? buildChatTheme(config));
   const sharedCaches = createSharedCaches(opts.highlighter);
 
   let measureEpoch!: () => number;
@@ -114,13 +117,31 @@ export function createChatContext(opts: ChatContextOptions = {}): ChatContext {
   });
 
   return {
-    theme,
-    config,
+    get theme() {
+      return theme();
+    },
+    get config() {
+      return theme().config;
+    },
     mentionProvider: opts.mentionProvider,
     commandProvider: opts.commandProvider,
     sharedCaches,
     measureEpoch,
     bumpEpoch,
+    setBuiltinTheme(themeId) {
+      if (disposed || opts.theme || opts.config) return;
+      const next = buildChatTheme(chatConfigForTheme(themeId));
+      if (
+        Object.keys(next.themeVars).every((key) => {
+          const role = key as keyof typeof next.themeVars;
+          return next.themeVars[role] === theme().themeVars[role];
+        })
+      )
+        return;
+      setTheme(next);
+      sharedCaches.clearTextMeasure();
+      bumpEpoch();
+    },
     dispose() {
       disposed = true;
       disposeRoot();

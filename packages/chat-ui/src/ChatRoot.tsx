@@ -294,19 +294,17 @@ export function ChatRoot(props: ChatRootProps) {
     ...state().parseCaches,
   }));
 
-  // Theme and CSS vars — set once at creation time. Color theme changes are
-  // free (CSS-variable themed). Typography changes require bumping measureEpoch.
-  const resolved = props.context.theme;
-  const scrollElStyle = (() => {
-    const tv = resolved.themeVars;
+  // Typography CSS and measurement use one reactive snapshot.
+  const theme = () => props.context.theme;
+  const scrollElStyle = createMemo(() => {
+    const tv = theme().themeVars;
     const style: Record<string, string> = {};
     for (const k of Object.keys(tv) as ThemeVarKey[]) {
       const ref = String(vars[k as keyof typeof vars]);
       style[ref.startsWith('var(') ? ref.slice(4, -1) : ref] = tv[k];
     }
     return style;
-  })();
-  const theme = () => resolved;
+  });
   const contentClass = () => props.contentClass ?? DEFAULT_CONTENT_CLASS;
   const commands = () => props.commands?.() ?? {};
   const [composerPlacement, setComposerPlacementSignal] = createSignal<ComposerPlacement>(
@@ -1658,7 +1656,7 @@ export function ChatRoot(props: ChatRootProps) {
                   }}
                   data-chat-scroll
                   class={`${scrollContainer}${props.class ? ` ${props.class}` : ''}`}
-                  style={scrollElStyle}
+                  style={scrollElStyle()}
                 >
                   {/* Zero-height probe: same max-width cap as rows; the width
                       ResizeObserver targets this to isolate layout-width changes

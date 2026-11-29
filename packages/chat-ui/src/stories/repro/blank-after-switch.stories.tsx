@@ -214,8 +214,8 @@ function Harness(props: HarnessProps) {
   const btn = (active = false) => ({
     padding: '4px 12px',
     'border-radius': '4px',
-    border: active ? '2px solid #007aff' : '1px solid #ccc',
-    background: active ? '#e8f0fe' : 'white',
+    border: active ? '2px solid var(--em-border-primary)' : '1px solid var(--em-border)',
+    background: active ? 'var(--em-background-info)' : 'white',
     cursor: 'pointer',
   });
 
@@ -228,7 +228,9 @@ function Harness(props: HarnessProps) {
         gap: '8px',
       }}
     >
-      <div style={{ 'font-size': '13px', color: '#555', 'max-width': '640px' }}>
+      <div
+        style={{ 'font-size': '13px', color: 'var(--em-foreground-muted)', 'max-width': '640px' }}
+      >
         <strong>Blank-after-switch repro.</strong> Thrash the tabs (or switch manually), then stop.
         If a tab with history shows no rows, the status line below reports <code>⚠ BLANK</code>.
         Then click <strong>Send message</strong> — the transcript should reappear, confirming the
@@ -256,7 +258,11 @@ function Harness(props: HarnessProps) {
           }
         >
           <button
-            style={{ ...btn(), border: '1px solid #f00', background: '#fff0f0' }}
+            style={{
+              ...btn(),
+              border: '1px solid var(--em-foreground-error)',
+              background: 'var(--em-background-error)',
+            }}
             onClick={stopThrash}
           >
             Stop
@@ -270,8 +276,12 @@ function Harness(props: HarnessProps) {
           'font-family': 'ui-monospace, monospace',
           padding: '6px 8px',
           'border-radius': '4px',
-          background: status().startsWith('⚠') ? '#fff0f0' : '#f0fff0',
-          color: status().startsWith('⚠') ? '#a00' : '#070',
+          background: status().startsWith('⚠')
+            ? 'var(--em-background-error)'
+            : 'var(--em-background-success)',
+          color: status().startsWith('⚠')
+            ? 'var(--em-foreground-error)'
+            : 'var(--em-foreground-success)',
           'min-height': '18px',
         }}
       >

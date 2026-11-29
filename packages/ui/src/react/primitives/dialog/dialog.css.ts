@@ -8,7 +8,7 @@ export const overlay = style({
   position: 'fixed',
   inset: 0,
   zIndex: 50,
-  backgroundColor: 'rgba(0,0,0,0.4)',
+  backgroundColor: 'var(--em-backdrop)',
   selectors: {
     '&[data-open]': { animation: `${kfFadeIn} 100ms both` },
     '&[data-closed]': { animation: `${kfFadeOut} 100ms both` },
@@ -37,10 +37,11 @@ export const content = recipe({
     flexDirection: 'column',
     overflow: 'hidden',
     borderRadius: tokenVars.radiusXl,
-    backgroundColor: vars.surface,
+    vars: { [vars.background]: 'var(--em-dialog-background)' },
+    backgroundColor: vars.background,
     fontSize: tokenVars.textSm,
     color: vars.foreground,
-    boxShadow: `${vars.shadowOverlay}, 0 0 0 1px color-mix(in srgb, ${vars.foreground} 10%, transparent)`,
+    boxShadow: vars.shadowOverlay,
     outline: 'none',
     selectors: {
       '&[data-open]': { animation: `${kfPopupIn} 100ms both` },

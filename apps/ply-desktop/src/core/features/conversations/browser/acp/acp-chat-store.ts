@@ -108,6 +108,7 @@ export class AcpChatStore {
   historyKnown: boolean;
   loadError: AcpLoadError | null = null;
   messageCount = 0;
+  dismissedInputRequestId: string | undefined;
   private readonly _draftText = observable.box('');
   get draftText(): string {
     return this._draftText.get();
@@ -171,6 +172,8 @@ export class AcpChatStore {
       mcpServers: computed,
       permissionQueue: computed,
       inputRequestQueue: computed,
+      dismissedInputRequestId: observable,
+      setInputRequestDismissed: action,
       queuedPrompts: computed,
       usage: computed,
       affordances: computed,
@@ -287,6 +290,11 @@ export class AcpChatStore {
 
   get inputRequestQueue(): readonly AcpInputRequest[] {
     return this.session?.sessionState.current().pendingInputRequests ?? [];
+  }
+
+  setInputRequestDismissed(requestId: string, dismissed: boolean): void {
+    if (this.inputRequestQueue[0]?.id !== requestId) return;
+    this.dismissedInputRequestId = dismissed ? requestId : undefined;
   }
 
   get queuedPrompts(): ComposerQueuedPrompt[] {

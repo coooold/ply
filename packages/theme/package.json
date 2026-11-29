@@ -27,6 +27,11 @@
       "types": "./dist/manifest.d.mts",
       "default": "./dist/manifest.mjs"
     },
+    "./resolved": {
+      "development": "./src/themes/resolved.ts",
+      "types": "./dist/resolved.d.mts",
+      "default": "./dist/resolved.mjs"
+    },
     "./densities": {
       "development": "./src/densities/registry.ts",
       "types": "./dist/densities.d.mts",
@@ -43,8 +48,8 @@
   },
   "scripts": {
     "dev": "tsdown --watch",
-    "build": "tsx src/core/codegen/run.ts && oxfmt src/__generated__/theme.css src/__generated__/semantic.css src/__generated__/shiki-themes.gen.ts && tsdown",
-    "build:theme": "tsx src/core/codegen/run.ts && oxfmt src/__generated__/theme.css src/__generated__/semantic.css src/__generated__/shiki-themes.gen.ts",
+    "build": "tsx src/core/codegen/run.ts && oxfmt src/__generated__ && tsdown",
+    "build:theme": "tsx src/core/codegen/run.ts && oxfmt src/__generated__",
     "watch:theme": "tsx --watch src/core/codegen/run.ts",
     "test": "pnpm exec nx test @ply/theme",
     "lint": "oxlint src",

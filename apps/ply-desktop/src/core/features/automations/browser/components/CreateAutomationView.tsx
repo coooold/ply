@@ -91,7 +91,7 @@ export const CreateAutomationView = observer(function CreateAutomationView({
       });
       toast('Automation created', {
         description: `"${saved.name}" is ready to go.`,
-        icon: <CheckCircle2 className="size-4 text-emerald-500" aria-hidden="true" />,
+        icon: <CheckCircle2 className="size-4 text-foreground-success" aria-hidden="true" />,
       });
       onSaved?.(saved);
     } catch (saveError) {

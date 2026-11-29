@@ -57,7 +57,7 @@ export const PolymorphicAs: Story = {
   ),
 };
 
-/** surface prop applies .surface-<value> class (cascade scope) + background: var(--em-surface). */
+/** surface prop applies .surface-<value> class (cascade scope) + background: var(--em-surface-base). */
 export const Surfaces: Story = {
   render: () => (
     <Box display="flex" flexDirection="column" gap="3" padding="4">

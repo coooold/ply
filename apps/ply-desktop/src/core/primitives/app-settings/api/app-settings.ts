@@ -1,5 +1,6 @@
 import type { TerminalShellId } from '@ply/core/primitives/terminal-shell/api';
 import type { BrowserProfile, BrowserProfileSelection } from '@core/primitives/browser/api';
+import type { ThemeClass } from '@core/primitives/theme/api/theme-selection';
 
 export type LocalProjectSettings = {
   defaultProjectsDirectory: string;
@@ -43,7 +44,7 @@ export type TerminalSettings = {
   defaultShell: TerminalShellId;
 };
 
-export type Theme = 'emlight' | 'emdark' | null;
+export type Theme = ThemeClass;
 
 export type InterfaceSettings = {
   showTrayIcon: boolean;

@@ -12,8 +12,8 @@ import { planVars } from './plan.css';
 // ── Status glyph helpers ──────────────────────────────────────────────────────
 
 function statusColor(status: PlanEntryStatus): string {
-  if (status === 'completed') return 'var(--chat-plan-done, #22c55e)';
-  if (status === 'in_progress') return 'var(--chat-plan-active, #f59e0b)';
+  if (status === 'completed') return 'var(--chat-plan-done)';
+  if (status === 'in_progress') return 'var(--chat-plan-active)';
   return 'var(--chat-fg-passive, currentColor)';
 }
 

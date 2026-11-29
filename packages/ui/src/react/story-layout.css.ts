@@ -96,17 +96,17 @@ globalStyle(`${spaceY6} > * + *`, { marginTop: '1.5rem' });
 // ── Effects ───────────────────────────────────────────────────────────────────
 
 export const shadowMd = style({
-  boxShadow: '0 4px 6px -1px rgba(0,0,0,0.1), 0 2px 4px -2px rgba(0,0,0,0.1)',
+  boxShadow: 'var(--em-shadow-sm)',
 });
 export const backdropBlurSm = style({ backdropFilter: 'blur(4px)' });
 export const transitionAll = style({ transition: 'all 150ms' });
 
 // ── Off-scale type ────────────────────────────────────────────────────────────
 
-export const text9px = style({ fontSize: '9px' });
-export const text10px = style({ fontSize: '10px' });
-export const text11px = style({ fontSize: '11px' });
-export const text13px = style({ fontSize: '13px' });
+export const text9px = style({ fontSize: 'var(--em-text-micro)' });
+export const text10px = style({ fontSize: 'var(--em-text-micro)' });
+export const text11px = style({ fontSize: 'var(--em-text-tiny)' });
+export const text13px = style({ fontSize: 'var(--em-text-sm)' });
 export const trackingWider = style({ letterSpacing: '0.05em' });
 export const outlineNone = style({ outline: 'none' });
 

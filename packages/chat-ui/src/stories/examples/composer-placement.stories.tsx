@@ -90,7 +90,7 @@ function ComposerPlacementDemo() {
           composerEl.style.padding = '12px';
           composerEl.style.border = '1px solid color-mix(in srgb, currentColor 12%, transparent)';
           composerEl.style.borderRadius = '16px';
-          composerEl.style.background = 'color-mix(in srgb, Canvas 88%, transparent)';
+          composerEl.style.background = 'color-mix(in srgb, var(--em-background) 88%, transparent)';
           composerEl.style.boxShadow =
             '0 16px 48px color-mix(in srgb, currentColor 12%, transparent)';
           composerEl.innerHTML = `
@@ -101,7 +101,7 @@ function ComposerPlacementDemo() {
             />
             <button
               type="submit"
-              style="border: 0; border-radius: 999px; padding: 8px 14px; background: currentColor; color: Canvas;"
+              style="border: 0; border-radius: 999px; padding: 8px 14px; background: currentColor; color: var(--em-background);"
             >Send</button>
           `;
           composerEl.addEventListener('submit', (event) => {

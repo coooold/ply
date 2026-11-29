@@ -96,16 +96,16 @@ const spacingProps = defineProperties({
 const typographyProps = defineProperties({
   properties: {
     fontSize: {
-      '9': '9px',
-      '10': '10px',
-      '11': '11px',
-      '12': '12px',
-      '13': '13px',
-      '14': '14px',
-      '17': '17px',
-      '20': '20px',
-      xs: '0.75rem',
-      sm: '0.875rem',
+      '9': 'var(--em-text-micro)',
+      '10': 'var(--em-text-micro)',
+      '11': 'var(--em-text-tiny)',
+      '12': 'var(--em-text-xs)',
+      '13': 'var(--em-text-sm)',
+      '14': 'var(--em-text-base)',
+      '17': 'var(--em-text-lg)',
+      '20': 'var(--em-text-xl)',
+      xs: 'var(--em-text-xs)',
+      sm: 'var(--em-text-base)',
     },
     fontWeight: {
       normal: 400,
@@ -132,7 +132,6 @@ const colorProps = defineProperties({
     color: {
       inherit: 'inherit',
       current: 'currentColor',
-      white: '#fff',
       fg: vars.fg,
       fgBody: vars.fgBody,
       fgMuted: vars.fgMuted,

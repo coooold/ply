@@ -28,8 +28,8 @@ export const solarizedLightTheme = defineTheme({
   label: 'Solarized Light',
   polarity: 'light',
 
-  // Signature Solarized blue accent (hue + chroma peak inferred from hex)
-  accent: '#268bd2',
+  // Solarized ochre for workbench actions; keep blue for links and search.
+  accent: { hue: 72, chroma: 0.15 },
 
   hues: {
     green: '#859900',
@@ -55,7 +55,7 @@ export const solarizedLightTheme = defineTheme({
       '#93a1a1', // 8  base1   — strong border / disabled text
       '#839496', // 9  base0   — solid fill
       '#657b83', // 10 base00  — hovered solid
-      '#586e75', // 11 base01  — body text
+      '#52666d', // 11 adapted base01 — muted text on darker parchment chrome
       '#073642', // 12 base02  — high-contrast text
     ],
   },
@@ -68,9 +68,9 @@ export const solarizedLightTheme = defineTheme({
   // L≈0.993 (near-white), which gamut-clamps the warm chroma away. Pin the
   // ladder to authentic Solarized lightness so the cream tint survives.
   surfaceLightness: {
-    sunken: 0.915, //               below base2 — recessed wells
-    base: 0.945,
-    'base-emphasis': 0.962,
+    sunken: 0.887,
+    base: 0.923, //                 slightly darker than base2 — parchment chrome
+    'base-emphasis': 0.947,
     elevated: 0.974, //             base3 — cream panels
     'elevated-emphasis': 0.955,
     paper: 0.974, //                base3 — primary content background
@@ -80,6 +80,7 @@ export const solarizedLightTheme = defineTheme({
 
   // Amber sits at a gamut cusp in light polarity (vivid yellow lives at high L).
   tweaks: {
+    accent: { steps: { 9: { l: -0.065 }, 10: { l: -0.055 } } },
     amber: {
       darkForeground: true,
       steps: {
@@ -90,5 +91,14 @@ export const solarizedLightTheme = defineTheme({
     },
   },
 
-  syntax: { generate: true },
+  syntax: {
+    generate: true,
+    roleOverrides: {
+      comment: 'neutral.11',
+      keyword: 'orange.11',
+      string: 'green.11',
+      function: 'blue.11',
+      operator: 'neutral.11',
+    },
+  },
 });

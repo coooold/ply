@@ -203,11 +203,13 @@ const ComposerForStore = observer(function ComposerForStore({
   store,
   projectWorkspaceId,
   composerSlot,
+  isFocusedPane,
   onViewerOpen,
 }: {
   store: AcpChatStore;
   projectWorkspaceId?: string;
   composerSlot: HTMLElement;
+  isFocusedPane: boolean;
   onViewerOpen: (src?: string, alt?: string) => void;
 }) {
   const editorApiRef = useRef<PromptEditorRef | null>(null);
@@ -242,6 +244,7 @@ const ComposerForStore = observer(function ComposerForStore({
 
   const handleSubmit = useCallback(
     (value: string) => {
+      if (store.inputRequestQueue.length) return;
       const promptAttachments = store.draftAttachments;
       if (!value.trim() && promptAttachments.length === 0) return;
       const comments = hasDiffCommentsMention(value) ? (draftComments?.comments ?? []) : [];
@@ -268,6 +271,7 @@ const ComposerForStore = observer(function ComposerForStore({
 
   const handleSendQueuedPromptNow = useCallback(
     (id: string) => {
+      if (store.inputRequestQueue.length) return;
       if (!store.affordances.isWorking) {
         store.sendQueuedPromptNow(id);
         return;
@@ -278,7 +282,7 @@ const ComposerForStore = observer(function ComposerForStore({
         confirmLabel: '停止并发送',
         variant: 'destructive',
       }).then((outcome) => {
-        if (outcome.success) {
+        if (outcome.success && !store.inputRequestQueue.length) {
           store.sendQueuedPromptNow(id);
         }
       });
@@ -503,7 +507,7 @@ const ComposerForStore = observer(function ComposerForStore({
     <>
       <input ref={fileInputRef} type="file" multiple hidden onChange={handleFileInputChange} />
       {!disabledReason && store.loadError && (
-        <div className="border-destructive/30 bg-destructive/5 mx-3 mb-1 flex items-center justify-between gap-2 rounded-md border px-2 py-1 text-xs">
+        <div className="mx-3 mb-1 flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1 text-xs">
           <span className="truncate text-foreground-muted">{store.loadError.message}</span>
           <Button
             variant="secondary"
@@ -532,6 +536,12 @@ const ComposerForStore = observer(function ComposerForStore({
             request={inputRequest}
             queueCount={inputRequests.length}
             disabled={!!disabledReason || !store.liveActionsEnabled}
+            dialog={{
+              focused: isFocusedPane && !disabledReason && store.liveActionsEnabled,
+              dismissed: store.dismissedInputRequestId === inputRequest.id,
+              onDismissedChange: (dismissed) =>
+                store.setInputRequestDismissed(inputRequest.id, dismissed),
+            }}
             onResolve={(decision) => store.resolveInputRequest(inputRequest.id, decision)}
           />
         )}
@@ -612,7 +622,7 @@ export const AcpChatPanel = observer(function AcpChatPanel({
   projectWorkspaceId?: string;
   openProjectFile?: ScopedTranscriptFileOpener;
 }) {
-  const { pane } = usePaneContext();
+  const { pane, isFocusedPane } = usePaneContext();
 
   const activeTab = pane.resolvedTabs.find((t) => t.isActive && t.kind === 'acp-chat');
   const store = activeTab ? (activeTab.resource as AcpChatTabResource).store : null;
@@ -841,6 +851,7 @@ export const AcpChatPanel = observer(function AcpChatPanel({
           store={store}
           projectWorkspaceId={projectWorkspaceId}
           composerSlot={composerSlot}
+          isFocusedPane={isFocusedPane}
           onViewerOpen={handleViewerOpen}
         />
       )}

@@ -122,7 +122,7 @@ export const HtmlContentRenderer = observer(function HtmlContentRenderer({
           // No allow-same-origin: keeps the iframe an opaque origin so it can't read
           // host cookies / localStorage. Resources are inlined, so no network needed.
           sandbox="allow-scripts"
-          className="h-full w-full border-0 bg-white"
+          className="h-full w-full border-0 bg-(--monaco-bg)"
         />
       ) : (
         <div className="flex h-full items-center justify-center text-xs text-foreground-passive">

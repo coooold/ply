@@ -78,24 +78,66 @@ export const requirementAnalysisConfigSchema = documentAuthoringConfigSchema.ext
 });
 export const REQUIREMENT_ANALYSIS_FORM_KIND = 'ply.requirements.analysis';
 export const REQUIREMENT_ANALYSIS_DRAFT_KIND = 'ply.requirements.draft';
-const analysisQuestion = z.string().trim().min(1).max(2000);
+export const REQUIREMENT_ANALYSIS_INTERRUPTED = 'REQUIREMENT_ANALYSIS_INTERRUPTED';
+export const REQUIREMENT_ANALYSIS_FINISHED = 'REQUIREMENT_ANALYSIS_FINISHED';
+const analysisQuestionText = z.string().trim().min(1).max(2000);
 const analysisAnswer = z.string().trim().min(1).max(12_000);
-const uniqueQuestions = (questions: readonly string[]) =>
-  new Set(questions).size === questions.length;
-const analysisQuestions = z.array(analysisQuestion).max(32);
+const normalizeOption = (text: string) => text.normalize('NFKC').toLowerCase();
+const customOption =
+  /^(?:其它|其他|other|none of the above|以上(?:都不是|都不符合|皆非))(?:$|\s*[:：/／(（。.!！])/u;
+const analysisQuestionOption = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine((text) => !customOption.test(normalizeOption(text)), '“其他”由界面提供，无需生成');
+const generatedAnalysisQuestion = z.strictObject({
+  question: analysisQuestionText,
+  options: z
+    .array(analysisQuestionOption)
+    .min(2)
+    .max(4)
+    .refine(
+      (options) => new Set(options.map(normalizeOption)).size === options.length,
+      '同一道问题的选项不能重复'
+    ),
+});
+const persistedAnalysisQuestion = z.union([analysisQuestionText, generatedAnalysisQuestion]);
+export type RequirementAnalysisQuestion = z.infer<typeof persistedAnalysisQuestion>;
+
+export function requirementAnalysisQuestionText(question: RequirementAnalysisQuestion): string {
+  return typeof question === 'string' ? question : question.question;
+}
+
+const uniqueQuestions = (questions: readonly RequirementAnalysisQuestion[]) =>
+  new Set(questions.map(requirementAnalysisQuestionText)).size === questions.length;
+const analysisQuestions = z.array(persistedAnalysisQuestion).max(32);
+const generatedAnalysisQuestions = z.array(generatedAnalysisQuestion).max(32);
 export const requirementAnalysisClarificationSchema = z.strictObject({
   kind: z.literal('clarification'),
   questions: analysisQuestions.min(1).refine(uniqueQuestions, '澄清问题不能重复'),
 });
+/** Only the generated variants may validate a new Agent response. Old persisted job outcomes
+ * may still be replayed through the compatible schema above and the draft schema below. */
+export const requirementAnalysisGeneratedClarificationSchema = z.strictObject({
+  kind: z.literal('clarification'),
+  questions: generatedAnalysisQuestions.min(1).refine(uniqueQuestions, '澄清问题不能重复'),
+});
 const analysisAnswers = z
-  .array(z.strictObject({ question: analysisQuestion, answer: analysisAnswer }))
+  .array(z.strictObject({ question: analysisQuestionText, answer: analysisAnswer }))
   .max(128);
-export const requirementAnalysisDraftSchema = requirementDocumentSchema
-  .extend({
-    markdown: markdownDocumentSchema,
-    successCriteria: texts,
-    questions: analysisQuestions.refine(uniqueQuestions, '澄清问题不能重复'),
-  })
+const analysisDraftFields = requirementDocumentSchema.extend({
+  markdown: markdownDocumentSchema,
+  successCriteria: texts,
+});
+export const requirementAnalysisDraftSchema = analysisDraftFields
+  .extend({ questions: analysisQuestions.refine(uniqueQuestions, '澄清问题不能重复') })
+  .refine(({ successCriteria, questions }) => successCriteria.length > 0 || questions.length > 0, {
+    message: '草稿未列出验收标准时必须提出澄清问题',
+    path: ['successCriteria'],
+  });
+export const requirementAnalysisGeneratedDraftSchema = analysisDraftFields
+  .extend({ questions: generatedAnalysisQuestions.refine(uniqueQuestions, '澄清问题不能重复') })
   .refine(({ successCriteria, questions }) => successCriteria.length > 0 || questions.length > 0, {
     message: '草稿未列出验收标准时必须提出澄清问题',
     path: ['successCriteria'],
@@ -103,6 +145,7 @@ export const requirementAnalysisDraftSchema = requirementDocumentSchema
 export type RequirementAnalysisDraft = z.infer<typeof requirementAnalysisDraftSchema>;
 
 export const requirementAnalysisFormSchema = z.union([
+  z.strictObject({ kind: z.literal('finish') }),
   z.strictObject({
     kind: z.literal('clarify'),
     answers: z.array(analysisAnswer).min(1).max(32),
@@ -139,14 +182,18 @@ export const requirementAnalysisCheckpointSchema = z.strictObject({
   documentInstructions: pluginSettingTextSchema,
   round: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   canRevise: z.boolean(),
+  clarificationEnded: z.literal(true).optional(),
   suggestion: requirementAnalysisDraftSchema.optional(),
   sourceMaterialDraft: z.boolean().optional(),
   manualDraft: z.boolean().optional(),
   clarificationQuestions: analysisQuestions.optional(),
   feedback: analysisAnswer.optional(),
   pendingFeedback: z.boolean().optional(),
+  pendingClarification: z.literal(true).optional(),
   answers: analysisAnswers.optional(),
   draftError: textSchema.optional(),
+  /** Job identity for deduplicating error notifications during this failure. */
+  draftFailure: z.strictObject({ id: idSchema, code: idSchema.optional() }).optional(),
   formId: idSchema.optional(),
   jobId: idSchema.optional(),
 });
@@ -158,13 +205,16 @@ export function hasUnappliedRequirementClarifications({
   clarificationQuestions,
   answers,
   pendingFeedback,
+  pendingClarification,
 }: RequirementAnalysisCheckpoint): boolean {
   if (clarificationQuestions?.length) return false;
   if (pendingFeedback && suggestion) return true;
-  if (sourceMaterialDraft || !answers?.length) return false;
+  if (sourceMaterialDraft) return false;
+  if (pendingClarification && suggestion) return true;
+  if (!answers?.length) return false;
   return (
     suggestion?.questions.some((question) =>
-      answers.some((answer) => answer.question === question)
+      answers.some((answer) => answer.question === requirementAnalysisQuestionText(question))
     ) ?? false
   );
 }
@@ -289,13 +339,6 @@ export const archiveSchema = z.strictObject({
   repositories: deliveryInspectionSchema.shape.repositories,
   markdown: textSchema,
 });
-export const legacyConfigSchema = z.strictObject({
-  title: idSchema,
-  prompt: textSchema,
-  write: z.boolean(),
-  execution: jsonSchema,
-});
-export const legacyRecordSchema = z.strictObject({ output: textSchema });
 export const runnerErrorSchema = z.strictObject({
   kind: z.literal('runner-error'),
   code: idSchema.optional(),
@@ -443,8 +486,6 @@ export function registerBuiltinSchemas(registry: NodeRegistry): void {
     'config.milestone': milestoneConfigSchema,
     'config.archive': archiveConfigSchema,
     'form.repo-task': taskCommitFormSchema,
-    'config.legacy': legacyConfigSchema,
-    'legacy.record': legacyRecordSchema,
   };
   for (const [kind, schema] of Object.entries(schemas))
     registry.registerSchema(schemaRef(kind), schema);

@@ -2,7 +2,7 @@ import { Spinner } from '@ply/ui/react/primitives';
 import { autorun, observable, runInAction } from 'mobx';
 import { useObserver } from 'mobx-react-lite';
 import type * as monaco from 'monaco-editor';
-import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
+import { useEffect, useLayoutEffect, useImperativeHandle, useRef, type Ref } from 'react';
 import type { Facet } from '@core/features/editor/api/browser/open-file-store/facet-handle';
 import {
   openFileStore,
@@ -12,6 +12,7 @@ import {
 import { DIFF_EDITOR_BASE_OPTIONS } from '@core/features/editor/browser/monaco/editorConfig';
 import { installMonacoFacetBinder } from '@core/features/editor/browser/monaco/install-monaco-facet-binder';
 import { monacoBootstrap } from '@core/features/editor/browser/monaco/monaco-bootstrap';
+import { getMonacoTypography } from '@core/features/editor/browser/monaco/monaco-themes';
 import { openModal } from '@core/manifests/browser/modal-api';
 import { useTheme } from '@core/primitives/theme/browser';
 
@@ -198,6 +199,8 @@ export function StickyDiffEditor({
   });
 
   const { effectiveTheme } = useTheme();
+  const themeRef = useRef(effectiveTheme);
+  themeRef.current = effectiveTheme;
 
   // Create editor once on mount, dispose on unmount.
   // Monaco is guaranteed ready because monacoBootstrap.init() is awaited in main.tsx.
@@ -207,6 +210,7 @@ export function StickyDiffEditor({
 
     const editor = m.editor.createDiffEditor(mountRef.current, {
       ...DIFF_EDITOR_BASE_OPTIONS,
+      ...getMonacoTypography(themeRef.current),
       readOnly: true,
       renderSideBySide: diffStyle === 'split',
     });
@@ -256,9 +260,10 @@ export function StickyDiffEditor({
   }, [diffStyle, editorBox]);
 
   // Sync global Monaco theme (affects all editor instances simultaneously).
-  useEffect(() => {
+  useLayoutEffect(() => {
     monacoBootstrap.setTheme(effectiveTheme);
-  }, [effectiveTheme]);
+    editorBox.get()?.updateOptions(getMonacoTypography(effectiveTheme));
+  }, [effectiveTheme, editorBox]);
 
   const originalKey = original ? sideUri(original) : null;
   const modifiedKey = modified ? sideUri(modified) : null;

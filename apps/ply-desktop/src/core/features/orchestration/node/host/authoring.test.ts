@@ -2,14 +2,19 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  GeneralAgentTaskError,
+  type GeneralAgentTaskRunner,
+} from '@core/features/agents/api/general-agent-task';
+import type { GeneralAgentTaskExecution } from '@core/primitives/agents/api/general-agent-task-execution';
 import { PluginError, schemaRef, type Json } from '../../api/plugins/protocol';
 import {
   requirementAnalysisHarness,
   requirementAnalysisSectionTitles,
 } from '../../plugins/builtin/requirements/manifest';
 import type { HostRequest } from '../engine/engine';
-import { ReadOnlyAgentClarification } from '../requirement-analysis-agent';
-import { createWorkbenchDraftRunner } from './authoring';
+import { createRequirementAnalysisProgress } from '../requirement-analysis-progress';
+import { createReadonlyWorkbenchAuthoring, createWorkbenchDraftRunner } from './authoring';
 import { workspaceGit } from './git';
 
 const paths: string[] = [];
@@ -55,7 +60,9 @@ const requestOf = (options: {
   read: options.read,
 });
 
-function defaultRequirementDraft() {
+function defaultRequirementDraft(
+  progress?: Parameters<typeof createWorkbenchDraftRunner>[0]['progress']
+) {
   const repository = {
     repositoryId: 'api',
     projectId: 'project',
@@ -66,6 +73,7 @@ function defaultRequirementDraft() {
   const run = createWorkbenchDraftRunner({
     runReadOnly,
     resolveRepository: () => repository,
+    progress,
   });
   const request = requestOf({
     kind: 'requirement.doc',
@@ -78,6 +86,10 @@ function defaultRequirementDraft() {
       repositories: [{ repositoryId: 'api', baselineCommit: repository.baselineCommit }],
     })),
   });
+  request.context = {
+    ...request.context,
+    config: { documentInstructions: requirementAnalysisHarness, researchMcpTools: 'docs:search' },
+  };
   request.request = {
     kind: 'requirement.doc',
     inputs: request.context.inputs,
@@ -99,11 +111,177 @@ function defaultRequirementDraft() {
     goals: ['支持退款'],
     successCriteria: ['退款页可提交申请'],
     outOfScope: [],
-    questions: ['谁可以审核退款？'],
+    questions: [{ question: '谁可以审核退款？', options: ['订单负责人', '财务审核员'] }],
     markdown: ['# 退款', ...completeSections].join('\n\n'),
   };
-  return { run, runReadOnly, request, completeSections, draft };
+  return { run, runReadOnly, request, completeSections, draft, repository };
 }
+
+describe('通用 Agent 任务派发', () => {
+  it('首稿和澄清走同一宿主，修正用该作业同一份配置，下轮重新读取配置', async () => {
+    const { request, draft, repository } = defaultRequirementDraft();
+    const initial: GeneralAgentTaskExecution = {
+      provider: 'codex',
+      model: { key: 'model', value: 'gpt-fixture' },
+      effort: { key: 'reasoning_effort', value: 'medium' },
+    };
+    const next: GeneralAgentTaskExecution = {
+      provider: 'claude',
+      model: { key: 'model', value: 'claude-fixture' },
+      effort: { key: 'effort', value: 'high' },
+    };
+    const progress = createRequirementAnalysisProgress(() => {});
+    const getExecution = vi.fn<() => GeneralAgentTaskExecution>().mockReturnValue(initial);
+    const readApprovedRequirementTools = vi.fn().mockReturnValue('docs:search');
+    const runGeneralTask = vi.fn<GeneralAgentTaskRunner>();
+    const signal = new AbortController().signal;
+    const run = createReadonlyWorkbenchAuthoring({
+      resolveRepository: () => repository,
+      progress,
+      getExecution,
+      readApprovedRequirementTools,
+      runGeneralTask,
+    });
+    runGeneralTask
+      .mockImplementationOnce(async ({ onResponse }) => {
+        const read = () =>
+          progress.read(request.context.requirementId, request.context.attemptId, 'first');
+        onResponse?.('未结构化的助手文本不应进入需求预览');
+        expect(read()?.markdown).toBeUndefined();
+        onResponse?.(
+          JSON.stringify({
+            markdown: '# 可见正文\n\nhttps://example.invalid/a?token=secret-fixture',
+          })
+        );
+        expect(read()?.markdown).toContain('# 可见正文');
+        expect(read()?.markdown).not.toContain('secret-fixture');
+        // A settings change during the job must not switch the corrective invocation.
+        getExecution.mockReturnValue(next);
+        readApprovedRequirementTools.mockReturnValue('');
+        return '无效结果';
+      })
+      .mockImplementationOnce(async ({ prompt, onResponse }) => {
+        expect(prompt).toContain('一条单独的途中消息');
+        const read = () =>
+          progress.read(request.context.requirementId, request.context.attemptId, 'first');
+        expect(read()).not.toHaveProperty('markdown');
+        const firstSection = '# 可见正文\n\n## 范围\n\n只限退款。';
+        const twoSections = firstSection + '\n\n## 角色\n\n仅订单负责人。';
+        onResponse?.(JSON.stringify({ markdown: firstSection }));
+        expect(read()?.markdown).toBe(firstSection);
+        onResponse?.(JSON.stringify({ markdown: twoSections }));
+        expect(read()?.markdown).toBe(twoSections);
+        return JSON.stringify(draft);
+      })
+      .mockResolvedValueOnce(JSON.stringify({ ...draft, questions: [] }));
+    await expect(run(request, signal, 'first')).resolves.toMatchObject({ value: draft });
+    expect(getExecution).toHaveBeenCalledTimes(1);
+    expect(runGeneralTask.mock.calls.map(([input]) => input.execution)).toEqual([initial, initial]);
+    expect(runGeneralTask.mock.calls[1][0].signal).toBe(signal);
+    expect(runGeneralTask.mock.calls[1][0].prompt).toContain('上一次回复未通过校验');
+    expect(runGeneralTask.mock.calls.map(([input]) => input.research?.currentMcpTools)).toEqual([
+      'docs:search',
+      '',
+    ]);
+
+    await expect(
+      run(
+        {
+          ...request,
+          request: {
+            kind: 'requirement.doc',
+            inputs: request.context.inputs,
+            documentInstructions: requirementAnalysisHarness,
+            requirementAnalysis: {
+              previous: draft,
+              answers: [
+                { question: draft.questions[0].question, answer: '仅订单负责人可以审核。' },
+              ],
+              researchMcpTools: 'docs:search',
+            },
+          },
+        },
+        signal,
+        'clarification'
+      )
+    ).resolves.toMatchObject({ value: { markdown: draft.markdown, questions: [] } });
+    expect(getExecution).toHaveBeenCalledTimes(2);
+    const clarification = runGeneralTask.mock.calls[2][0];
+    expect(clarification).toMatchObject({ execution: next, signal });
+    expect(clarification.prompt).toContain('仅订单负责人可以审核。');
+    expect(clarification.prompt).not.toContain('docs:search');
+    progress.dispose();
+  });
+
+  it('只向通用调度器传递宿主的当前授权和任务的锁定授权，拒绝权限错误时不重投', async () => {
+    const { request, draft, repository } = defaultRequirementDraft();
+    const privateLink = 'https://documents.example.invalid/spec';
+    request.read = vi.fn<HostRequest['read']>(async () => ({
+      title: '退款',
+      goal: '支持退款',
+      content: privateLink,
+      repositories: [{ repositoryId: 'api', baselineCommit: repository.baselineCommit }],
+    }));
+    const getExecution = vi
+      .fn<() => GeneralAgentTaskExecution>()
+      .mockReturnValue({ provider: 'codex' });
+    const runGeneralTask = vi.fn<GeneralAgentTaskRunner>();
+    const readApprovedRequirementTools = vi.fn().mockReturnValue('docs:search\ndocs:other');
+    const signal = new AbortController().signal;
+    const run = createReadonlyWorkbenchAuthoring({
+      resolveRepository: () => repository,
+      readPublicPage: async () => {
+        throw new Error('这是私有链接，不支持公开读取');
+      },
+      getExecution,
+      runGeneralTask,
+      readApprovedRequirementTools,
+    });
+
+    runGeneralTask.mockResolvedValueOnce(JSON.stringify(draft));
+    await expect(run(request, signal)).resolves.toMatchObject({ kind: 'draft', value: draft });
+    expect(runGeneralTask).toHaveBeenCalledWith({
+      execution: { provider: 'codex' },
+      prompt: expect.stringContaining(privateLink),
+      signal,
+      research: {
+        mcpTools: 'docs:search',
+        currentMcpTools: 'docs:search\ndocs:other',
+        requiresDocumentTool: true,
+      },
+    });
+    readApprovedRequirementTools.mockReturnValue('');
+    const failures = [
+      new GeneralAgentTaskError('SCOPE_DENIED', '无已授权文档工具'),
+      new GeneralAgentTaskError('AGENT_TASK_FAILED', '发送失败'),
+      new GeneralAgentTaskError('INVALID_CONFIG', '模型配置无效'),
+    ];
+    for (const failure of failures) {
+      runGeneralTask.mockRejectedValueOnce(failure);
+      await expect(run(request, signal)).rejects.toMatchObject({
+        name: 'PluginError',
+        code: failure.code,
+        message: failure.message,
+      });
+      expect(runGeneralTask.mock.lastCall?.[0].research).toMatchObject({ currentMcpTools: '' });
+    }
+    expect(runGeneralTask).toHaveBeenCalledTimes(1 + failures.length);
+    await expect(
+      run(
+        {
+          ...request,
+          request: {
+            kind: 'requirement.doc',
+            inputs: request.context.inputs,
+            requirementAnalysis: { researchMcpTools: 'docs:other' },
+          },
+        },
+        signal
+      )
+    ).rejects.toMatchObject({ name: 'PluginError', code: 'SCOPE_DENIED' });
+    expect(runGeneralTask).toHaveBeenCalledTimes(1 + failures.length);
+  });
+});
 
 describe('只读需求草案宿主', () => {
   it('只读取固定双仓候选，不读更新后的 HEAD 和脏工作区', async () => {
@@ -297,6 +475,13 @@ describe('只读需求草案宿主', () => {
       run(
         {
           ...request,
+          context: {
+            ...request.context,
+            config: {
+              documentInstructions: '按 13 节 Harness 输出',
+              researchMcpTools: 'docs:search',
+            },
+          },
           request: {
             kind: 'requirement.doc',
             inputs: request.context.inputs,
@@ -377,11 +562,85 @@ describe('只读需求草案宿主', () => {
     expect(runReadOnly).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['旧纯文本问题', ['谁可以审核退款？']],
+    ['选项少于两个', [{ question: '谁可以审核退款？', options: ['订单负责人'] }]],
+    [
+      '选项超过四个',
+      [{ question: '谁可以审核退款？', options: ['买家', '卖家', '店长', '客服', '财务审核员'] }],
+    ],
+    ['空白选项', [{ question: '谁可以审核退款？', options: ['财务审核员', '  '] }]],
+    ['重复选项', [{ question: '谁可以审核退款？', options: ['订单负责人', '订单负责人 '] }]],
+    [
+      '界面的自定义选项',
+      [{ question: '谁可以审核退款？', options: ['财务审核员', '其他（请说明）'] }],
+    ],
+    [
+      '重复问题',
+      [
+        { question: '谁可以审核退款？', options: ['订单负责人', '财务审核员'] },
+        { question: '谁可以审核退款？', options: ['财务审核员', '客服'] },
+      ],
+    ],
+  ])('新草稿或仅澄清的输出包含%s时进入校正，不接受无效选项', async (_, questions) => {
+    const { run, runReadOnly, request, draft } = defaultRequirementDraft();
+    const controller = new AbortController();
+    const clarification = { kind: 'clarification', questions: draft.questions };
+    runReadOnly
+      .mockResolvedValueOnce(JSON.stringify({ ...draft, questions }))
+      .mockResolvedValueOnce(JSON.stringify(clarification));
+    await expect(run(request, controller.signal)).resolves.toEqual({
+      kind: 'draft',
+      value: clarification,
+    });
+    expect(runReadOnly.mock.calls[1][0]).toContain('提供 2–4 个');
+    expect(runReadOnly.mock.calls[1][0]).toContain('上一次回复未通过校验');
+
+    runReadOnly.mockResolvedValue(JSON.stringify({ kind: 'clarification', questions }));
+    await expect(run(request, controller.signal)).rejects.toThrow('结构要求');
+    expect(runReadOnly).toHaveBeenCalledTimes(4);
+  });
+
+  it('作业中只暴露受控的当前轮预览，纠错清空错误草稿，结束后不保留任何预览', async () => {
+    const onChanged = vi.fn();
+    const progress = createRequirementAnalysisProgress(onChanged);
+    const { run, runReadOnly, request, draft } = defaultRequirementDraft(progress);
+    const signal = new AbortController().signal;
+    const { requirementId, attemptId } = request.context;
+    const read = () => progress.read(requirementId, attemptId, 'job-1');
+    runReadOnly
+      .mockImplementationOnce(async (_prompt, _signal, _research, onPreview) => {
+        expect(read()?.phase).toBe('analyzing');
+        onPreview?.('# 需求\n\n引用 https://example.invalid/api?token=private-value\n');
+        expect(read()).toMatchObject({
+          phase: 'writing',
+          markdown: expect.stringContaining('链接已隐藏'),
+        });
+        return '上次的 JSON 无效';
+      })
+      .mockImplementationOnce(async (_prompt, _signal, _research, onPreview) => {
+        expect(read()).toMatchObject({ phase: 'repairing' });
+        expect(read()).not.toHaveProperty('markdown');
+        onPreview?.(draft.markdown);
+        return JSON.stringify(draft);
+      });
+
+    await expect(run(request, signal, 'job-1')).resolves.toEqual({ kind: 'draft', value: draft });
+    expect(read()).toBeUndefined();
+    expect(onChanged).toHaveBeenCalledWith(
+      { requirementId, attemptId, jobId: 'job-1' },
+      { phase: 'preparing', sequence: 0 }
+    );
+    progress.dispose();
+  });
+
   it('真实澄清、会话错误和已取消结果不触发自动重试', async () => {
     const { run, runReadOnly, request } = defaultRequirementDraft();
     const controller = new AbortController();
-    const questions = ['哪些订单状态允许退款？'];
-    runReadOnly.mockRejectedValueOnce(new ReadOnlyAgentClarification(questions));
+    const questions = [
+      { question: '哪些订单状态允许退款？', options: ['仅未发货', '未发货和已发货'] },
+    ];
+    runReadOnly.mockResolvedValueOnce(JSON.stringify({ kind: 'clarification', questions }));
     await expect(run(request, controller.signal)).resolves.toEqual({
       kind: 'draft',
       value: { kind: 'clarification', questions },
@@ -426,7 +685,8 @@ describe('只读需求草案宿主', () => {
         requirementAnalysis: {
           previous: draft,
           sourceMaterialDraft: true,
-          answers: [{ question: draft.questions[0], answer: '仅订单所有人可审核。' }],
+          researchMcpTools: 'docs:search',
+          answers: [{ question: draft.questions[0].question, answer: '仅订单所有人可审核。' }],
         },
       },
     };
@@ -435,8 +695,11 @@ describe('只读需求草案宿主', () => {
   });
 
   it('可读链接使用实际正文，无文档工具权限的私库拒绝分析，带凭据链接要求修正输入', async () => {
+    const questions = [
+      { question: '是否仅退款未支付订单？', options: ['仅未支付订单', '包含已支付订单'] },
+    ];
     const runReadOnly = vi.fn(async (_prompt: string) =>
-      JSON.stringify({ kind: 'clarification', questions: ['是否仅退款未支付订单？'] })
+      JSON.stringify({ kind: 'clarification', questions })
     );
     const readPublicPage = vi.fn().mockResolvedValue('公开正文：只退未完成订单');
     const baselineCommit = '1'.repeat(40);
@@ -477,7 +740,7 @@ describe('只读需求草案宿主', () => {
     };
     await expect(invoke('https://example.invalid/requirement')).resolves.toEqual({
       kind: 'draft',
-      value: { kind: 'clarification', questions: ['是否仅退款未支付订单？'] },
+      value: { kind: 'clarification', questions },
     });
     expect(readPublicPage).toHaveBeenCalledWith('https://example.invalid/requirement', signal);
     expect(runReadOnly.mock.calls[0][0]).toContain('公开正文：只退未完成订单');
@@ -499,7 +762,18 @@ describe('只读需求草案宿主', () => {
     await expect(
       invoke('https://example.invalid/requirement?auth_token=secret-fixture')
     ).resolves.toMatchObject({
-      value: { kind: 'clarification' },
+      value: {
+        kind: 'clarification',
+        questions: [
+          {
+            question: expect.stringContaining('粘贴需求正文'),
+            options: [
+              '只根据已填写的说明起草，并标注原文未读取',
+              '暂不推断业务规则，只列出需要补齐的信息',
+            ],
+          },
+        ],
+      },
     });
     await expect(invoke('ftp://example.invalid/requirement')).resolves.toMatchObject({
       value: { kind: 'clarification' },

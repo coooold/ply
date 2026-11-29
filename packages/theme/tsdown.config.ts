@@ -4,6 +4,7 @@ export default defineConfig({
   entry: {
     index: 'src/core/index.ts',
     manifest: 'src/themes/registry.ts',
+    resolved: 'src/themes/resolved.ts',
     densities: 'src/densities/registry.ts',
     'shiki-themes': 'src/__generated__/shiki-themes.gen.ts',
   },

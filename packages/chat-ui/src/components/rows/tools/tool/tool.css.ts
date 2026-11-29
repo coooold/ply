@@ -51,7 +51,7 @@ export const toolStatusIcon = style({
 export const toolPermissionIcon = style([
   toolStatusIcon,
   {
-    color: '#eab308',
+    color: 'var(--em-foreground-warning)',
   },
 ]);
 

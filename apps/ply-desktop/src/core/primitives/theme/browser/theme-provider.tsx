@@ -1,61 +1,21 @@
-import {
-  THEME_MANIFEST,
-  ThemeProvider as UiThemeProvider,
-  type ThemeId,
-} from '@ply/ui/react/primitives';
-import {
-  createContext,
-  useEffect,
-  useLayoutEffect,
-  useSyncExternalStore,
-  type ReactNode,
-} from 'react';
 import type { Theme } from '@core/primitives/app-settings/api';
+import { ThemeProvider as UiThemeProvider } from '@ply/ui/react/primitives';
+import { createContext, useEffect, useLayoutEffect, type ReactNode } from 'react';
 import {
-  THEME_CLASS_DARK,
-  THEME_CLASS_LIGHT,
-  THEME_CLASSES,
+  resolveThemeEntry,
   THEME_STORAGE_KEY,
-} from './theme-classes';
-import { getNextTheme } from './theme-toggle-model';
+  themeClass,
+  type ThemeClass,
+} from '../api/theme-selection';
+import { applyTheme, readCachedTheme } from './apply-theme';
 
-export type EffectiveTheme = (typeof THEME_CLASSES)[number];
-
-function getSystemTheme(): EffectiveTheme {
-  if (typeof window === 'undefined') return THEME_CLASS_LIGHT;
-  return window.matchMedia('(prefers-color-scheme: dark)').matches
-    ? THEME_CLASS_DARK
-    : THEME_CLASS_LIGHT;
-}
-
-/**
- * Map the app's effective theme class to the @ply/ui theme id, via the
- * manifest selectors so a rename fails loudly instead of drifting.
- */
-function uiThemeId(effective: EffectiveTheme): ThemeId {
-  const entry = THEME_MANIFEST.find((e) => e.selector === `.${effective}`);
-  if (!entry) throw new Error(`No @ply/theme entry for selector ".${effective}"`);
-  return entry.id as ThemeId;
-}
-
-function subscribeToSystemTheme(onChange: () => void) {
-  const mq = window.matchMedia('(prefers-color-scheme: dark)');
-  mq.addEventListener('change', onChange);
-  return () => mq.removeEventListener('change', onChange);
-}
-
-function applyTheme(effective: EffectiveTheme) {
-  if (typeof document === 'undefined') return;
-  const root = document.documentElement;
-  root.classList.remove(...THEME_CLASSES);
-  root.classList.add(effective);
-}
+export type EffectiveTheme = ThemeClass;
 
 export interface ThemeContextType {
-  theme: Theme;
-  setTheme: (theme: Theme) => void;
-  toggleTheme: () => void;
+  theme: ThemeClass;
+  setTheme: (theme: ThemeClass) => void;
   effectiveTheme: EffectiveTheme;
+  polarity: ReturnType<typeof resolveThemeEntry>['polarity'];
 }
 
 export const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
@@ -64,7 +24,7 @@ export interface ThemeProviderProps {
   readonly children: ReactNode;
   readonly theme: Theme;
   readonly isLoading?: boolean;
-  readonly onThemeChange: (theme: Theme) => void;
+  readonly onThemeChange: (theme: ThemeClass) => void;
   readonly onThemeApplied?: (effectiveTheme: EffectiveTheme) => void;
 }
 
@@ -75,42 +35,33 @@ export function ThemeProvider({
   onThemeChange,
   onThemeApplied,
 }: ThemeProviderProps) {
-  const systemTheme = useSyncExternalStore(subscribeToSystemTheme, getSystemTheme);
-  const effectiveTheme: EffectiveTheme = theme ?? systemTheme;
+  const entry = resolveThemeEntry(isLoading ? readCachedTheme() : theme);
+  const effectiveTheme = themeClass(entry.id);
 
   useLayoutEffect(() => {
-    if (isLoading) return;
-    applyTheme(effectiveTheme);
-  }, [effectiveTheme, isLoading]);
+    applyTheme(document.documentElement, entry);
+    if (!isLoading) onThemeApplied?.(effectiveTheme);
+  }, [entry, effectiveTheme, isLoading, onThemeApplied]);
 
   useEffect(() => {
     if (isLoading) return;
     try {
-      localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(theme));
+      localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(effectiveTheme));
     } catch {
-      // Local storage is only a startup paint cache; persisted settings remain authoritative.
+      // This only caches startup paint. The app setting is authoritative.
     }
-  }, [theme, isLoading]);
-
-  const setTheme = (newTheme: Theme) => {
-    onThemeChange(newTheme);
-  };
-
-  const toggleTheme = () => {
-    const next = getNextTheme(theme, effectiveTheme);
-    setTheme(next);
-  };
-
-  useEffect(() => {
-    if (!isLoading) onThemeApplied?.(effectiveTheme);
-  }, [effectiveTheme, isLoading, onThemeApplied]);
+  }, [effectiveTheme, isLoading]);
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, toggleTheme, effectiveTheme }}>
-      {/* Context-only @ply/ui provider: the app's applyTheme above stays the
-          sole DOM class writer; this makes @ply/ui's useTheme() (needed by
-          theme-aware components like markdown/shiki) work app-wide. */}
-      <UiThemeProvider target="none" theme={uiThemeId(effectiveTheme)}>
+    <ThemeContext.Provider
+      value={{
+        theme: effectiveTheme,
+        setTheme: onThemeChange,
+        effectiveTheme,
+        polarity: entry.polarity,
+      }}
+    >
+      <UiThemeProvider target="none" theme={entry.id}>
         {children}
       </UiThemeProvider>
     </ThemeContext.Provider>

@@ -187,6 +187,31 @@ function approved(
   return engine.decide('req', '负责人', [{ nodeId, deliveryId: delivery.id }], 'accept', '');
 }
 
+it('keeps retired nodes and artifacts without blocking the rest of the queue after restart', async () => {
+  const { fresh, latest, update } = setup([node('current')], [simplePlugin()]);
+  const historicalArtifact = {
+    ref: { ...schemaRef('legacy.record'), id: 'retired-output', revision: '1' },
+    attemptId: 'retired-attempt',
+    value: { output: '已记录的执行结果' },
+  };
+  update((state) => {
+    // A previously persisted locked graph is not recompiled on restart.
+    state.template.nodes.unshift(node('retired', {}, [], 'ply.legacy'));
+    state.artifacts.push(historicalArtifact);
+    state.dispatchEnabled = true;
+  });
+
+  const restarted = fresh();
+  await restarted.recover('req');
+  await restarted.dispatchReady('req');
+  await expect(restarted.start('req', 'retired')).rejects.toMatchObject({
+    code: 'MISSING_PLUGIN',
+  });
+  expect(activeWorkflowAttempt(latest(), 'current')?.status).toBe('delivered');
+  expect(latest().artifacts).toContainEqual(historicalArtifact);
+  expect(latest().template.nodes[0]).toMatchObject({ type: 'ply.legacy', version: '1.0.0' });
+});
+
 describe('explicit revision baselines', () => {
   it('pins just the selected output and the owner feedback when a signed document is revised', async () => {
     const plugin = simplePlugin();

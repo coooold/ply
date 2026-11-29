@@ -1,16 +1,21 @@
 import '@ply/ui/style.css';
+import { THEME_MANIFEST } from '@ply/theme/manifest';
 import '@renderer/index.css';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { workbenchTemplatesKey } from '@core/features/orchestration/contributions/browser/use-workbench-requirements';
 import { appSettingsMetaQueryKey } from '@core/features/settings/api/browser/app-settings-client';
 import { settingsModalDef } from '@core/features/settings/browser/settings-modal';
+import { COMMAND_CATALOG } from '@core/manifests/shared/command-catalog';
+import { KeybindingService } from '@core/primitives/keybindings/browser/keybinding-service';
 import { modalStore } from '@core/primitives/modals/react/modal-store';
 import { queryClient } from '@core/primitives/query/browser/query-client';
 import { ThemeProvider } from '@core/primitives/theme/browser/theme-provider';
+import { scopes } from '@core/primitives/view-scopes/browser';
+import { KeybindingDispatcher } from '@renderer/lib/keybindings/keybinding-dispatcher';
 import { ModalRenderer } from '@renderer/lib/modal/modal-renderer';
 
 vi.mock('@core/manifests/browser/modal-catalog', () => ({
@@ -24,6 +29,8 @@ vi.mock('@core/features/orchestration/api/client', () => ({
 
 vi.mock('@core/manifests/browser/settings-page-contributions', async () => {
   const { PageLayout } = await import('@ply/ui/react/patterns');
+  const { default: ThemeCard } =
+    await import('@core/features/settings/browser/components/ThemeCard');
   const { OrchestrationSettingsPage } =
     await import('@core/features/settings/browser/pages/orchestration-settings-page');
   const { PluginsSettingsPage } =
@@ -44,6 +51,18 @@ vi.mock('@core/manifests/browser/settings-page-contributions', async () => {
     'skills',
   ];
   const customPages = new Map([
+    [
+      'interface',
+      {
+        label: '界面',
+        component: () => (
+          <>
+            <PageLayout.Header className="test-theme-header" title="界面" sticky />
+            <ThemeCard />
+          </>
+        ),
+      },
+    ],
     ['orchestration', { label: '流程编排', component: OrchestrationSettingsPage }],
     ['plugins', { label: '插件', component: PluginsSettingsPage }],
   ]);
@@ -122,6 +141,12 @@ it('opens plugins as a top-level page and finds it by a plugin name', async () =
     overrides: {},
   });
 
+  const dispatcher = new KeybindingDispatcher(
+    new KeybindingService(COMMAND_CATALOG.defs, { os: 'mac' }),
+    scopes,
+    { os: 'mac' }
+  );
+  const detachKeybindings = dispatcher.attach(window);
   try {
     root.render(
       <QueryClientProvider client={queryClient}>
@@ -135,23 +160,40 @@ it('opens plugins as a top-level page and finds it by a plugin name', async () =
     const dialog = page.getByRole('dialog', { name: '设置', exact: true });
     const general = dialog.getByRole('button', { name: '常规', exact: true });
     const plugins = dialog.getByRole('button', { name: '插件', exact: true });
-    const pluginSwitch = dialog.getByRole('switch', { name: '单仓开发', exact: true });
+    const entry = dialog.getByRole('button', { name: '配置 单仓开发', exact: true });
     const generalHeading = dialog.getByRole('heading', { name: '常规', exact: true });
     const pluginHeading = dialog.getByRole('heading', { name: '插件', exact: true });
     await expect.element(generalHeading).toBeVisible();
     await expect.element(plugins).toBeVisible();
-    await expect.element(pluginSwitch).not.toBeInTheDocument();
+    await expect.element(entry).not.toBeInTheDocument();
     await plugins.click();
     await expect.element(pluginHeading).toBeVisible();
-    await expect.element(pluginSwitch).toBeChecked();
+    await expect.element(entry).toBeVisible();
     await expect.element(dialog.getByText('流程节点插件', { exact: false }).first()).toBeVisible();
+
+    await expect
+      .element(dialog.getByRole('switch', { name: '单仓开发', exact: true }))
+      .toBeChecked();
+    await entry.click();
+    const config = page.getByRole('dialog', { name: '单仓开发 配置', exact: true });
+    await expect.element(config.getByRole('switch')).not.toBeInTheDocument();
+    const save = config.getByRole('button', { name: '保存', exact: true }).element();
+    const close = config.getByRole('button', { name: '关闭插件配置', exact: true }).element();
+    const popup = config.element().getBoundingClientRect();
+    expect(save.getBoundingClientRect().top - popup.top).toBeLessThan(28);
+    expect(save.getBoundingClientRect().left).toBeGreaterThan(popup.left + popup.width / 2);
+    expect(close.getBoundingClientRect().left).toBeGreaterThan(save.getBoundingClientRect().right);
+    await userEvent.keyboard('{Escape}');
+    await expect.element(config).not.toBeInTheDocument();
+    await expect.element(dialog).toBeVisible();
+    await expect.element(entry).toHaveFocus();
 
     await general.click();
     await expect.element(generalHeading).toBeVisible();
     const search = dialog.getByRole('searchbox', { name: '搜索设置' });
     await search.fill('单仓开发');
     await expect.element(pluginHeading).toBeVisible();
-    await expect.element(pluginSwitch).toBeChecked();
+    await expect.element(entry).toBeVisible();
     await expect.element(dialog.getByRole('button', { name: /插件/ })).toBeVisible();
     await expect.element(general).not.toBeInTheDocument();
 
@@ -159,6 +201,7 @@ it('opens plugins as a top-level page and finds it by a plugin name', async () =
     await expect.element(general).toBeVisible();
     await expect.element(pluginHeading).toBeVisible();
   } finally {
+    detachKeybindings();
     for (const entry of modalStore.stack) modalStore.removeEntry(entry.key);
     root.unmount();
     queryClient.removeQueries({ queryKey: settingsKey });
@@ -214,3 +257,71 @@ it.each([
     host.remove();
   }
 });
+
+it.each([
+  ['emlight', 700, 500],
+  ['emdark-plus', 1280, 900],
+] as const)(
+  'keeps a compact theme row and a continuous popup surface in %s',
+  async (theme, width, height) => {
+    await page.viewport(width, height);
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <ThemeProvider theme={theme} onThemeChange={vi.fn()}>
+            <ModalRenderer />
+          </ThemeProvider>
+        );
+        void modalStore.open('settingsModal', {});
+      });
+
+      const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+      await dialog.getByRole('button', { name: '界面', exact: true }).click();
+      const group = dialog.getByRole('group', { name: '切换主题' });
+      await expect.element(group).toBeVisible();
+      const buttons = [...group.element().querySelectorAll('button')];
+      const boxes = buttons.map((button) => button.getBoundingClientRect());
+      expect(buttons).toHaveLength(6);
+      expect(new Set(boxes.map(({ top }) => top)).size).toBe(1);
+      expect(boxes[0].height).toBeLessThanOrEqual(44);
+      expect(boxes[5].right).toBeLessThanOrEqual(group.element().getBoundingClientRect().right + 1);
+      for (const button of buttons) {
+        expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth + 1);
+        expect(getComputedStyle(button).borderTopWidth).toBe('0px');
+      }
+      expect(group.element().querySelector('svg')).toBeNull();
+      expect(buttons.map((button) => button.textContent)).toEqual(
+        ['light', 'dark'].flatMap((polarity) =>
+          THEME_MANIFEST.filter((entry) => entry.polarity === polarity).map(({ label }) => label)
+        )
+      );
+      const selected = buttons.find((button) => button.getAttribute('aria-pressed') === 'true')!;
+      const unselected = buttons.find((button) => button !== selected)!;
+      expect(getComputedStyle(selected).backgroundColor).not.toBe(
+        getComputedStyle(unselected).backgroundColor
+      );
+
+      const modal = getComputedStyle(dialog.element());
+      const stickyHeader = dialog.element().querySelector('.test-theme-header')!;
+      expect(group.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        stickyHeader.getBoundingClientRect().bottom - 1
+      );
+      expect(modal.backgroundColor).toBe(getComputedStyle(stickyHeader).backgroundColor);
+      expect(modal.backgroundColor).not.toBe(getComputedStyle(document.body).backgroundColor);
+      expect(modal.boxShadow).not.toBe('none');
+      expect(modal.borderTopWidth).toBe('0px');
+
+      await expect
+        .element(group.getByRole('button', { name: '使用 Solarized Dark 主题' }))
+        .toBeVisible();
+    } finally {
+      await act(async () => {
+        for (const entry of modalStore.stack) modalStore.removeEntry(entry.key);
+        root.unmount();
+      });
+      host.remove();
+    }
+  }
+);

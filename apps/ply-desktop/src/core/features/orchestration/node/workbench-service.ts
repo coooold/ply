@@ -47,6 +47,7 @@ import { createWorkflowActions } from './engine/actions';
 import { createWorkflowState, WorkflowError, type EngineHost } from './engine/engine';
 import type { TranscriptPage } from './host/attempt-transcript';
 import type { AttemptWorkspace } from './host/jobs';
+import type { ReadRequirementAnalysisProgress } from './requirement-analysis-progress';
 import { bindWorkbenchProjects, type LoadWorkbenchProject } from './workbench-bindings';
 import {
   createWorkbenchRepository,
@@ -91,7 +92,8 @@ export function createWorkbenchService(
   rollbackService?: ReturnType<typeof createWorkbenchRollbackService>,
   isPluginEnabled: (id: string) => boolean = () => true,
   readPluginSettings: () => PluginTextSettings = () => ({}),
-  requirementDocumentSaveError?: (id: string) => string | undefined
+  requirementDocumentSaveError?: (id: string) => string | undefined,
+  readAnalysisProgress?: ReadRequirementAnalysisProgress
 ) {
   const repo = createWorkbenchRepository<WorkflowState, Json>(db);
   const registry = createBuiltinRegistry();
@@ -241,6 +243,21 @@ export function createWorkbenchService(
       []
     );
   }
+  function progressSnapshot(record: Record): WorkbenchDetail['requirementAnalysisProgress'] {
+    if (!readAnalysisProgress || !record.state) return;
+    for (const node of record.state.template.nodes) {
+      if (
+        node.type !== requirementAnalysisManifest.type ||
+        node.version !== REQUIREMENT_ANALYSIS_VERSION
+      )
+        continue;
+      const attempt = activeWorkflowAttempt(record.state, node.id);
+      const request = attempt?.waiting?.request;
+      if (attempt?.status !== 'waiting' || request?.kind !== 'job') continue;
+      const progress = readAnalysisProgress(record.id, attempt.id, request.id);
+      if (progress) return { attemptId: attempt.id, jobId: request.id, ...progress };
+    }
+  }
   async function detail(record: Record): Promise<WorkbenchDetail> {
     const nativeTaskByNode: WorkbenchDetail['nativeTaskByNode'] = {};
     if (record.state)
@@ -266,6 +283,7 @@ export function createWorkbenchService(
       ),
       nativeTaskByNode,
       requirementDocumentSaveError: requirementDocumentSaveError?.(record.id),
+      requirementAnalysisProgress: progressSnapshot(record),
       rollbackStatus: rollbackService
         ? await rollbackService.read(record.id)
         : { version: 1, attempts: [], cleanup: [], reverts: [] },

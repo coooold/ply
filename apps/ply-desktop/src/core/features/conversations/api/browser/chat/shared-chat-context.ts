@@ -1,4 +1,5 @@
 import type { ChatContext } from '@ply/chat-ui';
+import type { ThemeId } from '@ply/theme/manifest';
 import { advertisedCommandProvider } from './advertised-command-provider';
 import { chatMentionProvider } from './chat-mention-provider';
 import { getChatUiRuntime } from './chat-ui-runtime';
@@ -29,4 +30,8 @@ export function initSharedChatContext(): ChatContext {
  */
 export function getSharedChatContext(): ChatContext {
   return shared ?? initSharedChatContext();
+}
+
+export function syncSharedChatTheme(themeId: ThemeId) {
+  getSharedChatContext().setBuiltinTheme(themeId);
 }

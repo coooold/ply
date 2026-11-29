@@ -92,7 +92,6 @@ describe('预览新需求', () => {
       })),
     });
     expect(analyze).toHaveBeenCalledExactlyOnceWith({
-      execution: { provider: 'codex' },
       prompt: expect.stringContaining(input.content),
       signal,
     });

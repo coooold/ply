@@ -127,7 +127,7 @@ export const devicon = style({
   width: '12px',
   height: '12px',
   flexShrink: 0,
-  fontSize: '12px',
+  fontSize: 'var(--em-text-xs)',
   lineHeight: '12px',
 });
 
@@ -159,7 +159,7 @@ export const draftInput = style({
   padding: 0,
   color: vars.foreground,
   font: 'inherit',
-  fontSize: '13px',
+  fontSize: 'var(--em-text-sm)',
   outline: 'none',
   selectors: {
     '&::placeholder': {

@@ -15,6 +15,7 @@ type Prepare = OrchestrationClient['workbenchPrepare'];
 
 const mock = vi.hoisted(() => ({
   complete: vi.fn(),
+  openModal: vi.fn(),
   prepare: vi.fn<Prepare>(),
   create: vi.fn<(input: Parameters<OrchestrationClient['workbenchCreate']>[0]) => Promise<void>>(),
   unavailable: false,
@@ -97,6 +98,7 @@ vi.mock('@core/features/source-control/contributions/browser/project-branch-sele
   ),
 }));
 vi.mock('@core/manifests/browser/modal-api', () => ({
+  openModal: mock.openModal,
   useModalController: () => ({ complete: mock.complete }),
 }));
 vi.mock('@core/primitives/modals/react/use-close-guard', () => ({ useCloseGuard: () => {} }));
@@ -162,6 +164,34 @@ async function render(projectId: string | null = 'repo') {
 const submit = () => page.getByRole('button', { name: '提交需求', exact: true });
 const confirm = () => page.getByRole('button', { name: '确认创建', exact: true });
 const content = () => page.getByRole('textbox', { name: '需求内容' });
+
+it('opens the shared preview error dialog and retries without losing creation inputs', async () => {
+  mock.prepare.mockRejectedValueOnce(new Error('尚未配置可用的通用任务 Agent。'));
+  await render();
+  const raw = '允许用户取消未支付的订单，保留状态变更记录。';
+  await act(async () => {
+    await page.getByRole('checkbox', { name: '订单 Web' }).click();
+    await page.getByRole('button', { name: 'repo 选择 release' }).click();
+    await content().fill(raw);
+    await submit().click();
+  });
+
+  const error = page.getByRole('dialog', { name: '执行失败' });
+  await expect.element(error.getByText('尚未配置可用的通用任务 Agent。')).toBeVisible();
+  expect(mock.complete).not.toHaveBeenCalled();
+  expect(mock.create).not.toHaveBeenCalled();
+  await act(async () => error.getByRole('button', { name: '前往设置' }).click());
+  expect(mock.openModal).toHaveBeenCalledExactlyOnceWith('settingsModal', { tab: 'general' });
+  await expect.element(error).not.toBeInTheDocument();
+  await expect.element(content()).toHaveValue(raw);
+  await expect.element(page.getByRole('checkbox', { name: '订单 Web' })).toBeChecked();
+
+  await act(async () => submit().click());
+  await expect.element(page.getByRole('heading', { name: '需求预览' })).toBeVisible();
+  expect(mock.prepare).toHaveBeenCalledTimes(2);
+  expect(mock.prepare.mock.calls[1]?.[0]).toEqual(mock.prepare.mock.calls[0]?.[0]);
+  expect(mock.create).not.toHaveBeenCalled();
+});
 
 it('previews the generated fields and creates only on confirmation, retrying with the same id', async () => {
   mock.create.mockRejectedValueOnce(new Error('写入失败'));
@@ -418,7 +448,9 @@ it('keeps the input after analysis fails and regenerates on return to editing', 
     await content().fill('https://docs.example.com/orders');
     await submit().click();
   });
-  await expect.element(page.getByRole('alert')).toHaveTextContent('无法读取需求文档');
+  const error = page.getByRole('dialog', { name: '执行失败' });
+  await expect.element(error).toHaveTextContent('无法读取需求文档');
+  await act(async () => error.getByRole('button', { name: '知道了' }).click());
   await expect.element(content()).toHaveValue('https://docs.example.com/orders');
   await expect.element(submit()).toBeEnabled();
   expect(mock.create).not.toHaveBeenCalled();

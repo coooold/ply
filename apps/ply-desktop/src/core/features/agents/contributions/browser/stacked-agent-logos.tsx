@@ -25,7 +25,7 @@ export function StackedAgentLogos({ stats }: StackedAgentLogosProps) {
           >
             <AgentIcon id={providerId} size={14} />
             {count > 1 && (
-              <span className="absolute -right-px -bottom-px rounded-tl bg-background px-px text-[8px] leading-none font-semibold text-foreground-passive">
+              <span className="absolute -right-px -bottom-px rounded-tl bg-background px-px text-overlay-label leading-none font-semibold text-foreground-passive">
                 {count}
               </span>
             )}

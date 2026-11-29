@@ -1,42 +1,30 @@
-import { SelectableCard } from '@ply/ui/react/primitives';
-import { Monitor, Moon, Sun, type LucideIcon } from 'lucide-react';
-import React from 'react';
-import type { Theme } from '@core/primitives/app-settings/api';
+import { THEME_MANIFEST } from '@ply/theme/manifest';
+import { themeClass } from '@core/primitives/theme/api/theme-selection';
 import { useTheme } from '@core/primitives/theme/browser';
 
-const themeOptions: Array<{
-  value: Theme;
-  label: string;
-  ariaLabel: string;
-  icon: LucideIcon;
-}> = [
-  { value: null, label: '跟随系统', ariaLabel: '主题跟随系统', icon: Monitor },
-  { value: 'emlight', label: '浅色', ariaLabel: '使用浅色主题', icon: Sun },
-  { value: 'emdark', label: '深色', ariaLabel: '使用深色主题', icon: Moon },
-];
-
-const ThemeCard: React.FC = () => {
+export default function ThemeCard() {
   const { theme, setTheme } = useTheme();
 
   return (
-    <div className="grid grid-cols-[repeat(auto-fit,minmax(6.5rem,1fr))] gap-2 text-sm">
-      {themeOptions.map(({ value, label, ariaLabel, icon: Icon }) => (
-        <SelectableCard
-          key={label}
-          selected={theme === value}
-          onClick={() => setTheme(value)}
-          aria-label={ariaLabel}
-          aria-pressed={theme === value}
-          className="min-h-24"
-        >
-          <span className="flex flex-col items-center justify-center gap-2 px-2 py-2.5 text-sm font-medium sm:px-3">
-            <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="text-center">{label}</span>
-          </span>
-        </SelectableCard>
-      ))}
+    <div className="grid grid-cols-6 gap-1.5 text-tiny" role="group" aria-label="切换主题">
+      {(['light', 'dark'] as const).flatMap((polarity) =>
+        THEME_MANIFEST.filter((entry) => entry.polarity === polarity).map(({ id, label }) => {
+          const value = themeClass(id);
+          const selected = theme === value;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTheme(value)}
+              aria-label={`使用 ${label} 主题`}
+              aria-pressed={selected}
+              className="flex min-h-9 min-w-0 cursor-pointer items-center justify-center rounded-md bg-background-1 px-0.5 py-1 text-center leading-tight font-medium text-foreground hover:bg-background-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-pressed:bg-background-3 aria-pressed:font-semibold"
+            >
+              <span className="max-w-full [overflow-wrap:anywhere]">{label}</span>
+            </button>
+          );
+        })
+      )}
     </div>
   );
-};
-
-export default ThemeCard;
+}

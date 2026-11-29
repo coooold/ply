@@ -30,7 +30,7 @@ export const diffHeader = recipe({
     paddingLeft: '8px',
     paddingRight: '8px',
     cursor: 'pointer',
-    fontSize: '0.75rem',
+    fontSize: 'var(--em-text-xs)',
     transition: 'background 150ms',
     selectors: {
       '&:hover': { background: vars.bg3 },
@@ -77,7 +77,7 @@ export const diffStatusIcon = style({
 export const diffPermissionIcon = style([
   diffStatusIcon,
   {
-    color: '#eab308',
+    color: 'var(--em-foreground-warning)',
   },
 ]);
 export const diffErrorIcon = style([

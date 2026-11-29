@@ -1,4 +1,5 @@
 import type { TerminalShellId } from '@ply/core/primitives/terminal-shell/api';
+import { getResolvedTheme } from '@ply/theme/resolved';
 import { SettingsCard } from '@ply/ui/react/patterns';
 import { Button, Combobox, SeparatedList, Select, Switch } from '@ply/ui/react/primitives';
 import { ChevronsUpDownIcon, LoaderCircle, Minus, Plus } from 'lucide-react';
@@ -11,11 +12,9 @@ import {
 } from '@core/features/terminals/api/browser/use-terminal-shell-availability';
 import { TerminalShellOptionLabel } from '@core/features/terminals/contributions/browser/terminal-shell-option-label';
 import { detectPlatformContext } from '@core/primitives/keybindings/api';
-import {
-  TERMINAL_FONT_SIZE_DEFAULT,
-  TERMINAL_FONT_SIZE_MAX,
-  TERMINAL_FONT_SIZE_MIN,
-} from '@core/primitives/terminals/api';
+import { TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN } from '@core/primitives/terminals/api';
+import { resolveThemeEntry } from '@core/primitives/theme/api/theme-selection';
+import { useTheme } from '@core/primitives/theme/browser';
 import { SettingRow } from './SettingRow';
 
 type FontOption = {
@@ -40,12 +39,7 @@ const POPULAR_FONTS = [
   'MesloLGS NF',
 ];
 
-const DEFAULT_FONT_FAMILY = 'Menlo';
-
-const DEFAULT_OPTION: FontOption = {
-  value: '',
-  label: `Default (${DEFAULT_FONT_FAMILY})`,
-};
+const DEFAULT_OPTION: FontOption = { value: '', label: '主题默认字体' };
 
 const clampFontSize = (size: number) =>
   Math.min(TERMINAL_FONT_SIZE_MAX, Math.max(TERMINAL_FONT_SIZE_MIN, size));
@@ -65,8 +59,10 @@ const TerminalSettingsCard: React.FC = () => {
   const { data: localShellAvailability = DEFAULT_TERMINAL_SHELL_AVAILABILITY } =
     useTerminalShellAvailability();
 
+  const { effectiveTheme } = useTheme();
+  const { typography } = getResolvedTheme(resolveThemeEntry(effectiveTheme).id);
   const fontFamily = terminal?.fontFamily ?? '';
-  const fontSize = terminal?.fontSize ?? TERMINAL_FONT_SIZE_DEFAULT;
+  const fontSize = terminal?.fontSize ?? typography.terminalSize;
   const autoCopyOnSelection = terminal?.autoCopyOnSelection ?? false;
   const macOptionIsMeta = terminal?.macOptionIsMeta ?? false;
   const defaultShell = terminal?.defaultShell ?? 'system';
@@ -266,7 +262,9 @@ const TerminalSettingsCard: React.FC = () => {
                             <Combobox.Item key={item.value || '__default__'} value={item}>
                               <span
                                 style={{
-                                  fontFamily: item.value ? `"${item.value}"` : DEFAULT_FONT_FAMILY,
+                                  fontFamily: item.value
+                                    ? `"${item.value}"`
+                                    : typography.terminalFamily,
                                 }}
                               >
                                 {item.label}

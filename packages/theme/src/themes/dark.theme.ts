@@ -30,6 +30,7 @@ export const darkTheme = defineTheme({
   contrast: 'normal',
   chroma: 1.15,
   background: { lightness: 0.178 },
+  surfaceLightness: { base: 0.195, paper: 0.195 },
   gamut: 'p3',
 
   tweaks: {
@@ -43,8 +44,8 @@ export const darkTheme = defineTheme({
     },
     accent: {
       steps: {
-        9: { l: -0.08 },
-        10: { l: -0.06 },
+        9: { l: -0.105 },
+        10: { l: -0.16 },
         11: { l: -0.04 },
       },
     },

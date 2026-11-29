@@ -10,7 +10,8 @@
     "dev": "nx run-many -t dev --all --parallel=10",
     "build": "nx run-many -t build --all",
     "test": "node tooling/scripts/test.mjs",
-    "lint": "nx run-many -t lint --all && node tooling/oxlint/scripts/check-allowlists.mjs",
+    "lint": "pnpm run lint:theme && nx run-many -t lint --all && node tooling/oxlint/scripts/check-allowlists.mjs",
+    "lint:theme": "node --test tooling/scripts/check-theme-colors.test.mjs && node tooling/scripts/check-theme-colors.mjs",
     "format": "nx run-many -t format --all",
     "format:check": "nx run-many -t format:check --all",
     "typecheck": "nx run-many -t typecheck --all",
@@ -52,6 +53,7 @@
       "ssh2"
     ],
     "patchedDependencies": {
+      "@agentclientprotocol/codex-acp@1.13.1": "patches/codex-acp@1.13.1.patch",
       "ssh2@1.17.0": "patches/ssh2@1.17.0.patch"
     },
     "ignoredOptionalDependencies": [

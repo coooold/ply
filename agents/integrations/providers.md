@@ -31,12 +31,22 @@ session is not cancelling. The task and conversation indicators consume this pro
 
 Agents that use ACP form elicitation can ask structured questions during an active turn. The
 requirement workflow marks the node bound to that conversation as awaiting an answer and opens
-that chat directly. The user answers or declines in the composer area; the original ACP call
-receives the response, so the same turn can continue without sending a second prompt. Tool
+that chat directly. A question dialog opens only in the focused chat and presents one question
+at a time. When the adapter declares a text field for a custom choice, it appears on selecting
+Other; its value is returned under the original field ID. Grouping uses adapter metadata, never
+field names. Closed enums and typed input without a companion retain their declared constraints.
+Deferring the dialog keeps
+its answers editable; submitting or declining resolves the original ACP call, so the same turn
+can continue without sending a second prompt. Tool
 permissions remain a separate interaction. Pending questions belong to the active session and
 are cleared when it is stopped or when a provider-declared deadline expires. Plain chat text and
-providers that do not send ACP form elicitation do not produce question cards. The non-interactive
-requirement intake stops with a clear error instead of waiting for an answer it cannot collect.
+providers that do not send ACP form elicitation do not produce question cards. The local patch
+for codex-acp 1.13.1 treats an omitted autoResolutionMs like null (no timeout); an explicit
+deadline still applies. Remove it once the upstream adapter handles both forms.
+
+Background requirement authoring is different: a generic Agent task returns structured business
+questions with suggested answers rather than holding a CLI call open. The requirement detail collects the answers and
+submits them with the latest draft to the next authoring task.
 
 Provider-injected transcript notifications are normalized by the provider plugin, not by the
 Markdown renderer. Claude monitor envelopes become passive `notification` items; they do not open

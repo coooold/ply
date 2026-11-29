@@ -33,25 +33,25 @@ export const debugOverlay = style({
 });
 
 export const debugOk = style({
-  outlineColor: 'rgba(56, 189, 248, 0.6)', // sky-400/60
+  outlineColor: 'var(--em-focus-ring)',
 });
 
 export const debugMismatch = style({
-  outlineColor: 'rgb(239, 68, 68)', // red-500
+  outlineColor: 'var(--em-foreground-error)',
 });
 
 export const debugLabel = style({
   position: 'absolute',
   top: 0,
   right: 0,
-  background: 'rgba(0,0,0,0.7)',
+  background: 'var(--em-background)',
   paddingLeft: '4px',
   paddingRight: '4px',
-  fontSize: '10px',
+  fontSize: 'var(--em-text-micro)',
   lineHeight: 'tight',
-  color: '#fff',
+  color: 'var(--em-foreground)',
 });
 
 export const debugMismatchText = style({
-  color: 'rgb(248, 113, 113)', // red-400
+  color: 'var(--em-foreground-error)',
 });

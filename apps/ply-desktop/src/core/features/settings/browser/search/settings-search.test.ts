@@ -20,6 +20,11 @@ const FIXTURE_INDEX: SettingsSearchEntry[] = [
 ];
 
 describe('searchSettings', () => {
+  it('finds the general Agent task profile by reasoning effort', () => {
+    expect(searchSettings('思考强度')).toContainEqual(
+      expect.objectContaining({ id: 'general-agent-task', tab: 'general' })
+    );
+  });
   it('returns nothing for an empty or whitespace query', () => {
     expect(searchSettings('', FIXTURE_INDEX)).toEqual([]);
     expect(searchSettings('   ', FIXTURE_INDEX)).toEqual([]);

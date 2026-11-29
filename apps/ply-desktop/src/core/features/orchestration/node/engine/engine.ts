@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { deepFreeze } from '@core/primitives/json/api';
-import { ARTIFACT_PUBLISH, ARTIFACT_READ } from '../../api/plugins/capabilities';
+import { ARTIFACT_PUBLISH, ARTIFACT_READ, AUTHORING_DRAFT } from '../../api/plugins/capabilities';
 import { buildPlanGraph, type LockedTemplate } from '../../api/plugins/graph';
 import {
   refSchema,
@@ -17,6 +17,11 @@ import {
 } from '../../api/plugins/protocol';
 import { validateBindings, type NodeRegistry } from '../../api/plugins/registry';
 import {
+  REQUIREMENT_ANALYSIS_FINISHED,
+  REQUIREMENT_ANALYSIS_FORM_KIND,
+  REQUIREMENT_ANALYSIS_INTERRUPTED,
+} from '../../api/plugins/schemas';
+import {
   activeWorkflowAttempt,
   isArtifactSchema,
   refKey,
@@ -29,6 +34,10 @@ import {
   type WorkflowRollbackPreview,
   type WorkflowState,
 } from '../../api/workflow-state';
+import {
+  REQUIREMENT_ANALYSIS_VERSION,
+  requirementAnalysisManifest,
+} from '../../plugins/builtin/requirements/manifest';
 
 export interface WorkflowSnapshot {
   revision: number;
@@ -899,6 +908,19 @@ export function createWorkflowEngine({
 
   async function stageEvent(requirementId: string, attemptId: string, event: ResumeEvent) {
     const staged = await mutate(requirementId, (state) => {
+      if (event.kind === 'job') {
+        const attempt = state.attempts.find((item) => item.id === attemptId);
+        // Recoveries can race the job stop or a newer wait. Recheck the exact
+        // active job atomically before consuming a result read from the host.
+        if (
+          !attempt ||
+          state.active[attempt.nodeId] !== attemptId ||
+          attempt.status !== 'waiting' ||
+          attempt.waiting?.request.kind !== 'job' ||
+          attempt.waiting.request.id !== event.id
+        )
+          return false;
+      }
       const attempt = checkRevision(state, attemptId, [
         'waiting',
         'running',
@@ -982,7 +1004,14 @@ export function createWorkflowEngine({
       if (event === null) return;
       if (event === undefined) {
         await mutate(requirementId, (current) => {
-          const waiting = checkRevision(current, attemptId, ['waiting']);
+          const waiting = activeWorkflowAttempt(current, attempt.nodeId);
+          if (
+            waiting?.id !== attemptId ||
+            waiting.status !== 'waiting' ||
+            waiting.waiting?.request.kind !== 'job' ||
+            waiting.waiting.request.id !== job
+          )
+            return;
           if (!isPluginEnabled(lookupNode(current, waiting.nodeId).type)) return;
           waiting.status = 'paused';
           waiting.failure = {
@@ -1010,6 +1039,37 @@ export function createWorkflowEngine({
     const attempt = checkRevision(state, attemptId, ['cancelling']);
     inFlight.get(JSON.stringify([requirementId, attemptId]))?.abort.abort();
     const ctx = context(requirementId, state, attempt, AbortSignal.abort());
+    const authoringStop = attempt.requirementAnalysisStop;
+    if (authoringStop) {
+      // Do not cancel previously completed jobs or retire the attempt. Keep
+      // the original (validated) checkpoint and apply a host-owned stop event.
+      await host.cancel(ctx, [authoringStop.requestId]);
+      await mutate(requirementId, (current) => {
+        const item = checkRevision(current, attemptId, ['cancelling']);
+        const request = item.waiting?.request;
+        if (
+          request?.kind !== 'job' ||
+          request.id !== authoringStop.requestId ||
+          item.requirementAnalysisStop?.requestId !== request.id ||
+          item.requirementAnalysisStop.intent !== authoringStop.intent
+        )
+          fail('STALE_ATTEMPT', '本轮需求分析已不再等待停止');
+        const code =
+          authoringStop.intent === 'finish'
+            ? REQUIREMENT_ANALYSIS_FINISHED
+            : REQUIREMENT_ANALYSIS_INTERRUPTED;
+        item.pendingEvent = {
+          kind: 'job',
+          id: request.id,
+          eventId: 'stop-' + request.id,
+          value: { kind: 'runner-error', code, message: '已中断本轮生成。' },
+        };
+        delete item.requirementAnalysisStop;
+        item.status = 'running';
+      });
+      await runAttempt(requirementId, attemptId);
+      return;
+    }
     const jobs = state.operations.flatMap((op) =>
       op.attemptId === attemptId && op.result ? [op.result.id] : []
     );
@@ -1057,6 +1117,61 @@ export function createWorkflowEngine({
       attempt.status = 'cancelling';
     });
     await cancelPending(requirementId, attemptId);
+  }
+
+  async function stopRequirementAnalysis(
+    requirementId: string,
+    nodeId: string,
+    attemptId: string,
+    requestId: string,
+    intent: 'interrupt' | 'finish'
+  ) {
+    const target = await mutate(requirementId, (state) => {
+      const node = lookupNode(state, nodeId);
+      if (
+        node.type !== requirementAnalysisManifest.type ||
+        node.version !== REQUIREMENT_ANALYSIS_VERSION
+      )
+        fail('SCOPE_DENIED', '此操作仅适用于新版需求分析');
+      const attempt = checkRevision(state, attemptId, ['waiting', 'paused', 'cancelling']);
+      const request = attempt.waiting?.request;
+      if (attempt.nodeId !== nodeId || !request || request.id !== requestId || attempt.pendingEvent)
+        fail('STALE_ATTEMPT', '本轮需求分析已不再接受此操作');
+      if (
+        intent === 'finish' &&
+        attempt.status === 'waiting' &&
+        request.kind === 'form' &&
+        request.schema.kind === REQUIREMENT_ANALYSIS_FORM_KIND
+      )
+        return 'form';
+      if (
+        request.kind !== 'job' ||
+        !state.operations.some(
+          (item) =>
+            item.attemptId === attemptId &&
+            item.result?.id === request.id &&
+            item.service === AUTHORING_DRAFT.id &&
+            (item.serviceMajor ?? 1) === AUTHORING_DRAFT.major
+        )
+      )
+        fail('SCOPE_DENIED', '本轮没有可停止的需求分析作业');
+      if (
+        attempt.status === 'cancelling' &&
+        (attempt.requirementAnalysisStop?.requestId !== requestId ||
+          attempt.requirementAnalysisStop.intent !== intent)
+      )
+        fail('STALE_ATTEMPT', '本轮已提交另一项停止操作');
+      attempt.status = 'cancelling';
+      attempt.requirementAnalysisStop = { requestId, intent };
+      return 'job';
+    });
+    if (target === 'form') {
+      await resumeForm(requirementId, nodeId, attemptId, requestId, 'finish-' + requestId, {
+        kind: 'finish',
+      });
+    } else {
+      await cancelPending(requirementId, attemptId);
+    }
   }
 
   async function recover(requirementId: string, retryPaused = true) {
@@ -1359,6 +1474,7 @@ export function createWorkflowEngine({
     recover,
     resumeForm,
     cancel,
+    stopRequirementAnalysis,
     decide,
     revise,
     reuse,

@@ -13,7 +13,7 @@ export const band = style({
   paddingRight: '0.75rem',
   paddingTop: '0.5rem',
   paddingBottom: '0.5rem',
-  backgroundColor: `var(--composer-bg, ${vars.surfaceBaseEmphasis})`,
+  backgroundColor: vars.surfaceBaseEmphasis,
   color: vars.foreground,
   fontSize: tokenVars.textXs,
 });

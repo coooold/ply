@@ -37,7 +37,7 @@ export function SetupStepPreview({ steps }: SetupStepPreviewProps) {
               <span className="mt-px shrink-0 font-sans text-foreground-passive">{i + 1}.</span>
               <span className="flex min-w-0 flex-col">
                 <span className="text-foreground">{step.title}</span>
-                <span className="text-[11px]">{step.description}</span>
+                <span className="text-tiny">{step.description}</span>
               </span>
             </li>
           ))}

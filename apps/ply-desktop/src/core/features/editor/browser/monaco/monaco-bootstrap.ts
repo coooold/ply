@@ -4,6 +4,7 @@ import { defineMonacoThemes, getMonacoTheme } from './monaco-themes';
 
 let instance: typeof monaco | null = null;
 let initPromise: Promise<typeof monaco> | null = null;
+let activeTheme = getMonacoTheme('');
 
 /**
  * Monaco (and its Vite worker wrappers) read `window` at module scope, so all
@@ -69,7 +70,8 @@ export const monacoBootstrap = {
       instance = m;
       // oxlint-disable-next-line typescript/no-explicit-any
       (globalThis as any).__monaco = m;
-      defineMonacoThemes(m as Parameters<typeof defineMonacoThemes>[0]);
+      defineMonacoThemes(m);
+      m.editor.setTheme(activeTheme);
       configureMonacoLanguages(m);
       const { installLanguageServices } = await import('../lsp/language-services');
       installLanguageServices(m);
@@ -85,8 +87,9 @@ export const monacoBootstrap = {
 
   /** Update the active Monaco theme across all editor instances simultaneously. */
   setTheme(effectiveTheme: string): void {
-    if (!instance) return;
-    defineMonacoThemes(instance as Parameters<typeof defineMonacoThemes>[0]);
-    instance.editor.setTheme(getMonacoTheme(effectiveTheme));
+    const theme = getMonacoTheme(effectiveTheme);
+    if (theme === activeTheme) return;
+    activeTheme = theme;
+    instance?.editor.setTheme(theme);
   },
 };

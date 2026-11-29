@@ -47,7 +47,7 @@ function ResourceCard({
     <Box surface="sunken" borderRadius="md" padding="2" px="3" className="min-w-0">
       <div className="text-xs text-foreground-muted">{label}</div>
       <div className="mt-1 text-lg font-medium text-foreground tabular-nums">{value}</div>
-      <div className="mt-0.5 truncate text-[11px] text-foreground-passive tabular-nums">
+      <div className="mt-0.5 truncate text-tiny text-foreground-passive tabular-nums">
         {description}
       </div>
     </Box>

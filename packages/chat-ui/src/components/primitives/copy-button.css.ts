@@ -62,7 +62,7 @@ export const copyButtonInline = style([
   buttonBase,
   {
     gap: '4px',
-    fontSize: '0.75rem',
+    fontSize: 'var(--em-text-xs)',
     selectors: {
       [`${messageGroup}:hover &`]: { opacity: 1 },
     },

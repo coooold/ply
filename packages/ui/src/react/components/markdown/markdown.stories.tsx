@@ -1,3 +1,5 @@
+import { DEFAULT_THEME_ID } from '@ply/theme/manifest';
+import { getResolvedTheme } from '@ply/theme/resolved';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { InlineMarkdown } from './inline-markdown';
 import { Markdown } from './markdown';
@@ -115,11 +117,13 @@ this is not a valid diagram %%%
 \`\`\`
 `;
 
+const sampleColors = getResolvedTheme(DEFAULT_THEME_ID).cssVars;
+
 const IMAGE_SVG = `
 <svg xmlns="http://www.w3.org/2000/svg" width="480" height="240" viewBox="0 0 480 240">
-  <rect width="480" height="240" fill="#3b82f6" rx="12"/>
-  <circle cx="120" cy="120" r="60" fill="#fbbf24"/>
-  <text x="300" y="130" font-size="24" font-family="sans-serif" fill="#ffffff" text-anchor="middle">
+  <rect width="480" height="240" fill="${sampleColors['--em-primary-button-background']}" rx="12"/>
+  <circle cx="120" cy="120" r="60" fill="${sampleColors['--em-foreground-warning']}"/>
+  <text x="300" y="130" font-size="24" font-family="sans-serif" fill="${sampleColors['--em-primary-button-foreground']}" text-anchor="middle">
     Sample image
   </text>
 </svg>`;

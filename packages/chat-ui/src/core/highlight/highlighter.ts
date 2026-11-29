@@ -4,7 +4,7 @@
  * chat-ui defines the `ChatHighlighter` contract; consumers (ply-desktop)
  * can inject their own implementation through ChatRootProps / MountChatOptions.
  * When no highlighter is provided, `createDefaultHighlighter()` is used, which
- * wraps a bundled Shiki singleton with the chat-ui owned em-light/em-dark themes.
+ * wraps a bundled Shiki singleton with the shared variable-based syntax theme.
  *
  * IMPORTANT — dual-theme contract: any ChatHighlighter implementation MUST call
  * Shiki (or equivalent) with `themes: { light, dark }, defaultColor: false` so
@@ -13,6 +13,7 @@
  * diff.module.css consume these exact var names via `.emdark:` variant classes.
  */
 
+import { emSyntaxTheme } from '@ply/theme/shiki-themes';
 import bash from '@shikijs/langs/bash';
 import javascript from '@shikijs/langs/javascript';
 import json from '@shikijs/langs/json';
@@ -21,7 +22,6 @@ import typescript from '@shikijs/langs/typescript';
 import type { ThemeRegistrationRaw } from 'shiki/core';
 import { createHighlighterCoreSync } from 'shiki/core';
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
-import { BUNDLED_DARK_THEME, BUNDLED_LIGHT_THEME } from './bundled-themes';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -93,10 +93,7 @@ function getDefaultShikiHighlighter(): SyncHighlighter {
     _defaultHighlighter = createHighlighterCoreSync({
       engine: createJavaScriptRegexEngine(),
       langs: [typescript, javascript, python, json, bash],
-      themes: [
-        BUNDLED_LIGHT_THEME as unknown as ThemeRegistrationRaw,
-        BUNDLED_DARK_THEME as unknown as ThemeRegistrationRaw,
-      ],
+      themes: [emSyntaxTheme as unknown as ThemeRegistrationRaw],
     });
   }
   return _defaultHighlighter;
@@ -110,7 +107,7 @@ export function computeHighlightRaw(code: string, resolvedLang: string): Highlig
   const hl = getDefaultShikiHighlighter();
   const result = hl.codeToTokens(code, {
     lang: resolvedLang,
-    themes: { light: 'em-light', dark: 'em-dark' },
+    themes: { light: emSyntaxTheme.name, dark: emSyntaxTheme.name },
     defaultColor: false,
   });
 
@@ -129,8 +126,8 @@ export function computeHighlightRaw(code: string, resolvedLang: string): Highlig
 }
 
 /**
- * Create the default ChatHighlighter backed by the bundled em-light/em-dark
- * Shiki themes and a fixed set of common languages. Used automatically when no
+ * Create the default ChatHighlighter backed by the shared variable-based
+ * Shiki theme and a fixed set of common languages. Used automatically when no
  * highlighter is injected through ChatRootProps.
  *
  * For the emdash desktop app, inject a custom highlighter via the prop instead

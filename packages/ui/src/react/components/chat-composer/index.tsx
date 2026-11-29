@@ -34,7 +34,6 @@ import type { ComposerPermissionRequest } from './permission-band';
 import { QueuedPromptsBand } from './queued-prompts-band';
 import type { ComposerQueuedPrompt } from './queued-prompts-band';
 import * as styles from './chat-composer.css';
-import { composerThemeScope } from './composer-contract.css';
 
 export type { MentionItem, CommandItem };
 export type {
@@ -548,7 +547,6 @@ function ComposerModeSelect({
       <Select.Content
         align="start"
         width="trigger"
-        className={composerThemeScope}
         style={{
           width: 'min(18rem, var(--available-width, 18rem))',
           minWidth: 0,
@@ -830,7 +828,7 @@ export function ChatComposer({
       : (placeholder ?? placeholders.idle);
 
   return (
-    <div className={cx(styles.composerRoot, composerThemeScope, className)}>
+    <div className={cx(styles.composerRoot, className)}>
       {canShowQueuedPrompts && (
         <QueuedPromptsBand
           chinese={chinese}
@@ -933,7 +931,6 @@ export function ChatComposer({
           queryMentions={queryMentions}
           queryCommands={queryCommands}
           onCommand={onCommand}
-          popupClassName={composerThemeScope}
         />
         {/* Toolbar */}
         <div className={styles.toolbar}>
@@ -958,7 +955,6 @@ export function ChatComposer({
                 itemToLabel={(item) => item.name}
                 disabled={disabled || !onModelChange}
                 searchPlaceholder={chinese ? '搜索模型…' : 'Search models…'}
-                contentClassName={composerThemeScope}
                 contentStyle={{ minWidth: '12.5rem' }}
                 triggerTitle={() => selectedAgentTitle}
                 renderTrigger={(selected) => (
@@ -1031,12 +1027,7 @@ export function ChatComposer({
                               />
                             </span>
                           </DropdownMenu.Trigger>
-                          <DropdownMenu.Content
-                            className={composerThemeScope}
-                            side="right"
-                            align="start"
-                            sideOffset={4}
-                          >
+                          <DropdownMenu.Content side="right" align="start" sideOffset={4}>
                             <DropdownMenu.RadioGroup
                               value={selectedEffort}
                               onValueChange={(v) => onEffortChange?.(String(v))}
@@ -1098,7 +1089,7 @@ export function ChatComposer({
                 </Popover.Trigger>
                 <Popover.Content
                   align="start"
-                  className={cx(styles.mcpPopoverContent, composerThemeScope)}
+                  className={styles.mcpPopoverContent}
                   aria-label={chinese ? '会话 MCP 服务器' : 'Session MCP servers'}
                   initialFocus={false}
                 >

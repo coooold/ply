@@ -36,7 +36,7 @@ globalStyle(`${mermaidWrapper} svg`, {
 /** Placeholder shown before the idle SVG render completes. */
 export const mermaidPlaceholder = style({
   fontFamily: vars.fontSans,
-  fontSize: '12px',
+  fontSize: 'var(--em-text-xs)',
   color: vars.fgPassive,
   userSelect: 'none',
   pointerEvents: 'none',
@@ -50,7 +50,7 @@ export const mermaidPlaceholder = style({
 /** Fallback label when the diagram source is invalid. */
 export const mermaidError = style({
   fontFamily: vars.fontSans,
-  fontSize: '12px',
+  fontSize: 'var(--em-text-xs)',
   color: vars.fgError,
   userSelect: 'none',
   pointerEvents: 'none',

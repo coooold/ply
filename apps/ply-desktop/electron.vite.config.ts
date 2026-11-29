@@ -6,6 +6,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'electron-vite';
 import type { Plugin } from 'vite';
 import { desktopWorkers } from './src/core/manifests/node/workers';
+import { startupThemePlugin } from './tooling/vite/startup-theme';
 
 function desktopWorkerBuildInputs(): Record<string, string> {
   return Object.fromEntries(
@@ -135,7 +136,7 @@ export default defineConfig({
   },
   renderer: {
     root: 'src/renderer',
-    plugins: [react(), tailwindcss()],
+    plugins: [startupThemePlugin(), react(), tailwindcss()],
     build: { emptyOutDir: true },
     resolve: {
       alias: {

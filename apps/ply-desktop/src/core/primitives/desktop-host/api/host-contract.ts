@@ -44,6 +44,7 @@ export type DesktopHostEvent =
   | { type: 'quit-confirmation-cancelled'; requestId: string }
   | { type: 'shutdown-started' }
   | { type: 'window-maximize-changed'; maximized: boolean }
+  | { type: 'theme-changed' }
   | { type: 'external-link-open-requested'; url: string }
   | {
       type: 'tab-navigation-shortcut';

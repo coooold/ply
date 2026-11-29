@@ -85,7 +85,7 @@ export function SudoRetryPanel({
             {showOutput ? 'Hide output' : 'Show output'}
           </button>
           {showOutput ? (
-            <pre className="max-h-40 overflow-auto rounded bg-background-quaternary-1 p-2 font-mono text-[11px] whitespace-pre-wrap text-foreground-muted">
+            <pre className="max-h-40 overflow-auto rounded bg-background-quaternary-1 p-2 font-mono text-tiny whitespace-pre-wrap text-foreground-muted">
               {output}
             </pre>
           ) : null}

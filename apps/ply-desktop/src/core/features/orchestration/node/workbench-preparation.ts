@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { redactSecrets } from '@ply/shared/logger';
-import type { AgentExecution } from '../api/model';
 import type { WorkbenchPreparation, WorkbenchPrepare } from '../api/workbench-contract';
 import { assertBranchName } from './host/git';
 import {
@@ -21,11 +20,7 @@ import {
 type Dependencies = {
   loadProject: LoadWorkbenchProject;
   occupiedBranches(repositoryId: string): string[];
-  analyze?(input: {
-    execution: AgentExecution;
-    prompt: string;
-    signal: AbortSignal;
-  }): Promise<string>;
+  analyze?(input: { prompt: string; signal: AbortSignal }): Promise<string>;
   resolveSource?: typeof resolveRequirementSource;
   resolvePublicLink?: typeof resolvePublicRequirementLink;
   now?: () => Date;
@@ -37,7 +32,6 @@ export function createWorkbenchPreparation(deps: Dependencies) {
     if (!deps.analyze) throw new Error('需求分析 Agent 暂不可用。');
     signal.throwIfAborted();
     const answer = await deps.analyze({
-      execution: { provider: 'codex' },
       prompt: workbenchPreparationPrompt(redactSecrets(source)),
       signal,
     });

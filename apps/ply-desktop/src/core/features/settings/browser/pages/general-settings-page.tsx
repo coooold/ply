@@ -1,4 +1,5 @@
 import { PageLayout, SettingsSection } from '@ply/ui/react/patterns';
+import { GeneralAgentTaskSettings } from '../components/GeneralAgentTaskSettings';
 import NotificationSettingsCard from '../components/NotificationSettingsCard';
 import {
   AutoGenerateTaskNamesRow,
@@ -13,6 +14,9 @@ export function GeneralSettingsPage() {
   return (
     <div className="space-y-8 pb-10">
       <PageLayout.Header sticky draggable title="常规" description="管理应用更新和任务偏好。" />
+      <SettingsSection title="通用 Agent 任务" bare>
+        <GeneralAgentTaskSettings />
+      </SettingsSection>
       <SettingsSection title="应用">
         <UpdateCard />
       </SettingsSection>

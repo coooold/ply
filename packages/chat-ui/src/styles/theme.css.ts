@@ -1,26 +1,4 @@
-/**
- * theme.css.ts — VE global theme contract + chat-ui default theme.
- *
- * CONTRACT (vars)
- *   createGlobalThemeContract defines the stable public CSS variable names
- *   (--chat-fg, --chat-type-body-font-size, --chat-font-sans, ...) that every
- *   .css.ts file and host override preset depend on.
- *
- * DEFAULT THEME (createGlobalTheme × 2)
- *   The two createGlobalTheme calls are the chat-ui built-in default theme.
- *   Typography metric and chip-pad values are derived from DEFAULT_CONFIG so
- *   this file and the runtime buildChatTheme share the same single source of truth.
- *   Color/radii/family literals are kept inline here (host can override them via
- *   class-selector rules without inline-style specificity issues).
- *   Specificity is zero (:where() selectors) so any host override wins
- *   regardless of stylesheet load order.
- *
- * HOST OVERRIDE (chat-theme.css)
- *   The optional chat-theme.css preset rebinds --chat-font-sans, colors and
- *   radii to the emdash design-system tokens (system sans on desktop). It
- *   inherits everything not explicitly overridden from this default theme.
- */
-
+/** Stable chat CSS contract. Colors and font families are aliases of @ply/theme. */
 import { DEFAULT_CONFIG, toThemeVars } from '@core/config';
 import { createGlobalTheme, createGlobalThemeContract } from '@vanilla-extract/css';
 
@@ -156,20 +134,10 @@ export const vars = createGlobalThemeContract(
   (value) => `--${value}`
 );
 
-// ── Shared non-color tokens ────────────────────────────────────────────────────
-//
-// Typography metrics and chip padding derive from DEFAULT_CONFIG via toThemeVars
-// (same source of truth as buildChatTheme) so build-time defaults and runtime
-// inline-var emission can never drift from each other. Both createGlobalTheme
-// blocks spread these; each block then only lists its own color palette.
-//
-// Font-family and radius tokens are static across themes, so they live here too.
-// The vars contract keys match the ThemeVarKey union in config.ts exactly —
-// TypeScript enforces this in ChatRoot via vars[k as ThemeVarKey] lookups.
-
+// Defaults outside a mounted ChatRoot use the same typography as its measurement engine.
 const NON_COLOR_VARS = {
-  fontSans: ['Inter Variable', 'sans-serif'].join(', '),
-  fontMono: "'JetBrains Mono Variable', 'JetBrains Mono', Menlo, Monaco, monospace",
+  fontSans: 'var(--em-font-sans)',
+  fontMono: 'var(--em-font-mono)',
   radiusSm: '0.375rem',
   radiusMd: '0.5rem',
   radiusLg: '0.625rem',
@@ -179,87 +147,42 @@ const NON_COLOR_VARS = {
   ...toThemeVars(DEFAULT_CONFIG),
 };
 
-// ── Light theme ────────────────────────────────────────────────────────────────
-
-createGlobalTheme(':where(:root), :where(.emlight)', vars, {
-  fg: '#21201f',
-  fgBody: 'color-mix(in srgb, #616060 40%, #21201f)',
-  fgMuted: '#616060',
-  fgPassive: '#8e8d8d',
-  bg: '#fcfcfc',
-  bg1: '#f1f0f0',
-  bg2: '#e5e4e4',
-  bg3: '#dadada',
-  border: '#c5c4c4',
-  userCardBg: '#f1f0f0',
-  userCardBorder: '#c5c4c4',
-  userCardBorderHover: '#b3b2b2',
-  mentionChipBg: '#e7e6e6',
-  mentionChipFg: '#21201f',
-  mentionFileBg: '#e7e6e6',
-  mentionFileFg: '#21201f',
-  mentionIssueBg: '#dbeafe',
-  mentionIssueFg: '#1d4ed8',
-  mentionSymbolBg: '#ede9fe',
-  mentionSymbolFg: '#6d28d9',
-  mentionCustomBg: '#e7e6e6',
-  mentionCustomFg: '#21201f',
-  diffAdded: '#4f9f4f',
-  diffDeleted: '#d56761',
-  diffModified: '#c28c00',
-  fgError: '#d56761',
-  link: '#2263a4',
-  bubbleUser: '#dadada',
-  bubbleUserFg: '#21201f',
-  mentionBg: '#dbeafe',
-  mentionFg: '#1d4ed8',
-  codeBg: '#fcfcfc',
-  codeInlineBg: 'rgba(0, 0, 0, 0.06)',
-  tableHeaderBg: '#f1f0f0',
-  planDone: '#22c55e',
-  planActive: '#f59e0b',
-  ...NON_COLOR_VARS,
-});
-
-// ── Dark theme ─────────────────────────────────────────────────────────────────
-// Only colors differ from light — typography and geometry are theme-independent.
-
-createGlobalTheme(':where(.emdark)', vars, {
-  fg: '#e9e8e9',
-  fgBody: 'color-mix(in srgb, #b8b7b8 40%, #e9e8e9)',
-  fgMuted: '#b8b7b8',
-  fgPassive: '#929091',
-  bg: '#111111',
-  bg1: '#181818',
-  bg2: '#202020',
-  bg3: '#282727',
-  border: '#373636',
-  userCardBg: '#181818',
-  userCardBorder: '#373636',
-  userCardBorderHover: '#525050',
-  mentionChipBg: '#2a2929',
-  mentionChipFg: '#e6e6e6',
-  mentionFileBg: '#2a2929',
-  mentionFileFg: '#e6e6e6',
-  mentionIssueBg: '#1a293a',
-  mentionIssueFg: '#7cbcff',
-  mentionSymbolBg: '#2a2440',
-  mentionSymbolFg: '#c4b5fd',
-  mentionCustomBg: '#2a2929',
-  mentionCustomFg: '#e6e6e6',
-  diffAdded: '#54a55a',
-  diffDeleted: '#dc6b67',
-  diffModified: '#ce981d',
-  fgError: '#dc6b67',
-  link: '#7cbcff',
-  bubbleUser: '#282727',
-  bubbleUserFg: '#e9e8e9',
-  mentionBg: '#1a293a',
-  mentionFg: '#7cbcff',
-  codeBg: '#111111',
-  codeInlineBg: 'rgba(255, 255, 255, 0.08)',
-  tableHeaderBg: '#181818',
-  planDone: '#4fcca8',
-  planActive: '#dead52',
+createGlobalTheme(':where(:root, [data-ply-theme-scope])', vars, {
+  fg: 'var(--em-foreground)',
+  fgBody: 'var(--em-foreground-body)',
+  fgMuted: 'var(--em-foreground-muted)',
+  fgPassive: 'var(--em-foreground-passive)',
+  bg: 'var(--em-surface-paper)',
+  bg1: 'var(--em-background-1)',
+  bg2: 'var(--em-background-2)',
+  bg3: 'var(--em-background-3)',
+  border: 'var(--em-border)',
+  userCardBg: 'var(--em-surface-base-emphasis)',
+  userCardBorder: 'var(--em-border)',
+  userCardBorderHover: 'var(--em-border-1)',
+  mentionChipBg: 'var(--em-surface-base-emphasis-hover)',
+  mentionChipFg: 'var(--em-foreground)',
+  mentionFileBg: 'var(--em-surface-base-emphasis-hover)',
+  mentionFileFg: 'var(--em-foreground)',
+  mentionIssueBg: 'var(--em-background-info)',
+  mentionIssueFg: 'var(--em-foreground-info)',
+  mentionSymbolBg: 'var(--em-background-info)',
+  mentionSymbolFg: 'var(--em-foreground-info)',
+  mentionCustomBg: 'var(--em-surface-base-emphasis-hover)',
+  mentionCustomFg: 'var(--em-foreground)',
+  diffAdded: 'var(--em-foreground-diff-added)',
+  diffDeleted: 'var(--em-foreground-diff-deleted)',
+  diffModified: 'var(--em-foreground-diff-modified)',
+  fgError: 'var(--em-foreground-error)',
+  link: 'var(--em-link-foreground)',
+  bubbleUser: 'var(--em-background-3)',
+  bubbleUserFg: 'var(--em-foreground)',
+  mentionBg: 'var(--em-background-info)',
+  mentionFg: 'var(--em-foreground-info)',
+  codeBg: 'var(--em-background)',
+  codeInlineBg: 'var(--em-surface-base-emphasis)',
+  tableHeaderBg: 'var(--em-background-1)',
+  planDone: 'var(--em-foreground-success)',
+  planActive: 'var(--em-foreground-warning)',
   ...NON_COLOR_VARS,
 });

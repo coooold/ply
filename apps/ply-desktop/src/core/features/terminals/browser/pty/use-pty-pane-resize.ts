@@ -28,8 +28,10 @@ import {
   invalidateCellMetricsCache,
   measureTerminalCell,
 } from '@core/features/terminals/api/browser/pty/pty-dimensions';
-import { buildTerminalFontFamily } from '@core/features/terminals/api/browser/pty/terminal-font';
-import { TERMINAL_FONT_SIZE_DEFAULT } from '@core/primitives/terminals/api';
+import {
+  buildTerminalFontFamily,
+  getTerminalThemeTypography,
+} from '@core/features/terminals/api/browser/pty/terminal-font';
 import type { PaneDimensionSink } from '@core/primitives/workbench-shell/browser/tabs/pane-dimension-provider';
 import { createResizeScheduler, type ResizeScheduler } from './resize-scheduler';
 
@@ -169,8 +171,9 @@ export function usePtyPaneResize(
   useEffect(() => {
     const handleFontChange = (e: Event) => {
       const detail = (e as CustomEvent<{ fontFamily?: string; fontSize?: number }>).detail;
-      const fontFamily = buildTerminalFontFamily(detail?.fontFamily ?? '');
-      const fontSize = detail?.fontSize ?? TERMINAL_FONT_SIZE_DEFAULT;
+      const defaults = getTerminalThemeTypography();
+      const fontFamily = buildTerminalFontFamily(detail?.fontFamily, defaults.fontFamily);
+      const fontSize = detail?.fontSize ?? defaults.fontSize;
       invalidateCellMetricsCache();
       const newCell = measureTerminalCell(
         fontFamily,

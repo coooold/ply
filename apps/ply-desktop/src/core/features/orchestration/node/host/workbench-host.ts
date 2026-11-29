@@ -67,7 +67,7 @@ export type WorkbenchHostOptions = {
   task: WorkbenchTaskPort;
   allocateIntegration?: WorkbenchTaskPort['allocate'];
   inspectDelivery?(request: HostRequest): Promise<Json>;
-  authorDraft?(request: HostRequest, signal: AbortSignal): Promise<Json>;
+  authorDraft?(request: HostRequest, signal: AbortSignal, jobId: string): Promise<Json>;
   verify?: typeof runFixedVerification;
   onJobSettled?(requirementId: string): void;
   onWorkspaceChanged?(requirementId: string): void;
@@ -504,7 +504,7 @@ export function createWorkbenchHost(options: WorkbenchHostOptions) {
       }
 
       if (service === 'authoring.draft' && options.authorDraft) {
-        return options.authorDraft(request, signal);
+        return options.authorDraft(request, signal, id);
       }
       return scopeDenied('当前客户端未注册此宿主服务。');
     },

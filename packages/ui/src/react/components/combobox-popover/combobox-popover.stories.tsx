@@ -288,7 +288,7 @@ function WithFooterStory() {
               }}
               onMouseEnter={(e) => {
                 (e.currentTarget as HTMLButtonElement).style.backgroundColor =
-                  'var(--em-surface-hover)';
+                  'var(--em-surface-base-hover)';
                 (e.currentTarget as HTMLButtonElement).style.color = 'var(--em-foreground)';
               }}
               onMouseLeave={(e) => {
@@ -318,7 +318,7 @@ function WithFooterStory() {
               }}
               onMouseEnter={(e) => {
                 (e.currentTarget as HTMLButtonElement).style.backgroundColor =
-                  'var(--em-surface-hover)';
+                  'var(--em-surface-base-hover)';
                 (e.currentTarget as HTMLButtonElement).style.color = 'var(--em-foreground)';
               }}
               onMouseLeave={(e) => {

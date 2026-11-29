@@ -24,7 +24,7 @@ export function UpdateAvailableBadge() {
 
 export function RecommendedBadge() {
   return (
-    <span className="rounded-md bg-background-2 px-1.5 py-0.5 text-[10px] text-foreground-passive">
+    <span className="rounded-md bg-background-2 px-1.5 py-0.5 text-micro text-foreground-passive">
       Recommended
     </span>
   );
@@ -32,7 +32,7 @@ export function RecommendedBadge() {
 
 export function UsedBadge() {
   return (
-    <span className="rounded-md bg-background-info px-1.5 py-0.5 text-[10px] text-foreground-info">
+    <span className="rounded-md bg-background-info px-1.5 py-0.5 text-micro text-foreground-info">
       Used
     </span>
   );

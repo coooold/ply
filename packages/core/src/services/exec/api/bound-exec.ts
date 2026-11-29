@@ -234,6 +234,18 @@ class ProcessBoundExec implements BoundExec {
         }
         fail(new ExecError(this.file, args, null, stdoutText(), error.message, { cause: error }));
       });
+      if (options.stdin !== undefined) {
+        child.stdin.on('error', (error) => {
+          // A program may exit before consuming input. Keep its exit status/diagnostic
+          // (or the active cancellation) instead of leaking an unhandled pipe error.
+          const code = 'code' in error ? error.code : undefined;
+          if (code !== 'EPIPE' && code !== 'ERR_STREAM_DESTROYED')
+            startTermination(
+              new ExecError(this.file, args, null, stdoutText(), 'stdin write failed')
+            );
+        });
+        child.stdin.end(options.stdin);
+      }
 
       child.on('close', async (code, signal) => {
         cleanup();

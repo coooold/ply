@@ -75,7 +75,7 @@ export const WorkspaceLayoutContextProvider = observer(function WorkspaceLayoutC
   // sidebar toggle still works on a fresh install's home view. Not a shadow
   // copy of store state — it feeds the view only while no chrome store exists.
   const [fallbackLeftOpen, setFallbackLeftOpen] = useState(true);
-  // The dock's nonempty combination belongs to this desktop window, not to a project or route.
+  // The dock's tool combination belongs to this desktop window, not to a project or route.
   // Closing the whole dock retains that combination for the global sidebar toggle.
   const [openLeftToolWindows, setOpenLeftToolWindows] = useState<ReadonlySet<LeftToolWindowId>>(
     () => new Set(LEFT_TOOL_WINDOWS.map(({ id }) => id))
@@ -169,8 +169,6 @@ export const WorkspaceLayoutContextProvider = observer(function WorkspaceLayoutC
         openLeftSidebar();
       } else if (!openLeftToolWindows.has(id)) {
         showLeftToolWindow(id);
-      } else if (openLeftToolWindows.size === 1) {
-        toggleLeftSidebar();
       } else {
         setOpenLeftToolWindows((open) => new Set([...open].filter((item) => item !== id)));
       }

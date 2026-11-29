@@ -21,6 +21,8 @@
  *   ctx.dispose();
  */
 
+import '@ply/theme/theme.css';
+import '@ply/theme/semantic.css';
 import './styles/global.css';
 
 // ── Core API ──────────────────────────────────────────────────────────────────

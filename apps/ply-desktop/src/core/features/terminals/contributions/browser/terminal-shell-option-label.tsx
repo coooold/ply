@@ -35,7 +35,7 @@ function TerminalShellIcon({ shell }: { shell: string }) {
       <i
         className={cn(
           deviconClass,
-          'size-4 shrink-0 text-[15px] leading-none text-foreground-muted'
+          'size-4 shrink-0 text-base leading-none text-foreground-muted'
         )}
         aria-hidden="true"
       />

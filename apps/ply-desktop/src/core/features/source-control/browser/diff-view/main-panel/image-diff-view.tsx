@@ -187,7 +187,7 @@ function ImageSidePanel({ label, state, side }: { label: string; state: SideStat
       <div className="flex shrink-0 items-baseline gap-2 border-b border-border px-3 py-2">
         <span className="font-sans text-xs text-foreground-muted">{label}</span>
         {state.status === 'ready' && (
-          <span className="font-sans text-[10px] text-foreground-passive">
+          <span className="font-sans text-micro text-foreground-passive">
             {formatBytes(state.size)}
           </span>
         )}

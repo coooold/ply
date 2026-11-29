@@ -56,7 +56,7 @@ export const Bare: Story = {
           flex: 1,
           display: 'flex',
           background:
-            'repeating-linear-gradient(45deg, rgba(128,128,128,0.12) 0 12px, transparent 12px 24px)',
+            'repeating-linear-gradient(45deg, color-mix(in srgb, var(--em-foreground) 12%, transparent) 0 12px, transparent 12px 24px)',
         }}
       >
         <Story />

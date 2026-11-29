@@ -30,7 +30,7 @@ export const devicon = style({
   width: '12px',
   height: '12px',
   flexShrink: 0,
-  fontSize: '12px',
+  fontSize: 'var(--em-text-xs)',
   lineHeight: '12px',
 });
 
@@ -47,8 +47,8 @@ export const count = style({
 });
 
 export const matchRow = style({
-  fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace)',
-  fontSize: '12px',
+  fontFamily: 'var(--em-font-mono)',
+  fontSize: 'var(--em-text-xs)',
 });
 
 export const lineNumber = style({
@@ -70,11 +70,11 @@ export const preview = style({
 
 export const highlight = style({
   borderRadius: '2px',
-  backgroundColor: 'rgb(253 224 71 / 0.6)',
+  backgroundColor: 'var(--em-syntax-editor-find-match-bg)',
   color: 'inherit',
   selectors: {
     '[data-theme="dark"] &': {
-      backgroundColor: 'rgb(234 179 8 / 0.35)',
+      backgroundColor: 'var(--em-syntax-editor-find-match-hl)',
     },
   },
 });

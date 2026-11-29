@@ -9,6 +9,7 @@ import {
   localProjectSettingsSchemaContribution,
   projectSettingsContribution,
 } from '@core/features/projects/contributions/settings';
+import { generalAgentTaskSettingsContribution } from '@core/features/settings/contributions/general-agent-task-settings';
 import { pluginSettingsContribution } from '@core/features/settings/contributions/plugin-settings';
 import { changesViewModeSettingsContribution } from '@core/features/source-control/contributions/settings';
 import { taskSettingsContribution } from '@core/features/tasks/contributions/settings';
@@ -35,6 +36,7 @@ export const appSettingsSchemaContributions = {
   tasks: taskSettingsContribution,
   files: filesSettingsContribution,
   defaultAgent: defaultAgentSettingsContribution,
+  generalAgentTask: generalAgentTaskSettingsContribution,
   plugins: pluginSettingsContribution,
   orchestration: orchestrationSettingsSchemaContribution,
   keyboard: keyboardSettingsContribution,

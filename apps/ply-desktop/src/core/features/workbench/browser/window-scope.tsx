@@ -2,7 +2,6 @@ import { toast } from '@ply/ui/react/primitives';
 import { useLayoutEffect, type ReactNode } from 'react';
 import { captureDevPerfTrace } from '@core/features/dev-perf/api/browser/capture-trace';
 import { projectViewDef } from '@core/features/projects/contributions/views';
-import { toggleAppTheme } from '@core/features/settings/api/browser/theme-toggle';
 import {
   getRegisteredTaskData,
   taskHostActionAvailability,
@@ -69,10 +68,7 @@ export function WindowScope({ children }: { readonly children: ReactNode }) {
     }),
     'app.toggleTheme': () => ({
       execute: () => {
-        void toggleAppTheme().then((result) => {
-          if (result.success) return;
-          toast.error('Theme not changed', { description: result.error.message });
-        });
+        void openModal('settingsModal', { tab: 'interface' });
       },
     }),
     'app.navigateBack': () => ({

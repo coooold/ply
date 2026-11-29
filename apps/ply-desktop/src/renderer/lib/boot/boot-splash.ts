@@ -1,6 +1,6 @@
 /**
  * Controller for the static boot splash that ships in index.html. The markup
- * and its theme-correct colors paint before any bundle executes; this module
+ * and themed styles are independent of the React app; this module
  * only wires behavior: the watchdog escape hatch and the dismiss transition.
  */
 

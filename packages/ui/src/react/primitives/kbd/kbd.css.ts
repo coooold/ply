@@ -16,7 +16,7 @@ export const kbd = style({
   backgroundColor: `var(--kbd-bg, ${vars.backgroundSecondary})`,
   color: `var(--kbd-color, ${vars.foregroundMuted})`,
   fontFamily: tokenVars.fontSans,
-  fontSize: '10px',
+  fontSize: 'var(--em-text-micro)',
   fontWeight: 400,
   lineHeight: 1,
   userSelect: 'none',

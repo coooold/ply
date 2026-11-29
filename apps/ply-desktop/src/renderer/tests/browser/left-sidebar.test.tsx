@@ -303,7 +303,7 @@ describe('LeftSidebar', () => {
     expectOpenTools(...toolLabels);
 
     await click('切换左侧边栏');
-    expectOpenTools();
+    expect(host.querySelector('[aria-label="侧边栏快捷操作"]')).toBeNull();
 
     await click('切换左侧边栏');
     expectOpenTools(...toolLabels);
@@ -371,7 +371,7 @@ describe('LeftSidebar', () => {
     expect(fixtures.navigate).not.toHaveBeenCalled();
   });
 
-  it('hides the dock only after closing its last tool and reopens just the requested tool', async () => {
+  it('keeps the dock available after closing its last tool and reopens just the requested tool', async () => {
     await render();
     const toolbar = button('需求').parentElement;
     expectOpenTools(...toolLabels);
@@ -383,7 +383,7 @@ describe('LeftSidebar', () => {
 
     await click('文件');
     expectOpenTools();
-    expect(host.querySelector(dockSelector)).toBeNull();
+    expect(host.querySelector(dockSelector)).not.toBeNull();
     expect(button('需求').parentElement).toBe(toolbar);
 
     await click('需求');
@@ -398,7 +398,7 @@ describe('LeftSidebar', () => {
     expectOpenTools('需求', '文件');
 
     await click('切换左侧边栏');
-    expectOpenTools();
+    expect(host.querySelector('[aria-label="侧边栏快捷操作"]')).toBeNull();
     expect(host.querySelector(dockSelector)).toBeNull();
 
     await click('切换左侧边栏');

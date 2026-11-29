@@ -252,7 +252,7 @@ const ConversationsToolbar = observer(function ConversationsToolbar({
           {total} {total === 1 ? 'conversation' : 'conversations'}
         </span>
         {!hostReachable && (
-          <span className="inline-flex items-center gap-1 rounded-full border border-border-warning px-1.5 py-0.5 text-[10px] tracking-wide text-foreground-warning uppercase">
+          <span className="inline-flex items-center gap-1 rounded-full border border-border-warning px-1.5 py-0.5 text-micro tracking-wide text-foreground-warning uppercase">
             <WifiOffIcon className="size-3" />
             Offline — showing cached records
           </span>
@@ -275,7 +275,7 @@ function ConversationStatusCell({ item }: { item: MachineConversationItem }) {
     <div className={cn('flex items-center gap-2', item.pendingRemoval && 'opacity-60')}>
       {item.linked ? (
         <span
-          className="inline-flex max-w-56 shrink-0 items-center gap-1 rounded-full border border-border/70 px-1.5 py-0.5 text-[10px] tracking-wide text-foreground-muted uppercase"
+          className="inline-flex max-w-56 shrink-0 items-center gap-1 rounded-full border border-border/70 px-1.5 py-0.5 text-micro tracking-wide text-foreground-muted uppercase"
           title={title ?? undefined}
         >
           <Link2Icon className="size-3" />
@@ -353,7 +353,7 @@ function Pill({
   return (
     <span
       className={cn(
-        'shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] tracking-wide uppercase',
+        'shrink-0 rounded-full border px-1.5 py-0.5 text-micro tracking-wide uppercase',
         tone === 'warning' && 'border-border-warning text-foreground-warning',
         tone === 'destructive' && 'border-border-destructive text-foreground-destructive',
         pulse && 'animate-pulse'

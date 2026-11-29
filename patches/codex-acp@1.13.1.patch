@@ -1,0 +1,12 @@
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -31940,7 +31940,7 @@
+   }
+   async requestUserInputElicitation(params) {
+     const request = this.buildUserInputRequest(params);
+-    if (params.autoResolutionMs === null) {
++    if (params.autoResolutionMs === null || params.autoResolutionMs === void 0) {
+       return await this.connection.request(
+         methods.client.elicitation.create,
+         request,

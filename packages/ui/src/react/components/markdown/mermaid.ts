@@ -5,6 +5,8 @@
  * a bounded LRU keyed by diagram source.
  */
 
+import { type ThemeId } from '@ply/theme/manifest';
+import { getResolvedTheme } from '@ply/theme/resolved';
 import { renderMermaidSVG } from 'beautiful-mermaid';
 
 export type MermaidRenderResult =
@@ -21,8 +23,8 @@ function errorMessage(error: unknown): string | null {
   return null;
 }
 
-export function renderMermaid(source: string, isolated = false): MermaidRenderResult {
-  const key = (isolated ? 'image:' : 'inline:') + source;
+export function renderMermaid(source: string, isolatedThemeId?: ThemeId): MermaidRenderResult {
+  const key = (isolatedThemeId ? `image:${isolatedThemeId}:` : 'inline:') + source;
   const cached = mermaidCache.get(key);
   if (cached) {
     // LRU refresh.
@@ -34,20 +36,17 @@ export function renderMermaid(source: string, isolated = false): MermaidRenderRe
   let result: MermaidRenderResult;
   try {
     // An SVG rendered as an image does not inherit the page's CSS custom properties.
-    const svg = renderMermaidSVG(
-      source,
-      isolated
-        ? {}
-        : {
-            transparent: true,
-            bg: 'var(--em-background)',
-            fg: 'var(--em-foreground)',
-            line: 'var(--em-foreground-muted)',
-            muted: 'var(--em-foreground-passive)',
-            surface: 'var(--em-background-1)',
-            border: 'var(--em-border)',
-          }
-    );
+    const theme = isolatedThemeId ? getResolvedTheme(isolatedThemeId) : null;
+    const color = (token: string) => theme?.cssVars[token] ?? `var(${token})`;
+    const svg = renderMermaidSVG(source, {
+      transparent: true,
+      bg: color('--em-background'),
+      fg: color('--em-foreground'),
+      line: color('--em-foreground-muted'),
+      muted: color('--em-foreground-passive'),
+      surface: color('--em-background-1'),
+      border: color('--em-border'),
+    });
     result = { kind: 'svg', svg };
   } catch (error) {
     result = { kind: 'error', message: errorMessage(error) };

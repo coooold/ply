@@ -110,6 +110,7 @@ vi.mock('@core/primitives/mementos/browser', () => ({
 }));
 vi.mock('@core/primitives/workbench-shell/browser/tabs/pane-context', () => ({
   usePaneContext: () => ({
+    isFocusedPane: true,
     pane: fixture.pane ?? {
       resolvedTabs: [{ isActive: true, kind: 'acp-chat', resource: { store: fixture.store } }],
     },
@@ -257,7 +258,26 @@ it.each([
             {
               id: 'question-1',
               message: '确认本次发布的范围',
-              fields: [{ id: 'scope', title: '发布范围', type: 'text', required: true }],
+              fields: [
+                { id: 'scope', title: '发布范围', type: 'text', required: true },
+                {
+                  id: 'strategy',
+                  title: '发布策略',
+                  type: 'single-select',
+                  required: true,
+                  options: [
+                    { value: 'Keep', title: '保持现状' },
+                    { value: 'None of the above', title: 'None of the above' },
+                  ],
+                },
+                {
+                  id: 'strategy_note',
+                  title: 'Additional answer or note',
+                  type: 'text',
+                  required: false,
+                  customAnswerFor: { fieldId: 'strategy', optionValue: 'None of the above' },
+                },
+              ],
             },
           ],
         });
@@ -266,11 +286,26 @@ it.each([
       const question = page.getByText('确认本次发布的范围');
       const answer = page.getByRole('textbox', { name: /发布范围/ });
       const submit = page.getByRole('button', { name: '提交回答' });
+      const questionDialog = page.getByRole('dialog', { name: 'Agent 问询' });
+      await expect.element(questionDialog).toBeVisible();
       await expect.element(question).toBeVisible();
       await act(async () => answer.fill('仅内部试点'));
+      await act(async () => page.getByRole('button', { name: '稍后回答' }).click());
+      await expect.element(questionDialog).not.toBeInTheDocument();
+      expect(resolveInputRequest).not.toHaveBeenCalled();
+      await act(async () => page.getByRole('button', { name: '回答 Agent 问询' }).click());
+      await expect.element(questionDialog).toBeVisible();
+      await expect.element(answer).toHaveValue('仅内部试点');
+      await expect.element(page.getByRole('radio', { name: '保持现状' })).not.toBeInTheDocument();
+      await act(async () => page.getByRole('button', { name: '下一题' }).click());
+      await expect.element(answer).not.toBeInTheDocument();
+      const otherAnswer = page.getByRole('textbox', { name: '其他回答（必填）' });
+      await expect.element(otherAnswer).not.toBeInTheDocument();
+      await act(async () => page.getByRole('radio', { name: '其他' }).click());
+      await act(async () => otherAnswer.fill('按灰度比例推进'));
       await act(async () => submit.click());
       await expect.element(page.getByText('未能提交问询，请重试。')).toBeVisible();
-      await expect.element(answer).toHaveValue('仅内部试点');
+      await expect.element(otherAnswer).toHaveValue('按灰度比例推进');
       await act(async () => submit.click());
       await expect.element(question).not.toBeInTheDocument();
       expect(resolveInputRequest).toHaveBeenCalledTimes(2);
@@ -279,7 +314,11 @@ it.each([
           conversationId: 'startup-diagnostic',
           requestId: 'question-1',
           action: 'accept',
-          content: { scope: '仅内部试点' },
+          content: {
+            scope: '仅内部试点',
+            strategy: 'None of the above',
+            strategy_note: '按灰度比例推进',
+          },
         },
         expect.anything()
       );

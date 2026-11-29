@@ -433,7 +433,7 @@ function WorkspaceScanWarnings({ warnings }: { warnings: readonly string[] }) {
 }
 
 function runtimeStatusPillClass(status: WorkspaceIconStatus): string {
-  const base = 'rounded-full border px-2 py-0.5 text-[10px] tracking-wide uppercase';
+  const base = 'rounded-full border px-2 py-0.5 text-micro tracking-wide uppercase';
   switch (status) {
     case 'active':
       return `${base} border-border-success text-foreground-success`;

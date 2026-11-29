@@ -227,7 +227,6 @@ export class CatalogService {
           skillShPath,
           installs: entry.installs,
           iconUrl: this.getSkillShIconUrl(entry.source),
-          brandColor: '#000000',
           frontmatter: { name: catalogSkillId, description },
           installed: false,
         };
@@ -421,7 +420,6 @@ export class CatalogService {
       catalogSkillId: parsed.catalogSkillId,
       skillShPath: parsed.skillShPath,
       iconUrl: this.getSkillShIconUrl(parsed.sourceRef),
-      brandColor: '#000000',
       frontmatter: {
         name: parsed.catalogSkillId,
         description: pageDescription ?? parsed.sourceRef,
@@ -623,7 +621,7 @@ export class CatalogService {
           source: 'openai',
           sourceUrl: entry.html_url,
           iconUrl,
-          brandColor: brandColor || '#10a37f',
+          brandColor,
           defaultPrompt,
           frontmatter: { name: entry.name, description },
           installed: false,
@@ -652,7 +650,6 @@ export class CatalogService {
         description,
         source: 'anthropic',
         sourceUrl: entry.html_url,
-        brandColor: '#d4a574',
         frontmatter: { name: entry.name, description },
         installed: false,
       });

@@ -73,12 +73,19 @@ remain direct user commands.
 The main window has one resizable left dock shared by the Requirements, Projects, and Files
 tool windows. They stack vertically with independent content viewports. Each bottom toolbar
 button toggles only its own window, without navigating the main view or hiding its siblings.
-The toolbar remains accessible even when every tool window is hidden. Requirements lists items
+The toolbar stays within the dock and remains accessible when every tool window is hidden.
+Hiding the dock itself also hides the toolbar. Requirements lists items
 across projects and opens their details in the main view. Projects owns the pinned tasks and
 project/task tree; Files hosts the active view's optional `sidebar` slot. The project view
-browses the original project directory without entering a task. Opening a project file uses the
-main panel and the existing file-buffer store, keyed by the original file's host and path.
+browses the original project directory without entering a task. Project and task views share the
+workbench's pane layout, File and ACP Chat tab providers, and Monaco save flow. The project
+workbench validates file paths against the original project directory before opening a tab.
 The task view instead shows its workspace and uses the task scope's stored expansion state.
+
+Chats created in the project view belong to the project, not to an implicit task. The desktop
+resolves their working directory from the attached project's registered root workspace; task
+chats still resolve theirs from the task's workspace. Existing project chats can be reopened
+from the project overview.
 Detached task windows retain their file-only sidebar.
 
 Feature views, modals, and task tabs are exposed through `contributions/` and aggregated by
@@ -171,39 +178,9 @@ the same missed-update guarantees.
 See the [LSP runtime README](../../packages/core/src/runtimes/lsp/README.md) for
 server setup, architecture, editor integration and testing.
 
-### Project task orchestration
+### 需求工作台
 
-The local Git project page defaults to the dependency board. Each linked worktree owns
-exactly one current requirement. The board stacks requirements in one column,
-with each workflow always visible and horizontal overflow contained inside its own canvas.
-The task list remains an alternate view for task operations; its requirement link scrolls to
-the matching workflow. Requirement cards and task rows linked to a worktree show its status,
-disk usage, and worktree actions inline. Cleanup and removal still require confirmation.
-Switching views keeps the board mounted. The repository overview (including batch workspace
-actions) appears directly above the task area. Project settings still open in a dialog.
-The submit-requirement dialog also supports creating a task without a workflow; it keeps the
-workspace, branch, and initial conversation settings in the same dialog.
-
-On entry, the registry refreshes the repository, not the whole host. Reconciliation
-uses actual Git worktrees and registered workspace IDs; external checkouts may initially
-be identified by path. Trees without requirements get an empty workflow. Filling that
-placeholder keeps its ID; a new independent requirement needs a different worktree. The
-project plan lock serializes submission, reconciliation and cascading deletion.
-A failed or partial inventory alone is never evidence to erase a requirement.
-There is no archive of replaced or deleted requirements.
-
-The desktop `orchestration` Wire domain resolves the project root from its ID and owns
-read/modify/write operations on `.ply/orchestration.json`. This is not an app DB schema:
-the existing task and conversation registries are used only to resolve the relevant
-workspace and session. The board claims an eligible node, creates an attempt-specific ACP
-conversation, binds its ID, then sends a correlated prompt with upstream results. Dispatch
-is serialized per worktree because ACP providers do not universally enforce read-only roles.
-The board reconciles a matching terminal turn before unlocking dependencies; an ACK alone
-does not indicate completion. Marking a turn complete is not code approval, Git publication,
-or a release operation.
-
-Project task execution defaults to Codex with model `gpt-6.2-sol` and reasoning effort
-`medium`. Roles inherit the project execution profile unless given an override. Submission
-snapshots the resolved provider and native model/effort options into each node. Opening its
-chat and dispatching the task use that same snapshot. Provider availability gates dispatch;
-a session reporting different option values is stopped before receiving the task prompt.
+流程模板在应用全局「设置 → 流程编排」中维护。需求工作台按锁定的模板执行，
+可以绑定多个项目的仓库与基线；项目设置不再提供独立的任务编排。
+旧版项目需求的节点和产出仍可在需求工作台查看，已保留的项目任务仍可打开，
+但不再从历史流程派发或重试节点。

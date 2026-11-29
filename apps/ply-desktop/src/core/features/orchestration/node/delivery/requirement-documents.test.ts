@@ -1,10 +1,13 @@
 import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -17,6 +20,7 @@ import { bindRequirement, lockTemplate } from '../../api/plugins/graph';
 import { schemaRef, type Ref } from '../../api/plugins/protocol';
 import {
   REQUIREMENT_ANALYSIS_DRAFT_KIND,
+  REQUIREMENT_ANALYSIS_FORM_KIND,
   requirementAnalysisDraftSchema,
 } from '../../api/plugins/schemas';
 import type { WorkflowState } from '../../api/workflow-state';
@@ -29,6 +33,8 @@ const otherDraft = { ...draft, revision: '2' };
 const approved = { ...schemaRef('requirement.doc'), id: 'approved', revision: '1' };
 const notApproved = { ...approved, revision: '2' };
 const markdown = '# 背景\n\n```mermaid\ngraph LR\nA --> B\n```\n';
+const markdownFiles = async (directory: string) =>
+  (await readdir(directory)).filter((name) => !name.startsWith('.') && name.endsWith('.md'));
 
 function makeState(): WorkflowState {
   const state = createWorkflowState(
@@ -97,6 +103,39 @@ function decideDocument(
     });
 }
 
+function showDraft(state: WorkflowState, version: string, body: string, published = true) {
+  const attempt = state.attempts[0];
+  const checkpoint = {
+    ...schemaRef('checkpoint.requirements-analysis'),
+    id: 'form',
+    revision: version,
+  };
+  const suggestion = {
+    ...requirementAnalysisDraftSchema.parse(state.artifacts[0].value),
+    title: '订单更新 ' + version,
+    markdown: body,
+  };
+  if (published) {
+    state.artifacts.push({
+      ref: { ...draft, revision: version },
+      attemptId: attempt.id,
+      value: suggestion,
+    });
+  }
+  state.artifacts.push({
+    ref: checkpoint,
+    attemptId: attempt.id,
+    value: { documentInstructions: '', round: 0, canRevise: true, suggestion },
+  });
+  state.active[attempt.nodeId] = attempt.id;
+  attempt.status = 'waiting';
+  attempt.waiting = {
+    checkpoint,
+    reason: '编辑需求',
+    request: { kind: 'form', id: version, schema: schemaRef(REQUIREMENT_ANALYSIS_FORM_KIND) },
+  };
+}
+
 describe('本机需求文档保存', () => {
   let dir: string;
   beforeEach(async () => {
@@ -143,8 +182,8 @@ describe('本机需求文档保存', () => {
     decideDocument(state, { ...approved, revision: '3' }, '3', '# 签收 3\n');
 
     await saver.reconcile(id);
-    const files = await readdir(destination);
-    expect(files).toHaveLength(4);
+    const files = await markdownFiles(destination);
+    expect(files).toHaveLength(5);
     expect(saver.errorFor(id)).toBeUndefined();
     expect(files.filter((file) => file.includes('已验收'))).toHaveLength(2);
     expect(
@@ -158,7 +197,7 @@ describe('本机需求文档保存', () => {
     });
     await restarted.reconcile(id);
     expect(restarted.errorFor(id)).toBeUndefined();
-    expect(await readdir(destination)).toEqual(files);
+    expect(await markdownFiles(destination)).toEqual(files);
   });
 
   it('拒绝 Git 工作树、普通仓库、裸仓库和指向仓库内部的符号链接', async () => {
@@ -247,9 +286,10 @@ describe('本机需求文档保存', () => {
     state.artifacts.shift(); // This path has no Agent-produced draft.
     const saver = createRequirementDocumentSaver({ directory: () => dir, state: () => state });
     await saver.reconcile('x');
-    const before = await readdir(dir);
-    expect(before).toHaveLength(1);
-    expect(before[0]).toContain('待验收');
+    const before = await markdownFiles(dir);
+    expect(before).toHaveLength(2);
+    const awaiting = before.find((file) => file.includes('待验收'));
+    expect(awaiting).toBeDefined();
 
     const { id, nodeId } = state.deliveries[0];
     state.decisions.push({
@@ -261,12 +301,204 @@ describe('本机需求文档保存', () => {
       createdAt: '2026-11-29',
     });
     await saver.reconcile('x');
-    const after = await readdir(dir);
-    expect(after).toHaveLength(2);
+    const after = await markdownFiles(dir);
+    expect(after).toHaveLength(3);
     const accepted = after.find((file) => file.includes('已验收'));
     expect(accepted).toBeDefined();
     expect(await readFile(join(dir, accepted ?? ''), 'utf8')).toBe('# 人工提交的需求');
-    expect(await readFile(join(dir, before[0]), 'utf8')).toBe('# 人工提交的需求');
+    expect(await readFile(join(dir, awaiting ?? ''), 'utf8')).toBe('# 人工提交的需求');
+  });
+
+  it('首稿、人工保存、Agent 修订与验收都更新同一路径，原历史内容不变', async () => {
+    const state = makeState();
+    const options = { directory: () => dir, state: () => state };
+    const service = createRequirementDocumentSaver(options);
+    showDraft(state, 'first', '# 第一版');
+    await service.reconcile('x');
+    const working = service.workingPathFor('x');
+    expect(working).toBeDefined();
+    expect(await readFile(working ?? '', 'utf8')).toBe('# 第一版');
+    const firstExport = (await markdownFiles(dir)).find(
+      (file) => file.includes('-草稿-') && file.includes('订单更新-first')
+    );
+    expect(firstExport).toBeDefined();
+
+    showDraft(state, 'manual', '# 手工保存');
+    await service.reconcile('x');
+    expect(service.workingPathFor('x')).toBe(working);
+    expect(await readFile(working ?? '', 'utf8')).toBe('# 手工保存');
+
+    const restarted = createRequirementDocumentSaver(options);
+    showDraft(state, 'agent', '# Agent 按澄清修改');
+    await restarted.reconcile('x');
+    expect(restarted.workingPathFor('x')).toBe(working);
+    expect(await readFile(working ?? '', 'utf8')).toBe('# Agent 按澄清修改');
+    expect(await readFile(join(dir, firstExport ?? ''), 'utf8')).toBe('# 第一版');
+
+    decideDocument(state, approved, 'approved-first', '# 验收定稿', false);
+    await restarted.reconcile('x');
+    expect(restarted.workingPathFor('x')).toBe(working);
+    expect(await readFile(working ?? '', 'utf8')).toBe('# 验收定稿');
+    expect((await markdownFiles(dir)).filter((file) => file.endsWith('-工作稿.md'))).toHaveLength(
+      1
+    );
+  });
+
+  it('未保存编辑、运行中或结束后迟到的稿件不会覆盖已落盘工作稿', async () => {
+    const state = makeState();
+    const service = createRequirementDocumentSaver({ directory: () => dir, state: () => state });
+    showDraft(state, 'checked', '# 先前确认');
+    await service.reconcile('x');
+    const working = service.workingPathFor('x');
+    const waiting = state.attempts[0].waiting;
+    showDraft(state, 'preview', '# 只在编辑器里预览', false);
+    await service.reconcile('x');
+    expect(await readFile(working ?? '', 'utf8')).toBe('# 先前确认');
+
+    showDraft(state, 'late', '# 作业迟到');
+    const attempt = state.attempts[0];
+    attempt.waiting = waiting; // The handler published, but the new waiting checkpoint was never committed.
+    await service.reconcile('x');
+    attempt.status = 'cancelled';
+    await service.reconcile('x');
+    expect(await readFile(working ?? '', 'utf8')).toBe('# 先前确认');
+  });
+
+  it('重启后仍保护外部编辑；移走冲突文件后可以在原路径恢复', async () => {
+    const state = makeState();
+    const options = { directory: () => dir, state: () => state };
+    const service = createRequirementDocumentSaver(options);
+    showDraft(state, 'oldest', '# 旧版本');
+    await service.reconcile('x');
+    const working = service.workingPathFor('x') ?? '';
+    showDraft(state, 'checked', '# 应用更新后的版本');
+    await service.reconcile('x');
+    await writeFile(working, '# 旧版本'); // Even an exact historical draft can be a user's edit.
+    showDraft(state, 'next', '# Agent 之后的修改');
+    const restarted = createRequirementDocumentSaver(options);
+    await restarted.reconcile('x');
+    expect(restarted.errorFor('x')).toContain('工作稿已被外部修改');
+    expect(await readFile(working, 'utf8')).toBe('# 旧版本');
+    await rename(working, join(dir, '我的编辑.md'));
+    await restarted.reconcile('x');
+    expect(restarted.errorFor('x')).toBeUndefined();
+    expect(restarted.workingPathFor('x')).toBe(working);
+    expect(await readFile(working, 'utf8')).toBe('# Agent 之后的修改');
+    expect(await readFile(join(dir, '我的编辑.md'), 'utf8')).toBe('# 旧版本');
+  });
+
+  it('稳定路径被符号链接替换时保留链接与目标文件', async () => {
+    const state = makeState();
+    const options = { directory: () => dir, state: () => state };
+    const service = createRequirementDocumentSaver(options);
+    showDraft(state, 'first', '# 初稿');
+    await service.reconcile('x');
+    const working = service.workingPathFor('x') ?? '';
+    const otherFile = join(dir, '用户的文件.md');
+    await writeFile(otherFile, '# 初稿');
+    await rm(working);
+    await symlink(otherFile, working);
+    showDraft(state, 'next', '# 改稿');
+    await service.reconcile('x');
+    expect(service.errorFor('x')).toContain('不会覆盖');
+    expect(await realpath(working)).toBe(otherFile);
+    expect(await readFile(otherFile, 'utf8')).toBe('# 初稿');
+  });
+
+  it('外部编辑器持有旧 inode 并延迟写入时，内容保留在私有恢复副本', async () => {
+    const state = makeState();
+    const options = { directory: () => dir, state: () => state };
+    const service = createRequirementDocumentSaver(options);
+    showDraft(state, 'early', '# 初稿');
+    await service.reconcile('x');
+    const working = service.workingPathFor('x') ?? '';
+    const editor = await open(working, 'r+');
+    try {
+      const original = await editor.stat();
+      showDraft(state, 'agent', '# Agent 更新');
+      await service.reconcile('x');
+      expect(service.errorFor('x')).toBeUndefined();
+      await editor.truncate(0);
+      await editor.writeFile('# 编辑器稍后写到旧句柄的内容');
+      const filename = (await readdir(dir)).find((name) => name.endsWith('.previous.md')) ?? '';
+      const backup = await open(join(dir, filename), 'r');
+      try {
+        const retained = await backup.stat();
+        expect(retained.ino).toBe(original.ino);
+        expect(retained.dev).toBe(original.dev);
+        expect(await backup.readFile('utf8')).toBe('# 编辑器稍后写到旧句柄的内容');
+      } finally {
+        await backup.close();
+      }
+      expect(await readFile(working, 'utf8')).toBe('# Agent 更新');
+      const exported =
+        (await markdownFiles(dir)).find((name) => name.includes('订单更新-early')) ?? '';
+      expect(await readFile(join(dir, exported), 'utf8')).toBe('# 初稿');
+    } finally {
+      await editor.close();
+    }
+  });
+
+  it('落盘间隙已换成下一版时跳过旧结果，下次只发布当前稿', async () => {
+    const older = makeState();
+    showDraft(older, 'old', '# 已过期的稿件');
+    const newer = structuredClone(older);
+    showDraft(newer, 'new', '# 当前稿件');
+    let first = true;
+    const service = createRequirementDocumentSaver({
+      directory: () => dir,
+      state() {
+        if (!first) return newer;
+        first = false;
+        return older;
+      },
+    });
+    await service.reconcile('x');
+    expect(service.workingPathFor('x')).toBeUndefined();
+    await service.reconcile('x');
+    expect(await readFile(service.workingPathFor('x') ?? '', 'utf8')).toBe('# 当前稿件');
+  });
+
+  it('工作稿替换中断后由新实例恢复，旧签收记录不倒灌到工作稿', async () => {
+    const state = makeState();
+    const options = { directory: () => dir, state: () => state };
+    const service = createRequirementDocumentSaver(options);
+    decideDocument(state, approved, 'approved', '# 旧版已验收');
+    showDraft(state, 'latest', '# 最新一稿');
+    await service.reconcile('x');
+    const working = service.workingPathFor('x') ?? '';
+    const journal = join(dir, (await readdir(dir)).find((name) => name.endsWith('.json')) ?? '');
+    const receipt = JSON.parse(await readFile(journal, 'utf8')) as Record<string, unknown>;
+    const suffix = randomUUID();
+    const backup = join(dir, `.ply-working-${suffix}.previous.md`);
+    showDraft(state, 'new', '# 作业更新稿');
+    const index = state.artifacts.length - 2;
+    const hash = createHash('sha256').update('# 作业更新稿').digest('hex');
+    await writeFile(
+      journal,
+      JSON.stringify({ ...receipt, pending: { index, hash, backup: suffix } })
+    );
+    await rename(working, backup);
+    const restarted = createRequirementDocumentSaver(options);
+    const attempt = state.attempts[0];
+    const selected = state.selected[attempt.nodeId];
+    delete state.selected[attempt.nodeId];
+    attempt.status = 'cancelled';
+    await restarted.reconcile('x');
+    expect(restarted.errorFor('x')).toBeUndefined();
+    expect(await readFile(working, 'utf8')).toBe('# 最新一稿');
+    expect(await readFile(backup, 'utf8')).toBe('# 最新一稿');
+
+    attempt.status = 'waiting';
+    state.selected[attempt.nodeId] = selected;
+    await restarted.reconcile('x');
+    expect(restarted.errorFor('x')).toBeUndefined();
+    expect(await readFile(working, 'utf8')).toBe('# 作业更新稿');
+    expect(await readFile(backup, 'utf8')).toBe('# 最新一稿');
+
+    attempt.status = 'cancelled'; // A historical rollback can leave only an older signed reference.
+    await restarted.reconcile('x');
+    expect(await readFile(working, 'utf8')).toBe('# 作业更新稿');
   });
 
   it('选择非目录失败不清掉待保存制品，换目录正常补写', async () => {

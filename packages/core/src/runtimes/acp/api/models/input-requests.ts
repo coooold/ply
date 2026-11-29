@@ -3,6 +3,9 @@ import { z } from 'zod';
 /** Provider bridges normalize sensitivity and expiration hints at the ACP boundary. */
 export const ACP_FORM_SECRET_META_KEY = 'ply/formSecret';
 export const ACP_FORM_TIMEOUT_META_KEY = 'ply/formTimeoutMs';
+// Shared AskUserQuestion bridge marker. It groups existing fields; it does
+// not add a value to a provider's enum or change which answers are required.
+export const ACP_FORM_CUSTOM_ANSWER_META_KEY = '_askUserQuestionCustomAnswer';
 
 const field = z.object({
   id: z.string(),
@@ -41,6 +44,9 @@ export const acpInputFieldSchema = z.discriminatedUnion('type', [
     maxLength: z.number().int().nonnegative().optional(),
     defaultValue: z.string().optional(),
     secret: z.boolean().optional(),
+    customAnswerFor: z
+      .object({ fieldId: z.string(), optionValue: z.string().optional() })
+      .optional(),
     format: textFormat.optional(),
   }),
   field.extend({

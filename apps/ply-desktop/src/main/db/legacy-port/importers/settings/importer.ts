@@ -83,7 +83,7 @@ function mapLegacyTheme(theme: unknown): AppSettings['theme'] | undefined {
   const value = theme as LegacyTheme;
   if (value === 'light') return 'emlight';
   if (value === 'dark' || value === 'dark-black') return 'emdark';
-  if (value === 'system') return null;
+  if (value === 'system') return getDefaultForKey('theme');
   return undefined;
 }
 

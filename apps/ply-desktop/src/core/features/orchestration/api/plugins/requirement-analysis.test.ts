@@ -110,15 +110,22 @@ describe('需求分析插件 v2', () => {
       requirementAnalysis: { researchMcpTools: 'knowledge:search' },
     });
 
-    const question = '谁能取消订单？';
-    const first = { ...initial, questions: [question] };
+    const question = {
+      question: '谁能取消订单？',
+      options: ['订单所有人', '已授权的客服'],
+    };
+    const followUp = {
+      question: '取消后应该通知谁？',
+      options: ['买家', '客服', '买家和客服', '不发送通知'],
+    };
+    const first = { ...initial, questions: [question, followUp] };
     const clarification = await resume(start, 'job', { kind: 'draft', value: first });
     expect(waiting(clarification, 'form').request).toMatchObject({
       schema: { kind: REQUIREMENT_ANALYSIS_FORM_KIND },
     });
     expect(checkpoint(clarification, 'form')).toMatchObject({
       suggestion: first,
-      clarificationQuestions: [question],
+      clarificationQuestions: [question, followUp],
     });
     expect(values.get('requirements-draft-output-0')).toEqual(first);
 
@@ -126,12 +133,20 @@ describe('需求分析插件 v2', () => {
     expect(checkpoint(blocked, 'form').draftError).toContain('先完成');
     expect(waiting(blocked, 'form').request.id).not.toBe(waiting(clarification, 'form').request.id);
 
-    const pending = await resume(blocked, 'form', { kind: 'clarify', answers: ['订单所有人'] });
+    const tooFew = await resume(blocked, 'form', { kind: 'clarify', answers: ['订单所有人'] });
+    expect(checkpoint(tooFew, 'form').clarificationQuestions).toEqual([question, followUp]);
+    const pending = await resume(tooFew, 'form', {
+      kind: 'clarify',
+      answers: ['订单所有人', '买家及其登记的代理人'],
+    });
     expect(checkpoint(pending, 'job').suggestion).toEqual(first);
     expect(requests.get(waiting(pending, 'job').request.id)).toMatchObject({
       requirementAnalysis: {
         previous: first,
-        answers: [{ question, answer: '订单所有人' }],
+        answers: [
+          { question: question.question, answer: '订单所有人' },
+          { question: followUp.question, answer: '买家及其登记的代理人' },
+        ],
       },
     });
     const second = { ...initial, markdown: '# 订单所有人可以取消未支付订单' };
@@ -245,7 +260,7 @@ describe('需求分析插件 v2', () => {
     ).resolves.toMatchObject({ kind: 'delivered' });
   });
 
-  it('对没有文档的 Agent 原生澄清发出等待，并保留失败的上下文用于重试', async () => {
+  it('可回放没有文档的旧纯文本澄清，并保留失败的上下文用于重试', async () => {
     const { handler, ctx, host, resume, checkpoint, requests, waiting } = fixture();
     const start = await handler.run(ctx, host);
     const asked = await resume(start, 'job', {
@@ -259,16 +274,43 @@ describe('需求分析插件 v2', () => {
     });
     const failed = await resume(pending, 'job', {
       kind: 'runner-error',
+      code: 'SCOPE_DENIED',
       message: '未找到已授权知识库工具',
     });
     expect(checkpoint(failed, 'form')).toMatchObject({
       answers: [{ question: '是否支持全量撤回？', answer: '不支持' }],
       draftError: '未找到已授权知识库工具',
+      draftFailure: { id: waiting(pending, 'job').request.id, code: 'SCOPE_DENIED' },
     });
     expect(checkpoint(failed, 'form').clarificationQuestions).toBeUndefined();
     const retried = await resume(failed, 'form', { kind: 'retry' });
+    expect(checkpoint(retried, 'job').draftFailure).toBeUndefined();
     expect(requests.get(waiting(retried, 'job').request.id)).toMatchObject({
       requirementAnalysis: { answers: [{ question: '是否支持全量撤回？', answer: '不支持' }] },
+    });
+  });
+
+  it('只有澄清、尚无草稿时也保存业务选项，并按问题原文传递选择', async () => {
+    const { handler, ctx, host, resume, checkpoint, requests, waiting } = fixture();
+    const start = await handler.run(ctx, host);
+    const question = {
+      question: '支持哪些撤回场景？',
+      options: ['当前尚未提交的订单', '所有未支付订单'],
+    };
+    const asked = await resume(start, 'job', {
+      kind: 'draft',
+      value: { kind: 'clarification', questions: [question] },
+    });
+    expect(checkpoint(asked, 'form')).toMatchObject({ clarificationQuestions: [question] });
+    expect(checkpoint(asked, 'form').suggestion).toBeUndefined();
+    const pending = await resume(asked, 'form', {
+      kind: 'clarify',
+      answers: [question.options[1]],
+    });
+    expect(requests.get(waiting(pending, 'job').request.id)).toMatchObject({
+      requirementAnalysis: {
+        answers: [{ question: question.question, answer: question.options[1] }],
+      },
     });
   });
 
@@ -281,6 +323,55 @@ describe('需求分析插件 v2', () => {
     ).resolves.toEqual({ kind: 'failed', code: 'SCOPE_DENIED', message, evidence: [] });
     expect(values.has('requirements-review-0')).toBe(false);
     expect(values.has('document')).toBe(false);
+  });
+
+  it('作业权限失败保留编辑稿及错误身份；重试有独立身份，手工校验和中断不冒充作业错误', async () => {
+    const { handler, ctx, host, resume, checkpoint, waiting, requests, values } = fixture();
+    const start = await handler.run(ctx, host);
+    const ready = await resume(start, 'job', { kind: 'draft', value: initial });
+    const ownEdit = '# 我已录入的需求';
+    const revising = await resume(ready, 'form', {
+      kind: 'revise',
+      markdown: ownEdit,
+      feedback: '补充示例',
+    });
+    const failed = await resume(revising, 'job', {
+      kind: 'runner-error',
+      code: 'SCOPE_DENIED',
+      message: '没有访问权限',
+    });
+    const failure = { id: waiting(revising, 'job').request.id, code: 'SCOPE_DENIED' };
+    expect(checkpoint(failed, 'form')).toMatchObject({
+      suggestion: { ...initial, markdown: ownEdit },
+      pendingFeedback: true,
+      draftFailure: failure,
+    });
+    const saved = await resume(failed, 'form', { kind: 'save', markdown: '# 追加本地说明' });
+    expect(checkpoint(saved, 'form').draftFailure).toEqual(failure);
+    const blocked = await resume(saved, 'form', { kind: 'submit' });
+    expect(checkpoint(blocked, 'form').draftFailure).toEqual(failure);
+    expect(values.has('document')).toBe(false);
+    const retry = await resume(blocked, 'form', { kind: 'retry' });
+    expect(checkpoint(retry, 'job').draftFailure).toBeUndefined();
+    expect(requests.get(waiting(retry, 'job').request.id)).toMatchObject({
+      requirementAnalysis: { previous: { markdown: '# 追加本地说明' }, feedback: '补充示例' },
+    });
+
+    const invalid = await resume(retry, 'job', { kind: 'draft', value: { bogus: true } });
+    expect(checkpoint(invalid, 'form').draftFailure).toEqual({
+      id: waiting(retry, 'job').request.id,
+      code: 'INVALID_OUTCOME',
+    });
+    const again = await resume(invalid, 'form', { kind: 'retry' });
+    const stopped = await resume(again, 'job', {
+      kind: 'runner-error',
+      code: 'REQUIREMENT_ANALYSIS_INTERRUPTED',
+      message: '已中断本轮生成。',
+    });
+    expect(checkpoint(stopped, 'form').draftFailure).toBeUndefined();
+    const restart = await resume(stopped, 'form', { kind: 'retry' });
+    const reviewed = await resume(restart, 'job', { kind: 'draft', value: initial });
+    expect(checkpoint(reviewed, 'form').draftFailure).toBeUndefined();
   });
 
   it('资料草稿不虚构验收标准；澄清失败后仍可修改正文及验收标准并保留原结构字段', async () => {
@@ -531,6 +622,7 @@ describe('需求分析插件 v2', () => {
     });
     const invalidAnswer = await resume(asked, 'form', { kind: 'clarify', answers: ['一', '二'] });
     expect(checkpoint(invalidAnswer, 'form').draftError).toBeDefined();
+    expect(checkpoint(invalidAnswer, 'form').draftFailure).toBeUndefined();
     await expect(resume(invalidAnswer, 'form', { kind: 'retry' })).resolves.toMatchObject({
       kind: 'waiting',
       request: { kind: 'form' },

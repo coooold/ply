@@ -61,13 +61,13 @@ const MOCK_AGENTS: ComposerAgentOption[] = [
   {
     id: 'claude',
     name: 'Claude Code',
-    icon: <AgentDot color="#d97706" />,
+    icon: <AgentDot color="var(--em-foreground-warning)" />,
     description: 'Anthropic Claude coding agent.',
   },
   {
     id: 'codex',
     name: 'OpenAI Codex',
-    icon: <AgentDot color="#10b981" />,
+    icon: <AgentDot color="var(--em-foreground-success)" />,
     description: 'OpenAI Codex CLI agent.',
   },
 ];

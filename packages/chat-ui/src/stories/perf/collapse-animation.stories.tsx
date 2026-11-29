@@ -191,7 +191,7 @@ function CollapseAnimBench(props: { count: number; label: string }) {
         style={{
           width: '640px',
           height: '700px',
-          border: '1px solid #e2e8f0',
+          border: '1px solid var(--em-border)',
           'border-radius': '8px',
           overflow: 'hidden',
         }}
@@ -200,7 +200,7 @@ function CollapseAnimBench(props: { count: number; label: string }) {
         style={{
           'margin-top': '12px',
           padding: '12px',
-          background: '#f1f5f9',
+          background: 'var(--em-background-1)',
           'border-radius': '6px',
           'font-size': '12px',
           'white-space': 'pre-wrap',

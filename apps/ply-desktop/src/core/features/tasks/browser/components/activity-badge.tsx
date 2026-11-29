@@ -166,21 +166,21 @@ export function ActivityBadgeView({
                     {LIFECYCLE_STEP_TITLES[step.id]}
                   </span>
                   {timestamp !== null && (
-                    <span className="shrink-0 text-[11px] text-foreground-passive">
+                    <span className="shrink-0 text-tiny text-foreground-passive">
                       {relativeLabel(timestamp, now)}
                     </span>
                   )}
                 </span>
-                <span className="w-full truncate text-left text-[11px] text-foreground-muted">
+                <span className="w-full truncate text-left text-tiny text-foreground-muted">
                   {stepDescription(step)}
                 </span>
                 {step.status === 'failed' && step.message ? (
-                  <span className="w-full truncate text-left text-[11px] text-foreground-destructive">
+                  <span className="w-full truncate text-left text-tiny text-foreground-destructive">
                     {step.message}
                   </span>
                 ) : null}
                 {step.status === 'cancelled' && step.message ? (
-                  <span className="w-full truncate text-left text-[11px] text-foreground-passive">
+                  <span className="w-full truncate text-left text-tiny text-foreground-passive">
                     {step.message}
                   </span>
                 ) : null}
@@ -209,7 +209,7 @@ export function ActivityBadgeView({
                     type="button"
                     disabled={isRetryingScript}
                     onClick={() => onRetryScript(script)}
-                    className="flex shrink-0 items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[11px] text-foreground-muted transition-colors hover:text-foreground disabled:opacity-60"
+                    className="flex shrink-0 items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-tiny text-foreground-muted transition-colors hover:text-foreground disabled:opacity-60"
                   >
                     {isRetryingScript ? <Spinner size="sm" /> : <RotateCcw className="size-2.5" />}
                     重试
@@ -226,7 +226,7 @@ export function ActivityBadgeView({
                   type="button"
                   disabled={isRetryingPush}
                   onClick={onRetryPush}
-                  className="flex shrink-0 items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[11px] text-foreground-muted transition-colors hover:text-foreground disabled:opacity-60"
+                  className="flex shrink-0 items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-tiny text-foreground-muted transition-colors hover:text-foreground disabled:opacity-60"
                 >
                   {isRetryingPush ? <Spinner size="sm" /> : <RotateCcw className="size-2.5" />}
                   重试

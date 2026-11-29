@@ -22,7 +22,7 @@ const focusRing = {
 const secondaryBackground = `color-mix(in srgb, ${vars.foreground} 6%, transparent)`;
 const secondaryBackgroundHover = `color-mix(in srgb, ${vars.foreground} 9%, transparent)`;
 const secondaryBackgroundSelected = `color-mix(in srgb, ${vars.foreground} 12%, transparent)`;
-const primaryButtonBackgroundPressed = `color-mix(in srgb, black 10%, ${vars.primaryButtonBackground})`;
+const primaryButtonBackgroundPressed = `color-mix(in srgb, var(--em-backdrop) 20%, ${vars.primaryButtonBackground})`;
 
 const inlineControlSize = {
   height: 'auto',

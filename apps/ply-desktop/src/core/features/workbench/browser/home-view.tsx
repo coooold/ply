@@ -2,13 +2,14 @@ import { menuItemBase } from '@ply/ui/styles/recipes/menu-item';
 import { Download, FolderOpen, type LucideIcon } from 'lucide-react';
 import { motion } from 'motion/react';
 import { Fragment } from 'react';
+import { BorderlessTitlebar } from '@core/features/workbench/contributions/browser/BorderlessTitlebar';
+import { useWorkspaceLayoutContext } from '@core/features/workbench/contributions/browser/layout-provider';
 import { homeViewDef } from '@core/features/workbench/contributions/views';
 import { useOpenModal } from '@core/manifests/browser/modal-api';
 import { PlyShimmerLogo } from '@core/primitives/app-identity/browser/ply-shimmer-logo';
 import { Shortcut } from '@core/primitives/keybindings/browser/shortcut';
 import { useArrowKeyNavigation } from '@core/primitives/react-hooks/browser/use-arrow-key-navigation';
 import { cn } from '@core/primitives/styling/browser/cn';
-import { useTheme } from '@core/primitives/theme/browser';
 import { defineViewRuntime } from '@core/primitives/views/react';
 
 const PROJECT_ACTIONS = [
@@ -26,6 +27,11 @@ const PROJECT_ACTIONS = [
   },
 ] as const;
 
+function HomeTitlebar() {
+  const { isLeftOpen } = useWorkspaceLayoutContext();
+  return isLeftOpen ? null : <BorderlessTitlebar />;
+}
+
 export function HomeMainPanel() {
   const openAddProjectModal = useOpenModal('addProjectModal');
   const { selectedIndex, setSelectedIndex } = useArrowKeyNavigation(
@@ -34,8 +40,6 @@ export function HomeMainPanel() {
       void openAddProjectModal(PROJECT_ACTIONS[index].modalArgs);
     }
   );
-  const { effectiveTheme } = useTheme();
-  const isDark = effectiveTheme === 'emdark';
 
   return (
     <motion.div
@@ -49,8 +53,8 @@ export function HomeMainPanel() {
           <div className="mb-3 flex items-center justify-center">
             <PlyShimmerLogo
               height={32}
-              color={isDark ? 'var(--color-background-2)' : 'var(--color-foreground)'}
-              shimmerColor={isDark ? 'white' : 'var(--color-foreground-passive)'}
+              color="var(--em-foreground)"
+              shimmerColor="var(--em-foreground-passive)"
             />
           </div>
         </div>
@@ -121,6 +125,7 @@ function HomeProjectAction({
 export const homeViewRuntime = defineViewRuntime(homeViewDef, {
   slots: {
     wrap: Fragment,
+    titlebar: HomeTitlebar,
     main: HomeMainPanel,
   },
 });

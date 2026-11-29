@@ -30,6 +30,10 @@ export type {
   ComposerPermissionRequest,
   ComposerPermissionOption,
 } from './chat-composer/permission-band';
+export {
+  FloatingAgentComposer,
+  type FloatingAgentComposerProps,
+} from './floating-agent-composer/floating-agent-composer';
 export { ConfirmationDialog, type ConfirmationDialogProps } from './confirmation-dialog';
 export {
   DirectorySelector,

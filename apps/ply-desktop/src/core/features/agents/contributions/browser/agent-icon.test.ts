@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AgentIcon } from '@core/features/agents/contributions/browser/agent-icon';
 
 vi.mock('@core/primitives/theme/browser', () => ({
-  useTheme: () => ({ effectiveTheme: 'emdark' }),
+  useTheme: () => ({ polarity: 'dark' }),
 }));
 vi.mock('@core/features/agents/api/browser/use-agent-metadata', async () => {
   const { buildAgentMetadataList } =

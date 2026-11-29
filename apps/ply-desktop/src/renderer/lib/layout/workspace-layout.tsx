@@ -38,7 +38,7 @@ export function WorkspaceLayout({ leftSidebar, mainContent, bottomBar }: Workspa
     closeThreshold: LEFT_SIDEBAR_CLOSE_THRESHOLD,
   });
 
-  const panels = (
+  return (
     <Resizable.Group id="workspace-outer" {...binding.groupProps}>
       {/* Closed = panel AND handle unmounted (sync contract: never program
           the panels). */}
@@ -52,7 +52,14 @@ export function WorkspaceLayout({ leftSidebar, mainContent, bottomBar }: Workspa
             collapsible
             collapsedSize="0%"
           >
-            {leftSidebar}
+            {bottomBar ? (
+              <div className="flex h-full min-h-0 flex-col">
+                <div className="min-h-0 flex-1">{leftSidebar}</div>
+                {bottomBar}
+              </div>
+            ) : (
+              leftSidebar
+            )}
           </Resizable.Panel>
           <Resizable.Handle variant="ghost" className="-ml-px" />
         </>
@@ -61,15 +68,6 @@ export function WorkspaceLayout({ leftSidebar, mainContent, bottomBar }: Workspa
         {mainContent}
       </Resizable.Panel>
     </Resizable.Group>
-  );
-
-  if (!bottomBar) return panels;
-
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="min-h-0 flex-1">{panels}</div>
-      {bottomBar}
-    </div>
   );
 }
 

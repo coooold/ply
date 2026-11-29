@@ -12,6 +12,7 @@ import type {
   AcpInputValue,
 } from '#runtimes/acp/api';
 import {
+  ACP_FORM_CUSTOM_ANSWER_META_KEY,
   ACP_FORM_SECRET_META_KEY,
   ACP_FORM_TIMEOUT_META_KEY,
   matchesAcpInputTextFormat,
@@ -54,8 +55,40 @@ export class InputRequestBroker {
         return null;
       fields.push(field);
     }
-    const keys = new Set(fields.map((field) => field.id));
-    if (params.requestedSchema.required?.some((key) => !keys.has(key))) return null;
+    // Pair only explicitly identified companions that can represent an answer
+    // without violating the original form. Unrecognized fields stay independent.
+    const byId = new Map(fields.map((field) => [field.id, field]));
+    const paired = new Set<string>();
+    for (const field of fields) {
+      if (field.type !== 'text' || field.required) continue;
+      const hint =
+        params.requestedSchema.properties?.[field.id]?._meta?.[ACP_FORM_CUSTOM_ANSWER_META_KEY];
+      if (
+        !hint ||
+        typeof hint !== 'object' ||
+        !('isCustomAnswer' in hint) ||
+        hint.isCustomAnswer !== true ||
+        !('questionId' in hint) ||
+        typeof hint.questionId !== 'string'
+      )
+        continue;
+      const target = byId.get(hint.questionId);
+      if (!target || !('options' in target) || paired.has(target.id)) continue;
+      const optionValue = 'optionValue' in hint ? hint.optionValue : undefined;
+      if (
+        optionValue === undefined
+          ? target.required
+          : typeof optionValue !== 'string' ||
+            !target.options.some((option) => option.value === optionValue)
+      )
+        continue;
+      field.customAnswerFor = {
+        fieldId: target.id,
+        ...(typeof optionValue === 'string' && { optionValue }),
+      };
+      paired.add(target.id);
+    }
+    if (params.requestedSchema.required?.some((key) => !byId.has(key))) return null;
     const request = { id, message: params.message, fields };
     const response = new Promise<CreateElicitationResponse>((resolve) => {
       const pending: Pending = { request, resolve, expire };

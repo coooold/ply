@@ -1,14 +1,17 @@
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { Terminal, type IBufferRange, type ITerminalOptions } from '@xterm/xterm';
+import { Terminal, type IBufferRange } from '@xterm/xterm';
 import {
   FileLinkProvider,
   isPrimaryMouseButton,
 } from '@core/features/terminals/api/browser/pty/file-link-provider';
-import { buildTerminalFontFamily } from '@core/features/terminals/api/browser/pty/terminal-font';
+import {
+  buildTerminalFontFamily,
+  getTerminalThemeTypography,
+} from '@core/features/terminals/api/browser/pty/terminal-font';
+import { getActiveTerminalPalette } from '@core/features/terminals/api/browser/pty/terminal-theme';
 import { confirmOpenExternalLink } from '@core/features/workbench/api/browser/open-external-link';
 import { copyTextToClipboard } from '@core/primitives/desktop-host/browser/host-client';
 import { log } from '@core/primitives/logging/browser/logger';
-import { cssColorToHex, cssVar } from '@core/primitives/styling/browser/cssVars';
 import { decodeOsc52ClipboardData } from '../../../browser/pty/pty-clipboard';
 import { isTerminalLinkAtMouseEvent } from '../../../browser/pty/terminal-context-link';
 import { ensureXtermHost } from '../../../browser/pty/xterm-host';
@@ -26,11 +29,13 @@ export const TERMINAL_PADDING_PX = 8;
 // default line height so ANSI block QR codes have no vertical seams.
 export const TERMINAL_LINE_HEIGHT = 1;
 export const TERMINAL_LETTER_SPACING = 0;
+export const TERMINAL_THEME_FONT_CHANGED = 'terminal-theme-font-changed';
+
+type FontOverrides = { fontFamily?: string; fontSize?: number };
 
 // ── Theme helpers ─────────────────────────────────────────────────────────────
 
 export interface SessionTheme {
-  override?: ITerminalOptions['theme'];
   /** Optional per-mount bottom inset; other sides retain the standard terminal padding. */
   paddingBottom?: number;
 }
@@ -40,33 +45,6 @@ export type FrontendPtyConnector = {
   sendInput?(data: string): void;
   resize?(cols: number, rows: number): void;
 };
-
-export function readXtermCssVars(): ITerminalOptions['theme'] {
-  const color = (name: string) => cssColorToHex(cssVar(name));
-  return {
-    background: color('--xterm-bg'),
-    foreground: color('--xterm-fg'),
-    cursor: color('--xterm-cursor'),
-    cursorAccent: color('--xterm-cursor-accent'),
-    selectionBackground: color('--xterm-selection-bg'),
-    selectionForeground: color('--xterm-selection-fg'),
-  };
-}
-
-function resolveOverride(override: NonNullable<ITerminalOptions['theme']>) {
-  const resolved: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(override)) {
-    const varName =
-      typeof value === 'string' ? /^var\((--[\w-]+)\)$/.exec(value.trim())?.[1] : undefined;
-    resolved[key] = varName ? cssColorToHex(cssVar(varName)) : value;
-  }
-  return resolved as ITerminalOptions['theme'];
-}
-
-export function buildTheme(theme?: SessionTheme): ITerminalOptions['theme'] {
-  if (theme?.override) return { ...readXtermCssVars(), ...resolveOverride(theme.override) };
-  return readXtermCssVars();
-}
 
 // ── FrontendPty ───────────────────────────────────────────────────────────────
 
@@ -98,6 +76,7 @@ export class FrontendPty {
   readonly terminal: Terminal;
   readonly ownedContainer: HTMLDivElement;
   private theme?: SessionTheme;
+  private fontOverrides: FontOverrides = {};
   private offData: (() => void) | null = null;
   private hoveredOscLink: HoveredLink | null = null;
   private readonly linkMouseListeners = new AbortController();
@@ -117,6 +96,7 @@ export class FrontendPty {
     });
     ensureXtermHost().appendChild(this.ownedContainer);
 
+    const typography = getTerminalThemeTypography();
     this.terminal = new Terminal({
       cols: 120,
       rows: 32,
@@ -125,8 +105,8 @@ export class FrontendPty {
       // discipline; rewriting bare \n to \r\n corrupts raw-mode TUIs (tmux, claude
       // code) that use \n as "line feed, keep column" — yanking the cursor to
       // column 0 and mangling column alignment, while leaving plain shells fine.
-      fontFamily: buildTerminalFontFamily(),
-      fontSize: 13,
+      fontFamily: buildTerminalFontFamily(undefined, typography.fontFamily),
+      fontSize: typography.fontSize,
       lineHeight: TERMINAL_LINE_HEIGHT,
       letterSpacing: TERMINAL_LETTER_SPACING,
       allowProposedApi: true,
@@ -142,7 +122,7 @@ export class FrontendPty {
           this.hoveredOscLink = null;
         },
       },
-      theme: buildTheme(theme),
+      theme: getActiveTerminalPalette(),
     });
 
     // Keep xterm on its DOM renderer: CanvasAddon repaints the full canvas on resize,
@@ -289,20 +269,40 @@ export class FrontendPty {
 
   setTheme(theme?: SessionTheme): void {
     this.theme = theme;
-    this.terminal.options.theme = buildTheme(theme);
+    this.terminal.options.theme = getActiveTerminalPalette();
     this.applyElementTheme(theme);
   }
 
-  refreshTheme(): void {
-    this.terminal.options.theme = buildTheme(this.theme);
+  refreshTheme(): boolean {
+    this.terminal.options.theme = getActiveTerminalPalette();
     this.applyElementTheme(this.theme);
+    return this.applyFontSettings();
+  }
+
+  setFontOverrides(overrides: FontOverrides): void {
+    this.fontOverrides = { ...this.fontOverrides, ...overrides };
+    this.applyFontSettings();
+  }
+
+  private applyFontSettings(): boolean {
+    const typography = getTerminalThemeTypography();
+    const fontFamily = buildTerminalFontFamily(
+      this.fontOverrides.fontFamily,
+      typography.fontFamily
+    );
+    const fontSize = this.fontOverrides.fontSize ?? typography.fontSize;
+    const options = this.terminal.options;
+    if (options.fontFamily === fontFamily && options.fontSize === fontSize) return false;
+    options.fontFamily = fontFamily;
+    options.fontSize = fontSize;
+    return true;
   }
 
   private applyElementTheme(theme?: SessionTheme): void {
     const element = this.terminal.element;
     if (!element) return;
     element.style.paddingBottom = `${theme?.paddingBottom ?? TERMINAL_PADDING_PX}px`;
-    element.style.backgroundColor = theme?.override?.background ?? 'var(--xterm-bg)';
+    element.style.backgroundColor = 'var(--xterm-bg)';
   }
 
   clear(): void {
@@ -420,14 +420,12 @@ export function getFrontendPty(sessionId: string): FrontendPty | undefined {
 // ── App-wide helpers ──────────────────────────────────────────────────────────
 
 /** Apply a theme to all live terminals. Called on app-level theme change. */
-export function applyThemeToAll(theme?: SessionTheme): void {
+export function applyThemeToAll(): void {
+  let fontChanged = false;
   for (const pty of FrontendPty.all) {
-    if (theme) {
-      pty.setTheme(theme);
-    } else {
-      pty.refreshTheme();
-    }
+    fontChanged = pty.refreshTheme() || fontChanged;
   }
+  if (fontChanged) window.dispatchEvent(new Event(TERMINAL_THEME_FONT_CHANGED));
 }
 
 /** Dispose all live FrontendPty instances. Called on app teardown. */

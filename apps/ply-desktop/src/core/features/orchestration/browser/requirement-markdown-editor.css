@@ -1,0 +1,118 @@
+.requirement-markdown-content {
+  min-height: 7rem;
+  color: var(--foreground);
+  font-size: var(--em-text-sm);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.requirement-markdown-content:focus-visible {
+  outline: 2px solid var(--border-primary);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+.requirement-markdown-content > :where(p, blockquote, pre, ul, ol, table, .tableWrapper) {
+  margin-block: 0.375rem;
+}
+
+.requirement-markdown-content > :first-child {
+  margin-top: 0;
+}
+
+.requirement-markdown-content :where(h1, h2, h3, h4, h5, h6) {
+  font-weight: 600;
+  line-height: 1.35;
+  margin-block: 0.875rem 0.25rem;
+}
+
+.requirement-markdown-content h1 {
+  font-size: var(--em-text-xl);
+}
+
+.requirement-markdown-content h2 {
+  font-size: var(--em-text-base);
+}
+
+.requirement-markdown-content h3 {
+  font-size: var(--em-text-base);
+}
+
+.requirement-markdown-content :where(ol, ul) {
+  padding-inline-start: 1.25rem;
+}
+
+.requirement-markdown-content ul {
+  list-style: disc;
+}
+
+.requirement-markdown-content ol {
+  list-style: decimal;
+}
+
+.requirement-markdown-content a {
+  color: var(--foreground-info);
+  text-decoration: underline;
+}
+
+.requirement-markdown-content :where(blockquote, pre, :not(pre) > code) {
+  background: var(--background-secondary);
+  border-radius: 4px;
+}
+
+.requirement-markdown-content :where(blockquote, pre) {
+  padding: 0.375rem 0.625rem;
+}
+
+.requirement-markdown-content pre {
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+.requirement-markdown-content :not(pre) > code {
+  padding-inline: 0.25rem;
+}
+
+.requirement-markdown-content .tableWrapper {
+  overflow-x: auto;
+}
+
+.requirement-markdown-content table {
+  border-collapse: collapse;
+}
+
+.requirement-markdown-content :where(th, td) {
+  min-width: 4rem;
+  padding: 0.1875rem 0.5rem;
+  text-align: start;
+  vertical-align: top;
+}
+
+.requirement-markdown-content th {
+  background: var(--background-secondary);
+  font-weight: 600;
+}
+
+.requirement-markdown-content [data-agent-updated='true'] {
+  border-radius: 4px;
+  animation: requirement-agent-edit 1.8s ease-out both;
+  animation-delay: var(--requirement-agent-edit-delay, 0ms);
+}
+
+@keyframes requirement-agent-edit {
+  0%,
+  30% {
+    background-color: var(--background-success);
+  }
+
+  100% {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .requirement-markdown-content [data-agent-updated='true'] {
+    animation: none;
+    background-color: var(--background-success);
+  }
+}

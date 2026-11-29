@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { getWindowTheme } from '@main/host/window-theme';
 
 type NavigationListener = (event: { preventDefault(): void }, url: string) => void | Promise<void>;
 
@@ -9,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   executeJavaScript: vi.fn(async () => undefined),
   exit: vi.fn(),
   initialize: vi.fn(async () => {}),
-  loadURL: vi.fn(async () => {}),
+  loadURL: vi.fn(async (_url: string) => {}),
   navigationListener: undefined as NavigationListener | undefined,
   openPath: vi.fn(async () => ''),
   quit: vi.fn(),
@@ -89,6 +90,15 @@ import { showRecoveryWindow } from './recovery-window';
 
 it('dispatches every recovery navigation action in the main process', async () => {
   await showRecoveryWindow({ errorMessage: 'forced failure' });
+
+  const [url] = mocks.loadURL.mock.lastCall ?? [];
+  const html = decodeURIComponent(url?.slice('data:text/html;charset=utf-8,'.length) ?? '');
+  const { cssVars, polarity, typography } = getWindowTheme();
+  expect(html).not.toContain('__RECOVERY_THEME__');
+  expect(html).toContain(`color-scheme:${polarity}`);
+  expect(html).toContain(`--em-background:${cssVars['--em-background']}`);
+  expect(html).toContain(`--font-sans:${typography.sansFamily}`);
+  expect(html).toContain(`--text-sm:${typography.sizes.sm}px`);
 
   expect(mocks.navigationListener).toBeDefined();
   const navigate = async (action: string): Promise<void> => {

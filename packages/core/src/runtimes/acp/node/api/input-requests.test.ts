@@ -10,6 +10,7 @@ import { createManualClock } from '@ply/shared/testing';
 import { createTestWire } from '@ply/wire/testing';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  ACP_FORM_CUSTOM_ANSWER_META_KEY,
   ACP_FORM_SECRET_META_KEY,
   ACP_FORM_TIMEOUT_META_KEY,
   acpApiContract,
@@ -108,6 +109,67 @@ describe('ACP form elicitation', () => {
     const transcript = await client.exportAcpTranscript(origin);
     expect(transcript).toMatchObject({ success: true });
     if (transcript.success) expect(transcript.data.transcript).not.toContain('mock private text');
+  });
+
+  it('groups only explicitly representable custom answers without opening closed enums', async () => {
+    const h = harness();
+    await using _dispose = h.dispose;
+    const session = { conversationId: 'companions' };
+    await h.start(session);
+    const custom = (questionId: string, optionValue?: string) => ({
+      type: 'string' as const,
+      _meta: {
+        [ACP_FORM_CUSTOM_ANSWER_META_KEY]: { questionId, isCustomAnswer: true, optionValue },
+      },
+    });
+    const reply = h.ask({
+      ...form,
+      requestedSchema: {
+        type: 'object',
+        required: ['strictChoice', 'requiredText'],
+        properties: {
+          strictChoice: { type: 'string', enum: ['one', 'other'] },
+          unrelatedText: custom('strictChoice'),
+          invalidOption: custom('strictChoice', 'not an enum value'),
+          requiredText: custom('strictChoice', 'other'),
+          valid: custom('strictChoice', 'other'),
+          confusingDuplicate: custom('strictChoice', 'other'),
+        },
+      },
+    });
+    const state = h.wire.client.session.state(session, 'state');
+    const request = await vi.waitFor(async () => {
+      const req = (await state.snapshot()).data?.pendingInputRequests?.[0];
+      expect(req).toBeDefined();
+      if (!req) throw new Error('Expected a pending form');
+      return req;
+    });
+    expect(
+      request.fields.filter((field) => field.type === 'text' && field.customAnswerFor)
+    ).toEqual([
+      expect.objectContaining({
+        id: 'valid',
+        customAnswerFor: { fieldId: 'strictChoice', optionValue: 'other' },
+      }),
+    ]);
+    await expect(
+      h.wire.client.resolveInputRequest({
+        ...session,
+        requestId: request.id,
+        action: 'accept',
+        content: { strictChoice: 'custom', requiredText: 'ok' },
+      })
+    ).resolves.toMatchObject({ success: false });
+    const content = { strictChoice: 'other', requiredText: 'ok', valid: 'my choice' };
+    await expect(
+      h.wire.client.resolveInputRequest({
+        ...session,
+        requestId: request.id,
+        action: 'accept',
+        content,
+      })
+    ).resolves.toMatchObject({ success: true });
+    await expect(reply).resolves.toEqual({ action: 'accept', content });
   });
 
   it('releases pending agent calls on stop and rejects unknown or unsupported requests', async () => {

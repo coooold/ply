@@ -12,13 +12,12 @@ type PluginIconProps = {
 };
 
 export function PluginIcon({ id, icon, size = 16, className, grayscale }: PluginIconProps) {
-  const { effectiveTheme } = useTheme();
-  const mode = effectiveTheme === 'emdark' ? 'dark' : 'light';
+  const { polarity } = useTheme();
   const variant = pickIconVariant(icon.variants, size);
   if (!variant) return null;
 
-  const shouldInvert = mode === 'dark' && icon.invertInDark;
-  const content = mode === 'dark' && variant.dark ? variant.dark : variant.light;
+  const shouldInvert = polarity === 'dark' && icon.invertInDark;
+  const content = polarity === 'dark' && variant.dark ? variant.dark : variant.light;
 
   const wrapperClass = cn(
     'inline-flex shrink-0 items-center justify-center [&>svg]:h-full [&>svg]:w-full',

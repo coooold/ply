@@ -1,10 +1,9 @@
 import type { editor } from 'monaco-editor';
 
 /** Shared options for all DiffEditor instances in the diff viewer. */
-export const DIFF_EDITOR_BASE_OPTIONS: editor.IDiffEditorConstructionOptions = {
+export const DIFF_EDITOR_BASE_OPTIONS: editor.IStandaloneDiffEditorConstructionOptions = {
   originalEditable: false,
-  fontSize: 13,
-  lineHeight: 20,
+  autoDetectHighContrast: false,
   minimap: { enabled: false },
   scrollBeyondLastLine: false,
   wordWrap: 'on',

@@ -42,7 +42,7 @@ function PrBranchBadge({ owner, branch }: { owner?: string; branch: string }) {
   return (
     <Tooltip.Root>
       <Tooltip.Trigger className="min-w-0">
-        <span className="flex min-w-0 items-center gap-1 rounded-md bg-background-2 px-1 py-0.5 font-mono text-[10px] font-medium">
+        <span className="flex min-w-0 items-center gap-1 rounded-md bg-background-2 px-1 py-0.5 font-mono text-micro font-medium">
           <GitBranch className="size-3 shrink-0" />
           <span className="truncate">
             {owner}:{branch}

@@ -10,7 +10,7 @@ export function InterfaceSettingsPage() {
   return (
     <div className="space-y-8 pb-4">
       <PageLayout.Header sticky title="界面" description="自定义应用的外观和交互。" />
-      <SettingsSection title="配色模式" bare>
+      <SettingsSection title="切换主题" bare>
         <ThemeCard />
       </SettingsSection>
       <SettingsSection title="应用图标">

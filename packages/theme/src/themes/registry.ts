@@ -1,33 +1,18 @@
-/**
- * Theme registry — the canonical list of available themes.
- *
- * Lightweight metadata only: no ResolvedTheme objects, no palette generation,
- * no colorjs.io. Safe to import from renderer, Storybook, and CSS-in-JS files
- * without pulling in the full theme creation pipeline.
- */
+import { THEME_MANIFEST } from '../__generated__/manifest.gen';
 
-export type ThemeManifestEntry = {
-  id: string;
-  label: string;
-  polarity: 'light' | 'dark';
-  selector: string;
-};
+export { THEME_MANIFEST };
 
-export const THEME_MANIFEST: readonly ThemeManifestEntry[] = [
-  { id: 'light', label: 'Light', polarity: 'light', selector: '.emlight' },
-  { id: 'dark', label: 'Dark', polarity: 'dark', selector: '.emdark' },
-  {
-    id: 'solarized-light',
-    label: 'Solarized Light',
-    polarity: 'light',
-    selector: '.emsolarized-light',
-  },
-  {
-    id: 'solarized-dark',
-    label: 'Solarized Dark',
-    polarity: 'dark',
-    selector: '.emsolarized-dark',
-  },
-] as const;
+export type ThemeManifestEntry = (typeof THEME_MANIFEST)[number];
+export type ThemeId = ThemeManifestEntry['id'];
 
-export type ThemeId = (typeof THEME_MANIFEST)[number]['id'];
+export const DEFAULT_THEME_ID: ThemeId = 'light';
+
+export function isThemeId(value: unknown): value is ThemeId {
+  return THEME_MANIFEST.some((entry) => entry.id === value);
+}
+
+export function getThemeEntry(id: ThemeId): ThemeManifestEntry {
+  const entry = THEME_MANIFEST.find((candidate) => candidate.id === id);
+  if (!entry) throw new Error(`Unknown ply theme: ${id}`);
+  return entry;
+}

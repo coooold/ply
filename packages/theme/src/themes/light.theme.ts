@@ -53,5 +53,8 @@ export const lightTheme = defineTheme({
     },
   },
 
-  syntax: { generate: true },
+  syntax: {
+    generate: true,
+    roleOverrides: { comment: 'neutral.11', operator: 'neutral.11' },
+  },
 });

@@ -5,6 +5,9 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import type * as modalApi from '@core/manifests/browser/modal-api';
+import type * as navigationHooks from '@core/primitives/navigation/browser/navigation-hooks';
+import { createDefaultTemplate } from '../api/plugins/builtins';
 import type { TemplateNode } from '../api/plugins/graph';
 import type { Json, Ref } from '../api/plugins/protocol';
 import { REQUIREMENT_ANALYSIS_FORM_KIND } from '../api/plugins/schemas';
@@ -24,7 +27,9 @@ const wire = vi.hoisted(() => ({
   act: vi.fn(),
   history: vi.fn(),
   openTaskWindow: vi.fn(),
+  openModal: vi.fn(),
   subscribe: vi.fn(),
+  progressSubscribe: vi.fn(),
 }));
 
 vi.mock('../api/client', () => ({
@@ -34,7 +39,12 @@ vi.mock('../api/client', () => ({
     workbenchAct: wire.act,
     workbenchHistory: wire.history,
     events: { subscribe: wire.subscribe },
+    requirementAnalysisProgress: { subscribe: wire.progressSubscribe },
   }),
+}));
+vi.mock('@core/manifests/browser/modal-api', async (importOriginal) => ({
+  ...(await importOriginal<typeof modalApi>()),
+  openModal: wire.openModal,
 }));
 vi.mock('@core/primitives/desktop-host/browser/host-client', () => ({
   getHostClient: async () => ({ openTaskWindow: wire.openTaskWindow }),
@@ -47,9 +57,7 @@ vi.mock('@core/features/workbench/contributions/browser/layout-provider', () => 
   useWorkspaceLayoutContext: () => ({ isLeftOpen: true }),
 }));
 vi.mock('@core/primitives/navigation/browser/navigation-hooks', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('@core/primitives/navigation/browser/navigation-hooks')
-  >()),
+  ...(await importOriginal<typeof navigationHooks>()),
   useCurrentViewParams: () => ({ params: { requirementId: 'req-1' } }),
 }));
 
@@ -151,6 +159,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.resetAllMocks();
   wire.subscribe.mockResolvedValue(() => {});
+  wire.progressSubscribe.mockResolvedValue(() => {});
   container = document.body.appendChild(document.createElement('div'));
   root = createRoot(container);
   queryClient = new QueryClient();
@@ -195,12 +204,12 @@ it('identifies the disabled plugin without hiding the checkpoint or cancellation
 it('keeps requirement details in the titlebar without moving plugin controls out of the body', async () => {
   const detail = {
     ...makeDetail(),
-    title: '调整订单关闭后库存预留逻辑'.repeat(15),
+    title: '调整订单关闭后库存预留逻辑并同步订单取消记录和库存变更记录',
     goal: '取消未支付订单\n\n保留订单历史。'.repeat(20),
   };
   wire.get.mockResolvedValue(detail);
   container.className = 'emlight bg-background text-foreground';
-  container.style.cssText = 'width: 360px; height: 180px';
+  container.style.cssText = 'width: 900px; height: 180px';
   await render();
 
   const main = page.getByRole('region', { name: '需求', exact: true });
@@ -209,6 +218,13 @@ it('keeps requirement details in the titlebar without moving plugin controls out
   const heading = page.getByRole('heading', { name: detail.title, exact: true });
   await expect.element(heading).toBeVisible();
   await expect.element(details).toBeVisible();
+  const titleText = heading.getByRole('button', { name: detail.title }).element().firstElementChild;
+  if (!titleText) throw new Error('Missing requirement title text');
+  expect(titleText.scrollWidth).toBe(titleText.clientWidth);
+
+  container.style.width = '360px';
+  expect(titleText.scrollWidth).toBeGreaterThan(titleText.clientWidth);
+  expect(titleText.clientWidth).toBeGreaterThan(0);
   const titlebar = operations.element().closest('header');
   if (!titlebar) throw new Error('Missing requirement titlebar');
   expect(titlebar.contains(heading.element())).toBe(true);
@@ -251,9 +267,11 @@ it('submits a complete development draft without signing it, then signs precisel
   const planRef: Ref = { kind: 'development.plan', schemaVersion: 1, id: 'plan', revision: '2' };
   const historyRef: Ref = { ...planRef, revision: '1' };
   const legacyRef: Ref = { ...planRef, revision: '0' };
+  const technical = { ...node, id: 'technical', type: 'ply.technical-design' };
   wire.get.mockResolvedValue(
     makeDetail({
       ...initialWorkflow,
+      template: { ...template, nodes: [node, technical] },
       artifacts: [
         {
           ref: checkpoint,
@@ -365,7 +383,7 @@ it('submits a complete development draft without signing it, then signs precisel
     form.getByLabelText('验收标准（每行一项）').fill('取消后状态正确\n重复操作无副作用')
   );
   await act(async () => form.getByLabelText('任务目标').fill('实现取消接口'));
-  await act(async () => page.getByRole('tab', { name: '开发', exact: true }).click());
+  await act(async () => page.getByRole('tab', { name: '技术方案', exact: true }).click());
   await expect.element(form).not.toBeInTheDocument();
   await act(async () => page.getByRole('tab', { name: '开发计划', exact: true }).click());
   await expect.element(form.getByLabelText('任务目标')).toHaveValue('实现取消接口');
@@ -912,7 +930,7 @@ it('moves pipeline and project metadata into the hover card without unlocking a 
   await expect.element(trigger).toHaveFocus();
 });
 
-it('shows one dependency-ordered step at a time and supports arrow-key activation', async () => {
+it('shows the dependency flow and only switches to reached plugin pages', async () => {
   const requirement = { ...node, id: 'requirements', type: 'ply.requirements' };
   const design = {
     ...node,
@@ -934,17 +952,19 @@ it('shows one dependency-ordered step at a time and supports arrow-key activatio
       { nodeId: testDesign.id, gate: 'checked' as const },
     ],
   };
-  const detail = makeDetail({
+  const state: WorkflowState = {
     ...initialWorkflow,
     active: {},
     attempts: [],
     template: { ...template, nodes: [plan, design, testDesign, requirement] },
-  });
+  };
+  const detail = makeDetail(state);
   detail.nodeTitles.technical = longTitle;
   detail.status = 'not-started';
   wire.get.mockResolvedValue(detail);
   container.className = 'emlight bg-background p-4 text-foreground';
   container.style.width = '900px';
+  await page.viewport(950, 900);
   await render();
 
   const list = page.getByRole('tablist', { name: '需求步骤' });
@@ -954,7 +974,7 @@ it('shows one dependency-ordered step at a time and supports arrow-key activatio
     list
       .getByRole('tab')
       .elements()
-      .map(({ textContent }) => textContent)
+      .map((tab) => tab.getAttribute('aria-label'))
   ).toEqual([
     '需求分析',
     longTitle,
@@ -967,10 +987,23 @@ it('shows one dependency-ordered step at a time and supports arrow-key activatio
   ]);
 
   const technical = list.getByRole('tab', { name: longTitle });
+  const archiveTab = list.getByRole('tab', { name: '归档', exact: true });
+  const testTab = list.getByRole('tab', { name: '测试方案' });
   const technicalPanel = page.getByRole('tabpanel', { name: longTitle });
   const requirementPanel = page.getByRole('tabpanel', { name: '需求分析' });
   await expect.element(requirementPanel.getByRole('article', { name: '需求分析' })).toBeVisible();
   await expect.element(technicalPanel).not.toBeInTheDocument();
+  await expect.element(requirementTab.getByText('可开始')).toBeVisible();
+  await expect.element(technical).toBeDisabled();
+  await expect.element(technical.getByText('未到达')).toBeVisible();
+  await expect.element(archiveTab).toBeDisabled();
+  await expect.element(archiveTab.getByText('待生成')).toBeVisible();
+  expect(technical.element().getBoundingClientRect().x).toBe(
+    testTab.element().getBoundingClientRect().x
+  );
+  expect(list.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    requirementPanel.element().getBoundingClientRect().top
+  );
   await expect.element(page.getByText('尚未开始')).toBeVisible();
 
   container.tabIndex = -1;
@@ -991,16 +1024,50 @@ it('shows one dependency-ordered step at a time and supports arrow-key activatio
   expect(document.activeElement).toBe(requirementTab.element());
   expect(requirementTab.element().matches(':focus-visible')).toBe(true);
   await act(async () => userEvent.keyboard('{ArrowRight}'));
+  await expect.element(requirementTab).toHaveFocus();
+  await act(async () => (archiveTab.element() as HTMLButtonElement).click());
+  await expect.element(requirementTab).toHaveAttribute('aria-selected', 'true');
+  await expect.element(page.getByRole('tabpanel', { name: '归档' })).not.toBeInTheDocument();
+
+  const doc: Ref = { kind: 'requirement.doc', schemaVersion: 1, id: 'req-doc', revision: '1' };
+  const advanced = makeDetail({
+    ...state,
+    selected: { [requirement.id]: 'approved-requirement' },
+    deliveries: [
+      {
+        id: 'approved-requirement',
+        attemptId: 'requirements-attempt',
+        nodeId: requirement.id,
+        check: 'pass',
+        inputs: {},
+        outputs: { doc: [doc] },
+        report,
+        createdAt: '2026-11-29T12:00:00.000Z',
+      },
+    ],
+    artifacts: [{ ref: doc, value: {} }],
+  });
+  wire.get.mockResolvedValue({ ...advanced, nodeTitles: detail.nodeTitles, revision: 2 });
+  await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
+  await expect.element(requirementTab.getByText('交付已验证')).toBeVisible();
+  await expect.element(technical).toBeEnabled();
+  await expect.element(testTab).toBeEnabled();
+  await expect.element(list.getByRole('tab', { name: '开发计划' })).toBeDisabled();
+
+  await act(async () => userEvent.keyboard('{ArrowRight}'));
   expect(document.activeElement).toBe(technical.element());
   await expect.element(technical).toHaveAttribute('aria-selected', 'true');
   await expect.element(technicalPanel.getByText('前置：需求分析（交付）')).toBeVisible();
+  await expect
+    .element(technicalPanel.getByRole('button', { name: '开始', exact: true }))
+    .toBeVisible();
   await expect.element(requirementPanel).not.toBeInTheDocument();
   expect(page.getByRole('tabpanel').elements()).toHaveLength(1);
   expect(container.scrollWidth).toBe(container.clientWidth);
 
-  const lightSurface = getComputedStyle(
-    technical.element().firstElementChild ?? technical.element()
-  ).backgroundColor;
+  const surface = technical.element().firstElementChild;
+  if (!surface) throw new Error('Missing workflow step surface');
+  const lightSurface = getComputedStyle(surface).backgroundColor;
   const captureDir = import.meta.env.VITE_PLY_REQUIREMENT_DETAIL_CAPTURE_DIR;
   if (captureDir) {
     await page.viewport(950, 900);
@@ -1012,19 +1079,16 @@ it('shows one dependency-ordered step at a time and supports arrow-key activatio
 
   container.classList.replace('emlight', 'emdark');
   container.style.width = '540px';
-  expect(
-    getComputedStyle(technical.element().firstElementChild ?? technical.element()).backgroundColor
-  ).not.toBe(lightSurface);
+  expect(getComputedStyle(surface).backgroundColor).not.toBe(lightSurface);
   expect(container.scrollWidth).toBe(container.clientWidth);
   await act(async () => userEvent.keyboard('{Tab}'));
   expect(document.activeElement).toBe(technicalPanel.element());
   expect(technicalPanel.element().matches(':focus-visible')).toBe(true);
 
-  const archiveTab = list.getByRole('tab', { name: '归档', exact: true });
-  await act(async () => archiveTab.click());
-  const archivePanel = page.getByRole('tabpanel', { name: '归档', exact: true });
-  await expect.element(archivePanel.getByText('待生成', { exact: true })).toBeVisible();
-  await expect.element(archivePanel.getByText('前置：人工测试验收')).toBeVisible();
+  await act(async () => requirementTab.click());
+  await expect.element(requirementPanel).toBeVisible();
+  await expect.element(technicalPanel).not.toBeInTheDocument();
+  expect(wire.act).not.toHaveBeenCalled();
   if (captureDir) {
     await page.viewport(590, 900);
     await page.screenshot({
@@ -1082,15 +1146,119 @@ it('initially selects the next actionable step instead of already verified work'
   await expect.element(page.getByRole('tabpanel', { name: '技术方案', exact: true })).toBeVisible();
 });
 
-it('does not jump tabs when a selected planned step materializes during a refresh', async () => {
+it('keeps the eight default stages in one compact row at the top while the plugin page scrolls', async () => {
+  const locked = { ...createDefaultTemplate(), protocol: 1 as const };
+  const state = analysisDelivered('delivered-analysis');
+  const detail = analysisDetail(
+    {
+      ...state,
+      template: locked,
+      baseTemplate: locked,
+      artifacts: [
+        {
+          ref: analysisRef,
+          value: {
+            ...firstAnalysis,
+            markdown:
+              '# 取消未支付订单\n\n## 背景\n\n用户可以主动关闭尚未支付的订单。\n\n' +
+              '## 验收标准\n\n- 取消后释放库存预留。\n- 重复取消不会再次扣减库存。\n\n' +
+              '订单历史保留取消时间与操作记录。\n\n'.repeat(18),
+          },
+        },
+      ],
+    },
+    1
+  );
+  wire.get.mockResolvedValue({ ...detail, stage: '需求分析', nextAction: '验收需求' });
+  container.className = 'emlight bg-background text-foreground';
+  container.style.cssText = 'width: 900px; height: 500px';
+  await page.viewport(950, 550);
+  await render();
+
+  const list = page.getByRole('tablist', { name: '需求步骤' });
+  const analysisTab = list.getByRole('tab', { name: '需求分析' });
+  await expect.element(analysisTab.getByText('待验收')).toBeVisible();
+  const graph = list.element().getBoundingClientRect();
+  const tabBounds = list
+    .getByRole('tab')
+    .elements()
+    .map((tab) => tab.getBoundingClientRect());
+  expect(tabBounds).toHaveLength(8);
+  expect(graph.height).toBeLessThan(64);
+  expect(new Set(tabBounds.map(({ top }) => top)).size).toBe(1);
+  expect(tabBounds.at(-1)?.right).toBeLessThanOrEqual(container.getBoundingClientRect().right);
+  const captureDir = import.meta.env.VITE_PLY_REQUIREMENT_DETAIL_CAPTURE_DIR;
+  if (captureDir) {
+    await page.screenshot({
+      element: container,
+      path: `${captureDir}/requirement-flow-default.png`,
+    });
+  }
+
+  const scrollHost = list.element().closest('.overflow-y-auto');
+  if (!scrollHost) throw new Error('Missing workbench scroll host');
+  scrollHost.scrollTop = 160;
+  expect(scrollHost.scrollTop).toBeGreaterThan(0);
+  expect(list.element().getBoundingClientRect().top).toBe(graph.top);
+});
+
+it('allows reaching a ready but disabled plugin and inspecting history after rollback', async () => {
+  const requirement = { ...node, id: 'requirements', type: 'ply.requirements' };
+  const technical = {
+    ...node,
+    id: 'technical',
+    type: 'ply.technical-design',
+    deps: [{ nodeId: requirement.id, gate: 'accepted' as const }],
+  };
+  const plan = { ...node, deps: [{ nodeId: technical.id, gate: 'checked' as const }] };
+  const state: WorkflowState = {
+    ...initialWorkflow,
+    template: { ...template, nodes: [requirement, technical, plan] },
+    active: {},
+    attempts: [{ ...initialWorkflow.attempts[0], status: 'delivered', waiting: undefined }],
+    deliveries: [
+      {
+        id: 'historical-plan',
+        attemptId: 'attempt-1',
+        nodeId: node.id,
+        check: 'pass',
+        inputs: {},
+        outputs: {},
+        report,
+        createdAt: '2026-11-29T12:00:00.000Z',
+      },
+    ],
+  };
+  const detail = makeDetail(state);
+  detail.availableActions = workflowActionsFor(state, undefined, (id) => id !== requirement.type);
+  wire.get.mockResolvedValue(detail);
+  await render();
+
+  const requirementTab = page.getByRole('tab', { name: '需求分析' });
+  const technicalTab = page.getByRole('tab', { name: '技术方案' });
+  const planTab = page.getByRole('tab', { name: '开发计划' });
+  await expect.element(requirementTab.getByText('插件已禁用')).toBeVisible();
+  await expect.element(requirementTab).toBeEnabled();
+  await expect.element(technicalTab).toBeDisabled();
+  await expect.element(planTab.getByText('待前置交付')).toBeVisible();
+  await act(async () => requirementTab.click());
+  await act(async () => userEvent.keyboard('{ArrowRight}'));
+  await expect.element(planTab).toHaveFocus();
+  await expect.element(planTab).toHaveAttribute('aria-selected', 'true');
+  const panel = page.getByRole('tabpanel', { name: '开发计划' });
+  await expect.element(panel.getByRole('article', { name: '历史交付' })).toBeVisible();
+  expect(wire.act).not.toHaveBeenCalled();
+});
+
+it('unlocks a generated step only after its prerequisites pass, without changing the open page', async () => {
   const detail = makeDetail();
   wire.get.mockResolvedValue(detail);
   await render();
   const review = page.getByRole('tab', { name: '需求级代码审查', exact: true });
-  await act(async () => review.click());
   const reviewPanel = page.getByRole('tabpanel', { name: '需求级代码审查', exact: true });
-  await expect.element(reviewPanel.getByText('待生成', { exact: true })).toBeVisible();
-  const reviewTabElement = review.element();
+  const planTab = page.getByRole('tab', { name: '开发计划', exact: true });
+  await expect.element(review.getByText('待生成', { exact: true })).toBeVisible();
+  await expect.element(review).toBeDisabled();
 
   const reviewNode: TemplateNode = {
     ...node,
@@ -1098,17 +1266,52 @@ it('does not jump tabs when a selected planned step materializes during a refres
     id: 'generated-review',
     deps: [{ nodeId: node.id, gate: 'accepted' }],
   };
-  const updated = makeDetail({
+  const materialized: WorkflowState = {
     ...initialWorkflow,
     template: { ...template, nodes: [node, reviewNode] },
-  });
-  wire.get.mockResolvedValue({ ...updated, revision: detail.revision + 1 });
+  };
+  wire.get.mockResolvedValue({ ...makeDetail(materialized), revision: detail.revision + 1 });
   await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
+  await expect.element(review.getByText('未到达')).toBeVisible();
+  await expect.element(review).toBeDisabled();
+  await expect.element(reviewPanel).not.toBeInTheDocument();
 
+  const deliveryId = 'approved-plan';
+  const approved = makeDetail({
+    ...materialized,
+    active: {},
+    selected: { [node.id]: deliveryId },
+    deliveries: [
+      {
+        id: deliveryId,
+        attemptId: 'attempt-1',
+        nodeId: node.id,
+        check: 'pass',
+        inputs: {},
+        outputs: {},
+        report,
+        createdAt: '2026-11-29T12:00:00.000Z',
+      },
+    ],
+    decisions: [
+      {
+        ownerId: 'owner',
+        kind: 'accepted',
+        deliveryId,
+        nodeId: node.id,
+        note: '',
+        createdAt: '2026-11-29T12:00:00.000Z',
+      },
+    ],
+  });
+  wire.get.mockResolvedValue({ ...approved, revision: detail.revision + 2 });
+  await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
+  await expect.element(review).toBeEnabled();
+  await expect.element(planTab).toHaveAttribute('aria-selected', 'true');
+  await act(async () => review.click());
   await expect.element(review).toHaveAttribute('aria-selected', 'true');
   await expect.element(reviewPanel.getByText('前置：开发计划（签收）')).toBeVisible();
-  await expect.element(reviewPanel.getByText('待生成', { exact: true })).not.toBeInTheDocument();
-  expect(review.element()).toBe(reviewTabElement);
+  expect(wire.act).not.toHaveBeenCalled();
 });
 
 it('offers an export only for the selected and still-current archive', async () => {
@@ -1164,7 +1367,9 @@ it('offers an export only for the selected and still-current archive', async () 
   await act(async () => queryClient.setQueryData(['orchestration-workflow', 'req-1'], reopened));
   await expect.element(page.getByText('进行中', { exact: true })).toBeVisible();
   await expect.element(button).not.toBeInTheDocument();
-  await expect.element(page.getByText('待重新核对', { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole('tab', { name: '归档' }).getByText('待重新核对', { exact: true }))
+    .toBeVisible();
 });
 
 const analysisNode: TemplateNode = {
@@ -1219,7 +1424,7 @@ function analysisWaiting({
 }: {
   state?: WorkflowState;
   requestId: string;
-  checkpointValue: Json;
+  checkpointValue: Record<string, Json>;
   attemptId?: string;
   job?: boolean;
 }): WorkflowState {
@@ -1243,7 +1448,10 @@ function analysisWaiting({
     ],
     artifacts: [
       ...state.artifacts.filter(({ ref }) => ref.kind !== checkpoint.kind),
-      { ref: checkpoint, value: checkpointValue },
+      {
+        ref: checkpoint,
+        value: { ...checkpointValue, [job ? 'jobId' : 'formId']: requestId },
+      },
     ],
   };
 }
@@ -1276,7 +1484,25 @@ function analysisDetail(state: WorkflowState, revision: number) {
   };
 }
 
-it('renders all sections of the requirements draft when the background analysis finishes', async () => {
+async function appendToRequirementHeading(suffix: string, title = '需求草稿一') {
+  const heading = page
+    .getByRole('region', { name: '需求文档草稿' })
+    .getByRole('heading', { name: title, exact: true });
+  await act(async () => {
+    await heading.click();
+    const selection = window.getSelection();
+    if (!selection) throw new Error('无法选择需求标题');
+    const range = document.createRange();
+    range.selectNodeContents(heading.element());
+    range.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await userEvent.keyboard(suffix);
+  });
+}
+
+it('updates one read-only editor from the matching live job and unlocks the same editor for the full draft', async () => {
   const bodies = [
     '用户需要取消尚未付款的订单。',
     '只覆盖未支付订单，不涉及退款。',
@@ -1318,34 +1544,389 @@ it('renders all sections of the requirements draft when the background analysis 
   });
   wire.get.mockResolvedValue(analysisDetail(analysisWorkflow, 1));
   wire.act.mockImplementation(async () => {
-    const detail = analysisDetail(running, 2);
+    const detail = {
+      ...analysisDetail(running, 2),
+      requirementAnalysisProgress: {
+        attemptId: analysisAttempt.id,
+        jobId: 'old-job',
+        sequence: 1,
+        phase: 'writing',
+        markdown: '# 过期版本',
+      },
+    };
     wire.get.mockResolvedValue(detail);
     return detail;
   });
   await render();
 
   await act(async () => page.getByRole('button', { name: '生成需求文档' }).click());
-  await expect.element(page.getByText('正在生成需求草稿')).toBeVisible();
+  await expect.element(page.getByText('正在生成需求文档…')).toBeVisible();
   const draft = page.getByRole('region', { name: '需求文档草稿' });
-  await expect.element(draft).not.toBeInTheDocument();
+  const editor = draft.getByRole('textbox', { name: 'Markdown 正文' });
+  await expect.element(editor).toHaveAttribute('aria-readonly', 'true');
+  await expect.element(draft.getByRole('heading', { name: '过期版本' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: '中断' })).toBeVisible();
+  const editorElement = editor.element();
+  await vi.waitFor(() => expect(wire.progressSubscribe).toHaveBeenCalledOnce());
+  await act(async () =>
+    wire.progressSubscribe.mock.calls[0]?.[1].onEvent({
+      attemptId: analysisAttempt.id,
+      jobId: 'draft-job',
+      sequence: 2,
+      phase: 'writing',
+      markdown: '# 取消订单需求文档\n\n正在补写正文。',
+    })
+  );
+  await expect.element(page.getByText('正在更新需求文档')).toBeVisible();
+  await expect.element(draft.getByText('正在补写正文。')).toBeVisible();
 
   wire.get.mockResolvedValue(analysisDetail(ready, 3));
   await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
 
-  await expect.element(draft.getByRole('heading', { name: '取消订单需求文档' })).toBeVisible();
+  const clarificationDialog = page.getByRole('dialog', { name: '需求澄清' });
+  await expect.element(clarificationDialog).toBeVisible();
+  await act(async () => clarificationDialog.getByRole('button', { name: '稍后回答' }).click());
+  await expect.element(draft.getByRole('heading', { name: headings[12] })).toBeVisible();
   expect(draft.element().querySelectorAll('h2')).toHaveLength(13);
   expect(
     Array.from(draft.element().querySelectorAll('h2'), (heading) => heading.textContent)
   ).toEqual(headings);
   for (const body of bodies)
     await expect.element(draft.getByText(body, { exact: true })).toBeVisible();
-  await expect.element(page.getByRole('form', { name: '需求澄清' })).toBeVisible();
-  await expect.element(page.getByLabelText('Markdown 正文')).toHaveValue(markdown);
+  await expect.element(page.getByRole('button', { name: '回答澄清问题' })).toBeVisible();
+  await expect.element(editor).toHaveAttribute('aria-readonly', 'false');
+  expect(editor.element()).toBe(editorElement);
+  await expect.element(page.getByRole('button', { name: '中断' })).not.toBeInTheDocument();
+  const panel = page.getByRole('tabpanel', { name: '需求分析' });
+  await expect
+    .element(panel.getByRole('heading', { name: '需求分析', exact: true }))
+    .not.toBeInTheDocument();
+  await expect.element(panel.getByText('待核对草稿')).not.toBeInTheDocument();
+  await expect.element(panel.getByText('请核对需求分析')).not.toBeInTheDocument();
+  await expect.element(panel.getByText('ply.requirements@2.0.0')).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: '停止本轮' })).not.toBeInTheDocument();
   await expect.element(page.getByText(/暂未生成需求草稿/)).not.toBeInTheDocument();
   expect(wire.act.mock.calls.map(([call]) => call.action)).toEqual([
     { kind: 'start', nodeId: analysisNode.id },
   ]);
+});
+
+it.each([
+  ['中断', 'interrupt-requirement-analysis'],
+  ['结束澄清', 'finish-requirement-analysis'],
+] as const)('targets only the active analysis job when selecting %s', async (label, kind) => {
+  const running = analysisWaiting({
+    requestId: 'clarification-job',
+    checkpointValue: {
+      documentInstructions: requirementAnalysisHarness,
+      round: 1,
+      canRevise: true,
+      suggestion: firstAnalysis,
+    },
+    job: true,
+  });
+  const waiting = analysisWaiting({
+    requestId: 'draft-review',
+    checkpointValue: {
+      documentInstructions: requirementAnalysisHarness,
+      round: 2,
+      canRevise: true,
+      suggestion: firstAnalysis,
+      ...(kind === 'finish-requirement-analysis' && { clarificationEnded: true }),
+    },
+  });
+  wire.get.mockResolvedValue(analysisDetail(running, 1));
+  wire.act.mockImplementation(async () => {
+    const detail = analysisDetail(waiting, 2);
+    wire.get.mockResolvedValue(detail);
+    return detail;
+  });
+  await render();
+  await expect
+    .element(page.getByLabelText('Markdown 正文'))
+    .toHaveAttribute('aria-readonly', 'true');
+  await act(async () => page.getByRole('button', { name: label, exact: true }).click());
+  expect(wire.act.mock.calls[0]?.[0].action).toEqual({
+    kind,
+    nodeId: analysisNode.id,
+    attemptId: analysisAttempt.id,
+    requestId: 'clarification-job',
+  });
+  await expect
+    .element(page.getByLabelText('Markdown 正文'))
+    .toHaveAttribute('aria-readonly', 'false');
+  await expect.element(page.getByRole('button', { name: '开始验收' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: '中断' })).not.toBeInTheDocument();
+});
+
+it.each([true, false])(
+  'keeps the editor and composer in place until the host finishes stopping (completed draft: %s)',
+  async (hasDraft) => {
+    const checkpointValue = {
+      documentInstructions: requirementAnalysisHarness,
+      round: 1,
+      canRevise: true,
+      ...(hasDraft && { suggestion: firstAnalysis }),
+    };
+    const running = analysisWaiting({ requestId: 'analysis-job', checkpointValue, job: true });
+    const stopping: WorkflowState = {
+      ...running,
+      attempts: running.attempts.map((attempt) => ({ ...attempt, status: 'cancelling' })),
+    };
+    const stopped = analysisWaiting({
+      requestId: 'stopped-form',
+      checkpointValue: {
+        ...checkpointValue,
+        ...(!hasDraft && { draftError: '已停止生成。' }),
+      },
+    });
+    const unsubscribe = vi.fn();
+    wire.progressSubscribe.mockResolvedValue(unsubscribe);
+    wire.get.mockResolvedValue(analysisDetail(running, 1));
+    wire.act.mockImplementation(async () => {
+      const detail = analysisDetail(stopping, 2);
+      wire.get.mockResolvedValue(detail);
+      return detail;
+    });
+    await render();
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+    const prompt = page.getByRole('textbox', { name: '补充澄清' });
+    await expect.element(editor).toHaveAttribute('aria-readonly', 'true');
+    const editorNode = editor.element();
+    const promptNode = prompt.element();
+    await vi.waitFor(() => expect(wire.progressSubscribe).toHaveBeenCalledOnce());
+
+    await act(async () => page.getByRole('button', { name: '中断' }).click());
+    await expect.element(page.getByText('正在停止本轮分析…')).toBeVisible();
+    await expect.element(editor).toHaveAttribute('aria-readonly', 'true');
+    expect(editor.element()).toBe(editorNode);
+    expect(prompt.element()).toBe(promptNode);
+    await expect.element(prompt).toHaveAttribute('readonly');
+    await expect.element(page.getByRole('button', { name: '发送', exact: true })).toBeDisabled();
+    if (hasDraft) await expect.element(editor).toHaveTextContent('需求草稿一');
+    await expect.element(page.getByRole('button', { name: '中断' })).not.toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: '结束澄清' })).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce());
+    expect(wire.progressSubscribe).toHaveBeenCalledOnce();
+    expect(wire.act).toHaveBeenCalledOnce();
+
+    wire.get.mockResolvedValue(analysisDetail(stopped, 3));
+    await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
+    await expect.element(page.getByText('正在停止本轮分析…')).not.toBeInTheDocument();
+    if (hasDraft) {
+      await expect.element(editor).toHaveAttribute('aria-readonly', 'false');
+      expect(editor.element()).toBe(editorNode);
+      await expect.element(page.getByRole('button', { name: '开始验收' })).toBeVisible();
+    } else {
+      await expect.element(page.getByRole('button', { name: '重新生成草稿' })).toBeVisible();
+    }
+  }
+);
+
+it('shows the same execution dialog for startup failure and links directly to General settings', async () => {
+  wire.get.mockResolvedValue(analysisDetail(analysisWorkflow, 1));
+  wire.act.mockRejectedValue(new Error('未找到可用的 Agent。'));
+  await render();
+  const start = page.getByRole('button', { name: '生成需求文档' });
+  const dialog = page.getByRole('dialog', { name: '执行失败' });
+
+  await act(async () => start.click());
+  await expect.element(dialog).toHaveTextContent('未找到可用的 Agent。');
+  expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0);
+  await act(async () => dialog.getByRole('button', { name: '前往设置' }).click());
+  expect(wire.openModal).toHaveBeenCalledExactlyOnceWith('settingsModal', { tab: 'general' });
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(start).toBeEnabled();
+  await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
+  await expect.element(dialog).not.toBeInTheDocument();
+
+  // A genuinely new command failure with identical text is still shown once.
+  await act(async () => start.click());
+  await expect.element(dialog).toHaveTextContent('未找到可用的 Agent。');
+  expect(wire.act).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the first draft surface and deduplicates a background failure across repeated and older snapshots', async () => {
+  const checkpointValue = {
+    documentInstructions: requirementAnalysisHarness,
+    canRevise: true,
+    round: 0,
+  };
+  const running = analysisWaiting({ requestId: 'first-job', checkpointValue, job: true });
+  const failed = (id: string, requestId: string, round: number) =>
+    analysisWaiting({
+      requestId,
+      checkpointValue: {
+        ...checkpointValue,
+        round,
+        draftFailure: { id, code: 'JOB_FAILED' },
+        draftError: '需求分析超时。',
+      },
+    });
+  wire.get.mockResolvedValue(analysisDetail(running, 1));
+  await render();
+  const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+  await expect.element(editor).toHaveAttribute('aria-readonly', 'true');
+  const editorNode = editor.element();
+  const dialog = page.getByRole('dialog', { name: '执行失败' });
+  const publish = async (detail: WorkbenchDetail) => {
+    const before = wire.get.mock.calls.length;
+    wire.get.mockResolvedValue(detail);
+    await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
+    await vi.waitFor(() => expect(wire.get.mock.calls.length).toBeGreaterThan(before));
+  };
+  const firstFailure = failed('first-job', 'retained-failed-form', 1);
+  await publish(analysisDetail(firstFailure, 2));
+  await expect.element(dialog).toHaveTextContent('需求分析超时。（JOB_FAILED）');
+  await act(async () => dialog.getByRole('button', { name: '知道了' }).click());
+  await expect
+    .element(page.getByRole('tab', { name: '需求分析' }).getByText('草稿生成失败'))
+    .toBeVisible();
+  await expect.element(editor).toHaveAttribute('aria-readonly', 'true');
+  expect(editor.element()).toBe(editorNode);
+  await expect.element(page.getByRole('button', { name: '重新生成草稿' })).toBeEnabled();
+  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+
+  await publish(analysisDetail(firstFailure, 2));
+  await publish(analysisDetail(failed('first-job', 'retained-failing-saved-form', 2), 3));
+  await publish(analysisDetail(failed('stale-job', 'stale-form', 0), 1));
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(editor.element()).toBe(editorNode);
+
+  const second = analysisWaiting({
+    requestId: 'second-job',
+    checkpointValue: { ...checkpointValue, round: 3 },
+    job: true,
+  });
+  wire.act.mockImplementation(async () => {
+    const detail = analysisDetail(second, 4);
+    wire.get.mockResolvedValue(detail);
+    return detail;
+  });
+  await act(async () => page.getByRole('button', { name: '重新生成草稿' }).click());
+  expect(wire.act.mock.calls[0]?.[0].action).toMatchObject({
+    kind: 'resume',
+    requestId: 'retained-failing-saved-form',
+    value: { kind: 'retry' },
+  });
+  await publish(analysisDetail(failed('second-job', 'second-failed-form', 3), 5));
+  await expect.element(dialog).toHaveTextContent('需求分析超时。（JOB_FAILED）');
+});
+
+it('keeps edited Markdown and the clarification input after transport and background failures', async () => {
+  const checkpointValue = {
+    documentInstructions: requirementAnalysisHarness,
+    canRevise: true,
+    round: 0,
+    suggestion: firstAnalysis,
+  };
+  const initial = analysisWaiting({ requestId: 'first-form', checkpointValue });
+  const edited = '# 需求草稿一 edited\n\n原始背景';
+  const clarification = '只允许未支付订单取消。';
+  const revision = {
+    ...checkpointValue,
+    round: 1,
+    suggestion: { ...firstAnalysis, markdown: edited },
+    pendingFeedback: true,
+    feedback: clarification,
+  };
+  const running = analysisWaiting({
+    requestId: 'clarify-job',
+    checkpointValue: revision,
+    job: true,
+  });
+  const failed = analysisWaiting({
+    requestId: 'failed-clarification',
+    checkpointValue: {
+      ...revision,
+      draftFailure: { id: 'clarify-job', code: 'SCOPE_DENIED' },
+      draftError: '当前 Agent 权限不足。',
+    },
+  });
+  wire.get.mockResolvedValue(analysisDetail(initial, 1));
+  wire.act.mockRejectedValueOnce(new Error('暂时无法提交澄清。')).mockImplementation(async () => {
+    const detail = analysisDetail(running, 2);
+    wire.get.mockResolvedValue(detail);
+    return detail;
+  });
+  await render();
+  const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+  const input = page.getByRole('textbox', { name: '补充澄清' });
+  const send = page.getByRole('button', { name: '发送', exact: true });
+  const dialog = page.getByRole('dialog', { name: '执行失败' });
+  await expect.element(editor).toHaveTextContent('需求草稿一');
+  await appendToRequirementHeading(' edited');
+  const editorNode = editor.element();
+  await act(async () => input.fill(clarification));
+  await act(async () => send.click());
+
+  await expect.element(dialog).toHaveTextContent('暂时无法提交澄清。');
+  await act(async () => dialog.getByRole('button', { name: '知道了' }).click());
+  expect(editor.element()).toBe(editorNode);
+  await expect.element(editor).toHaveTextContent('需求草稿一 edited');
+  await expect.element(input).toHaveValue(clarification);
+  await act(async () => send.click());
+  await expect.element(editor).toHaveAttribute('aria-readonly', 'true');
+  expect(wire.act.mock.calls[1]?.[0].action).toMatchObject({
+    kind: 'resume',
+    requestId: 'first-form',
+    value: { kind: 'revise', feedback: clarification, markdown: edited },
+  });
+
+  wire.get.mockResolvedValue(analysisDetail(failed, 3));
+  await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
+  await expect.element(dialog).toHaveTextContent('当前 Agent 权限不足。（SCOPE_DENIED）');
+  await act(async () => dialog.getByRole('button', { name: '知道了' }).click());
+  expect(editor.element()).toBe(editorNode);
+  await expect.element(editor).toHaveTextContent('需求草稿一 edited');
+  await expect.element(input).toHaveValue(clarification);
+  await expect.element(page.getByRole('button', { name: '重新生成草稿' })).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: '开始验收' })).not.toBeInTheDocument();
+});
+
+it('does not clear local input if dispatch fails before creating a new checkpoint', async () => {
+  const initial = analysisWaiting({
+    requestId: 'existing-form',
+    checkpointValue: {
+      documentInstructions: requirementAnalysisHarness,
+      canRevise: true,
+      round: 0,
+      suggestion: firstAnalysis,
+    },
+  });
+  initial.artifacts[0].attemptId = analysisAttempt.id;
+  const failed: WorkflowState = {
+    ...initial,
+    attempts: initial.attempts.map((attempt) => ({
+      ...attempt,
+      status: 'failed',
+      waiting: undefined,
+      failure: { code: 'SCOPE_DENIED', message: '无法创建分析作业。', evidence: [] },
+    })),
+  };
+  wire.get.mockResolvedValue(analysisDetail(initial, 1));
+  wire.act.mockImplementation(async () => {
+    const detail = analysisDetail(failed, 2);
+    wire.get.mockResolvedValue(detail);
+    return detail;
+  });
+  await render();
+  const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+  const input = page.getByRole('textbox', { name: '补充澄清' });
+  await expect.element(editor).toHaveTextContent('需求草稿一');
+  await appendToRequirementHeading(' edited');
+  const editorNode = editor.element();
+  await act(async () => input.fill('仅限未支付订单。'));
+  await act(async () => page.getByRole('button', { name: '发送', exact: true }).click());
+  const dialog = page.getByRole('dialog', { name: '执行失败' });
+  await expect.element(dialog).toHaveTextContent('无法创建分析作业。');
+  await act(async () => dialog.getByRole('button', { name: '知道了' }).click());
+
+  expect(editor.element()).toBe(editorNode);
+  await expect.element(editor).toHaveTextContent('需求草稿一 edited');
+  await expect.element(editor).toHaveAttribute('aria-readonly', 'true');
+  await expect.element(input).toHaveValue('仅限未支付订单。');
+  await expect.element(page.getByRole('button', { name: '重试', exact: true })).toBeVisible();
 });
 
 it('retries an older failed draft without requesting more input', async () => {
@@ -1367,6 +1948,14 @@ it('retries an older failed draft without requesting more input', async () => {
     },
     job: true,
   });
+  failed.attempts[0].consumedEvents = [
+    {
+      kind: 'job',
+      id: 'legacy-first-job',
+      eventId: 'legacy-first-job/result',
+      value: { kind: 'runner-error', message: '隔离需求分析不能使用当前 Codex 登录。' },
+    },
+  ];
   wire.get.mockResolvedValue(analysisDetail(failed, 1));
   wire.act.mockImplementation(async () => {
     const detail = analysisDetail(running, 2);
@@ -1374,7 +1963,9 @@ it('retries an older failed draft without requesting more input', async () => {
     return detail;
   });
   await render();
-  await expect.element(page.getByRole('alert')).toHaveTextContent('不能使用当前 Codex 登录');
+  const dialog = page.getByRole('dialog', { name: '执行失败' });
+  await expect.element(dialog).toHaveTextContent('不能使用当前 Codex 登录');
+  await act(async () => dialog.getByRole('button', { name: '知道了' }).click());
   const button = page.getByRole('button', { name: '重新生成草稿' });
   await expect.element(button).toBeEnabled();
   await expect.element(page.getByLabelText('补充说明')).not.toBeInTheDocument();
@@ -1388,12 +1979,15 @@ it('retries an older failed draft without requesting more input', async () => {
       value: { kind: 'retry' },
     }),
   ]);
-  await expect.element(page.getByText('正在生成需求草稿')).toBeVisible();
+  await expect.element(page.getByText('正在生成需求文档…')).toBeVisible();
   await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
 });
 
 it('shows the first requirements draft and resumes only after all clarification answers', async () => {
-  const questions = ['谁可以取消订单？', '已支付订单能否取消？'];
+  const questions = [
+    { question: '谁可以取消订单？', options: ['下单用户', '店铺管理员'] },
+    { question: '已支付订单能否取消？', options: ['不可取消', '退款确认后可以'] },
+  ];
   const waiting = analysisWaiting({
     requestId: 'clarification',
     checkpointValue: {
@@ -1423,14 +2017,16 @@ it('shows the first requirements draft and resumes only after all clarification 
   await render();
 
   await act(async () => page.getByRole('button', { name: '生成需求文档' }).click());
-  await expect.element(page.getByRole('heading', { name: '需求草稿一' })).toBeVisible();
-  const form = page.getByRole('form', { name: '需求澄清' });
-  const continueAction = form.getByRole('button', { name: '提交回答并继续' });
+  const dialog = page.getByRole('dialog', { name: '需求澄清' });
+  const continueAction = dialog.getByRole('button', { name: '提交答复' });
+  await expect.element(dialog).toBeVisible();
+  const next = dialog.getByRole('button', { name: '下一题' });
+  await expect.element(next).toBeDisabled();
+  await act(async () => dialog.getByRole('radio', { name: '下单用户' }).click());
+  await act(async () => next.click());
+  expect(wire.act).toHaveBeenCalledOnce();
   await expect.element(continueAction).toBeDisabled();
-  await expect.element(page.getByRole('button', { name: '验收通过' })).not.toBeInTheDocument();
-  await act(async () => form.getByLabelText(/谁可以取消订单/).fill('下单用户'));
-  await expect.element(continueAction).toBeDisabled();
-  await act(async () => form.getByLabelText(/已支付订单能否取消/).fill('不可取消'));
+  await act(async () => dialog.getByRole('radio', { name: '不可取消' }).click());
   await act(async () => continueAction.click());
 
   expect(wire.act.mock.calls.map(([call]) => call.action)).toEqual([
@@ -1445,7 +2041,7 @@ it('shows the first requirements draft and resumes only after all clarification 
     },
   ]);
   await expect.element(page.getByRole('heading', { name: '已澄清需求' })).toBeVisible();
-  await expect.element(page.getByLabelText('Markdown 正文')).toHaveValue('# 已澄清需求');
+  await expect.element(page.getByLabelText('Markdown 正文')).toHaveTextContent('已澄清需求');
 });
 
 it('keeps the source-material draft visible and editable after a clarification job fails', async () => {
@@ -1469,20 +2065,20 @@ it('keeps the source-material draft visible and editable after a clarification j
   await render();
 
   const draft = page.getByRole('region', { name: '需求文档草稿' });
-  const editor = page.getByRole('form', { name: '编辑需求草稿' });
-  await expect.element(draft.getByText('根据已提供资料整理 · 尚未验收')).toBeVisible();
+  const editor = draft.getByRole('textbox', { name: 'Markdown 正文' });
+  await expect.element(draft.getByText(/根据已提供资料整理/)).not.toBeInTheDocument();
   await expect.element(draft.getByRole('heading', { name: '需求草稿一' })).toBeVisible();
   await expect.element(editor).toBeVisible();
   await expect.element(page.getByRole('alert')).toHaveTextContent('Agent 未能连接');
-  await expect.element(page.getByRole('form', { name: '需求澄清' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('textbox', { name: '澄清回答' })).not.toBeInTheDocument();
   await expect.element(editor.getByText(instruction)).not.toBeInTheDocument();
 
-  const approve = editor.getByRole('button', { name: '开始验收' });
+  const approve = page.getByRole('button', { name: '开始验收' });
   await expect.element(approve).toBeDisabled();
-  const revised = '# 更新后的取消订单需求\n\n取消后，订单显示已取消。';
-  await act(async () => editor.getByLabelText('Markdown 正文').fill(revised));
-  await expect.element(draft.getByRole('heading', { name: '更新后的取消订单需求' })).toBeVisible();
-  await act(async () => editor.getByLabelText('验收标准（每行一项）').fill('订单显示已取消'));
+  const revised = '# 需求草稿一 revised\n\n原始背景';
+  await appendToRequirementHeading(' revised');
+  await expect.element(draft.getByRole('heading', { name: '需求草稿一 revised' })).toBeVisible();
+  await act(async () => page.getByLabelText('验收标准（每行一项）').fill('订单显示已取消'));
   await act(async () => approve.click());
   expect(wire.act.mock.calls[0]?.[0].action).toMatchObject({
     kind: 'resume',
@@ -1502,7 +2098,11 @@ it('blocks approval of an outdated AI draft and allows retry without repeating c
   };
   const failed = analysisWaiting({
     requestId: 'outdated-review',
-    checkpointValue: { ...checkpointValue, draftError: '需求分析 Agent 未能连接。' },
+    checkpointValue: {
+      ...checkpointValue,
+      draftFailure: { id: 'failed-clarification-job' },
+      draftError: '需求分析 Agent 未能连接。',
+    },
   });
   const running = analysisWaiting({
     requestId: 'draft-job',
@@ -1516,10 +2116,13 @@ it('blocks approval of an outdated AI draft and allows retry without repeating c
     return detail;
   });
   await render();
+  const dialog = page.getByRole('dialog', { name: '执行失败' });
+  await expect.element(dialog).toHaveTextContent('需求分析 Agent 未能连接。');
+  await act(async () => dialog.getByRole('button', { name: '知道了' }).click());
 
   await expect.element(page.getByRole('heading', { name: '需求草稿一' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: '验收通过' })).not.toBeInTheDocument();
-  await expect.element(page.getByRole('form', { name: '需求澄清' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('textbox', { name: '澄清回答' })).not.toBeInTheDocument();
   const retry = page.getByRole('button', { name: '重新生成草稿' });
   await expect.element(retry).toBeEnabled();
   await act(async () => retry.click());
@@ -1529,7 +2132,7 @@ it('blocks approval of an outdated AI draft and allows retry without repeating c
     requestId: 'outdated-review',
     value: { kind: 'retry' },
   });
-  await expect.element(page.getByText('正在生成需求草稿')).toBeVisible();
+  await expect.element(page.getByText('正在生成需求文档…')).toBeVisible();
 });
 
 it('reports permission failures with the workflow error and offers only a retry', async () => {
@@ -1566,12 +2169,15 @@ it('reports permission failures with the workflow error and offers only a retry'
   });
   await render();
 
-  await expect.element(page.getByText('执行失败', { exact: true })).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: '执行失败' });
   await expect
-    .element(page.getByRole('alert'))
+    .element(dialog)
     .toHaveTextContent('当前权限不足，无法读取需求资料。（SCOPE_DENIED）');
-  await expect.element(page.getByLabelText('Markdown 正文')).not.toBeInTheDocument();
-  await expect.element(page.getByRole('form', { name: '需求澄清' })).not.toBeInTheDocument();
+  await act(async () => dialog.getByRole('button', { name: '知道了' }).click());
+  await expect
+    .element(page.getByLabelText('Markdown 正文'))
+    .toHaveAttribute('aria-readonly', 'true');
+  await expect.element(page.getByRole('textbox', { name: '澄清回答' })).not.toBeInTheDocument();
   for (const name of ['开始验收', '停止本轮', '回退预览', '发起新一轮变更']) {
     await expect.element(page.getByRole('button', { name })).not.toBeInTheDocument();
   }
@@ -1580,7 +2186,7 @@ it('reports permission failures with the workflow error and offers only a retry'
     { kind: 'revise', nodeId: analysisNode.id, reason: '重试首次需求分析' },
     { kind: 'start', nodeId: analysisNode.id },
   ]);
-  await expect.element(page.getByText('正在生成需求草稿')).toBeVisible();
+  await expect.element(page.getByText('正在生成需求文档…')).toBeVisible();
 });
 
 it('keeps the already accepted document readable when a prior workflow revision fails', async () => {
@@ -1604,7 +2210,9 @@ it('keeps the already accepted document readable when a prior workflow revision 
   });
   wire.get.mockResolvedValue({ ...analysisDetail(accepted, 1), strategy: 'mainline' });
   await render();
-  await expect.element(page.getByRole('alert')).toHaveTextContent('只读工具未获授权。');
+  const dialog = page.getByRole('dialog', { name: '执行失败' });
+  await expect.element(dialog).toHaveTextContent('只读工具未获授权。');
+  await act(async () => dialog.getByRole('button', { name: '知道了' }).click());
   await expect.element(page.getByRole('heading', { name: '需求草稿一' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: '下载 .md' })).toBeVisible();
   await expect
@@ -1626,7 +2234,7 @@ it('submits the edited preview for acceptance without accepting it, then accepts
       suggestion: firstAnalysis,
     },
   });
-  const edited = '# 修改后的取消订单需求';
+  const edited = '# 需求草稿一 edited\n\n原始背景';
   const delivered = analysisDelivered(analysisAttempt.id);
   delivered.artifacts[0] = { ref: analysisRef, value: { ...firstAnalysis, markdown: edited } };
   const accepted: WorkflowState = {
@@ -1652,9 +2260,9 @@ it('submits the edited preview for acceptance without accepting it, then accepts
   await render();
 
   const editor = page.getByLabelText('Markdown 正文');
-  await expect.element(editor).toHaveValue(firstAnalysis.markdown);
-  await act(async () => editor.fill(edited));
-  await expect.element(page.getByRole('heading', { name: '修改后的取消订单需求' })).toBeVisible();
+  await expect.element(editor).toHaveTextContent('需求草稿一');
+  await appendToRequirementHeading(' edited');
+  await expect.element(page.getByRole('heading', { name: '需求草稿一 edited' })).toBeVisible();
   await act(async () => page.getByRole('button', { name: '开始验收' }).click());
   expect(wire.act.mock.calls.map(([call]) => call.action)).toEqual([
     expect.objectContaining({
@@ -1664,7 +2272,9 @@ it('submits the edited preview for acceptance without accepting it, then accepts
       value: { kind: 'submit', markdown: edited, successCriteria: firstAnalysis.successCriteria },
     }),
   ]);
-  await expect.element(page.getByText('待验收', { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole('tab', { name: '需求分析' }).getByText('待验收', { exact: true }))
+    .toBeVisible();
   for (const name of ['退回此版', '回退预览', '发起新一轮变更', '停止本轮']) {
     await expect.element(page.getByRole('button', { name })).not.toBeInTheDocument();
   }
@@ -1676,10 +2286,104 @@ it('submits the edited preview for acceptance without accepting it, then accepts
     items: [{ nodeId: analysisNode.id, deliveryId: analysisDelivery.id }],
     note: '',
   });
-  await expect.element(page.getByText('已验收', { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole('tab', { name: '需求分析' }).getByText('已验收', { exact: true }))
+    .toBeVisible();
   await expect
     .element(page.getByRole('button', { name: '发起新一轮变更' }))
     .not.toBeInTheDocument();
+});
+
+it('serializes a pending auto-save and immediately accepts using its new form plus the latest edits', async () => {
+  const checkpointValue = {
+    documentInstructions: requirementAnalysisHarness,
+    canRevise: true,
+    round: 0,
+    suggestion: firstAnalysis,
+  };
+  const initial = analysisWaiting({ requestId: 'auto-form-1', checkpointValue });
+  const ack = deferred<WorkbenchDetail>();
+  const delivered = analysisDelivered(analysisAttempt.id);
+  wire.get.mockResolvedValue(analysisDetail(initial, 1));
+  wire.act.mockImplementation(async ({ action }: { action: WorkbenchAction }) => {
+    if (
+      action.kind === 'resume' &&
+      typeof action.value === 'object' &&
+      action.value &&
+      'kind' in action.value &&
+      action.value.kind === 'save'
+    ) {
+      const own = await ack.promise;
+      wire.get.mockResolvedValue(own);
+      return own;
+    }
+    const own = analysisDetail(delivered, 4);
+    wire.get.mockResolvedValue(own);
+    return own;
+  });
+  await render();
+  await appendToRequirementHeading(' first');
+  await vi.waitFor(() => expect(wire.act).toHaveBeenCalledOnce());
+  const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+  await expect.element(editor).toHaveAttribute('aria-readonly', 'false');
+  await expect.element(page.getByRole('button', { name: '保存修改' })).not.toBeInTheDocument();
+  const saving: WorkflowState = {
+    ...initial,
+    attempts: initial.attempts.map((attempt) => ({
+      ...attempt,
+      status: 'running',
+      pendingEvent: {
+        kind: 'form',
+        id: 'auto-form-1',
+        eventId: 'persisting',
+        value: { kind: 'save', markdown: '# 需求草稿一 first\n\n原始背景' },
+      },
+    })),
+  };
+  wire.get.mockResolvedValue(analysisDetail(saving, 2));
+  await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
+  await vi.waitFor(() =>
+    expect(
+      queryClient.getQueryData<WorkbenchDetail>(['orchestration-workflow', 'req-1'])?.revision
+    ).toBe(2)
+  );
+  await expect.element(editor).toHaveAttribute('aria-readonly', 'false');
+  await expect.element(editor).toHaveTextContent('需求草稿一 first');
+  await expect.element(page.getByText('正在生成需求文档…')).not.toBeInTheDocument();
+  await appendToRequirementHeading(' newer', '需求草稿一 first');
+  const criteria = page.getByLabelText('验收标准（每行一项）');
+  await act(async () => criteria.fill('连续取消只成功一次'));
+  await act(async () => page.getByRole('button', { name: '开始验收' }).click());
+  expect(wire.act).toHaveBeenCalledOnce();
+  await expect.element(editor).toHaveAttribute('aria-readonly', 'false');
+  const saved = analysisWaiting({
+    requestId: 'auto-form-2',
+    checkpointValue: {
+      ...checkpointValue,
+      round: 1,
+      suggestion: { ...firstAnalysis, markdown: '# 需求草稿一 first\n\n原始背景' },
+    },
+  });
+  await act(async () => ack.resolve(analysisDetail(saved, 3)));
+  await expect
+    .element(page.getByRole('tabpanel', { name: /需求分析/ }).getByText('待验收', { exact: true }))
+    .toBeVisible();
+  expect(wire.act.mock.calls.map(([call]) => call.action)).toEqual([
+    expect.objectContaining({
+      kind: 'resume',
+      requestId: 'auto-form-1',
+      value: { kind: 'save', markdown: '# 需求草稿一 first\n\n原始背景' },
+    }),
+    expect.objectContaining({
+      kind: 'resume',
+      requestId: 'auto-form-2',
+      value: {
+        kind: 'submit',
+        markdown: '# 需求草稿一 first newer\n\n原始背景',
+        successCriteria: ['连续取消只成功一次'],
+      },
+    }),
+  ]);
 });
 
 it('keeps a delivered draft available for acceptance retry after a transport failure', async () => {
@@ -1721,20 +2425,23 @@ it('keeps a delivered draft available for acceptance retry after a transport fai
     );
   });
   await render();
-  const manual = page.getByRole('form', { name: '编辑需求草稿' });
-  await expect.element(manual.getByLabelText('Markdown 正文')).toHaveValue(firstAnalysis.markdown);
-  await act(async () => manual.getByLabelText('Markdown 正文').fill('# 手工改稿'));
-  await act(async () => manual.getByRole('button', { name: '开始验收' }).click());
-  await expect.element(page.getByText('待验收', { exact: true })).toBeVisible();
+  await expect.element(page.getByLabelText('Markdown 正文')).toHaveTextContent('需求草稿一');
+  await appendToRequirementHeading(' updated');
+  await act(async () => page.getByRole('button', { name: '开始验收' }).click());
+  await expect
+    .element(page.getByRole('tab', { name: '需求分析' }).getByText('待验收', { exact: true }))
+    .toBeVisible();
   await act(async () => page.getByRole('button', { name: '验收通过' }).click());
-  await expect.element(page.getByRole('alert').getByText('签收暂时不可用')).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: '执行失败' });
+  await expect.element(dialog.getByText('签收暂时不可用')).toBeVisible();
+  await act(async () => dialog.getByRole('button', { name: '知道了' }).click());
   await act(async () => page.getByRole('button', { name: '验收通过' }).click());
   expect(wire.act.mock.calls.map(([call]) => call.action)).toEqual([
     expect.objectContaining({
       kind: 'resume',
       value: {
         kind: 'submit',
-        markdown: '# 手工改稿',
+        markdown: '# 需求草稿一 updated\n\n原始背景',
         successCriteria: ['同一订单只能取消一次'],
       },
     }),
@@ -1756,7 +2463,7 @@ it('shows document write failures and lets the owner retry saving without anothe
     return { ...detail, revision: 2 };
   });
   await render();
-  const error = page.getByRole('alert');
+  const error = page.getByRole('dialog', { name: '保存失败' });
   await expect.element(error.getByText('需求文档保存失败：目录不可写')).toBeVisible();
   await act(async () => error.getByRole('button', { name: '重试保存' }).click());
   await expect.element(error.getByText('需求文档保存失败：目录不可写')).not.toBeInTheDocument();

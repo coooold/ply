@@ -84,6 +84,9 @@ export const SEMANTIC_TEMPLATE = {
   'border-destructive': 'red.8',
   'border-primary': 'neutral.9',
 
+  'link-foreground': 'blue.11',
+  'focus-ring': 'blue.9',
+
   // ── Selection (blue) ──────────────────────────────────────────────────────
   selection: 'blue.6',
   'selection-foreground': 'blue.12',

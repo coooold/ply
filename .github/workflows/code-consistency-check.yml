@@ -70,6 +70,10 @@ jobs:
           pnpm --filter @ply/core rebuild node-pty
           pnpm --filter @ply/core exec node -e "require('node-pty')"
 
+      - name: Enforce themed UI colors
+        if: matrix.target == 'lint'
+        run: pnpm run lint:theme
+
       - name: Run affected ${{ matrix.name }}
         run: pnpm nx affected -t ${{ matrix.target }}
 

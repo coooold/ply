@@ -16,8 +16,10 @@ import {
   measureTerminalCell,
   type TerminalDimensions,
 } from '@core/features/terminals/api/browser/pty/pty-dimensions';
-import { buildTerminalFontFamily } from '@core/features/terminals/api/browser/pty/terminal-font';
-import { TERMINAL_FONT_SIZE_DEFAULT } from '@core/primitives/terminals/api';
+import {
+  buildTerminalFontFamily,
+  getTerminalThemeTypography,
+} from '@core/features/terminals/api/browser/pty/terminal-font';
 
 /**
  * Compute the cols/rows a PTY spawned into a pane of the given pixel size
@@ -29,9 +31,10 @@ export function computeSeededGridDimensions(
   widthPx: number,
   heightPx: number
 ): TerminalDimensions | null {
+  const defaults = getTerminalThemeTypography();
   const cell = measureTerminalCell(
-    buildTerminalFontFamily(),
-    TERMINAL_FONT_SIZE_DEFAULT,
+    buildTerminalFontFamily(undefined, defaults.fontFamily),
+    defaults.fontSize,
     TERMINAL_LINE_HEIGHT,
     TERMINAL_LETTER_SPACING
   );

@@ -42,6 +42,21 @@ describe('BoundExec', () => {
     expect(chunks.join('')).toContain('one');
   });
 
+  it('passes text through stdin and closes it without putting content in argv', async () => {
+    const args = ['-e', 'process.stdin.pipe(process.stdout)'];
+    const input = '任务正文，不走命令行';
+    const chunks: string[] = [];
+    await createBoundExec({ file: process.execPath, cwd: tmpdir() }).execStreaming(
+      args,
+      (chunk) => {
+        chunks.push(chunk);
+      },
+      { stdin: input }
+    );
+    expect(chunks.join('')).toBe(input);
+    expect(spawn).toHaveBeenLastCalledWith(process.execPath, args, expect.anything());
+  });
+
   it.skipIf(process.platform === 'win32')(
     'does not report a process killed by a signal as success',
     async () => {

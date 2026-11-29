@@ -1,14 +1,13 @@
 import { Button } from '@ply/ui/react/primitives';
 import { motion, type Variants } from 'framer-motion';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import IconLight from '@/assets/images/ply/icon-light.png';
 import YTBanner from '@/assets/images/ytbanner.webp';
 import { useAppSettingsKey } from '@core/features/settings/api/browser/use-app-settings-key';
 import { confirmCommand } from '@core/features/workbench/contributions/commands';
+import { PLY_MARK_PATH } from '@core/primitives/app-identity/browser/ply-logo';
 import { detectPlatformContext, resolveEffectiveChord } from '@core/primitives/keybindings/api';
 import { useChordKeydown } from '@core/primitives/keybindings/browser';
 import { BoundShortcut } from '@core/primitives/keybindings/browser/shortcut';
-import { useTheme } from '@core/primitives/theme/browser';
 
 const SHORTCUT_PRESS_DURATION_MS = 120;
 
@@ -17,7 +16,6 @@ interface WelcomeScreenProps {
 }
 
 export function WelcomeScreen({ onGetStarted }: WelcomeScreenProps) {
-  const { effectiveTheme } = useTheme();
   const { value: keyboard } = useAppSettingsKey('keyboard');
   const confirmHotkey = confirmCommand.keybinding
     ? resolveEffectiveChord(confirmCommand.keybinding, keyboard ?? {}, detectPlatformContext())
@@ -89,15 +87,14 @@ export function WelcomeScreen({ onGetStarted }: WelcomeScreenProps) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-background">
       <div className="absolute right-0 bottom-0 left-0 h-3/5">
         <div
-          className="absolute inset-0 opacity-40"
+          aria-hidden="true"
+          className="absolute inset-0 bg-foreground-passive opacity-40"
           style={{
-            backgroundImage: `url(${YTBanner})`,
-            backgroundSize: 'cover',
-            backgroundPosition: 'center top',
-            maskImage:
-              'linear-gradient(to bottom, transparent 0%, transparent 30%, rgba(0,0,0,0.4) 60%, rgba(0,0,0,0.8) 100%)',
-            WebkitMaskImage:
-              'linear-gradient(to bottom, transparent 0%, transparent 30%, rgba(0,0,0,0.4) 60%, rgba(0,0,0,0.8) 100%)',
+            maskImage: `url(${YTBanner}), linear-gradient(to bottom, transparent 30%, currentColor)`,
+            maskSize: 'cover, 100% 100%',
+            maskPosition: 'center top',
+            maskMode: 'luminance, alpha',
+            maskComposite: 'intersect',
           }}
         />
       </div>
@@ -109,10 +106,16 @@ export function WelcomeScreen({ onGetStarted }: WelcomeScreenProps) {
         animate="visible"
       >
         <motion.div
-          className="rounded-md border border-border/40 bg-white p-1.5 shadow-lg ring-1 shadow-black/5 ring-black/5"
+          className="rounded-md border border-border/40 bg-background-1 p-1.5 shadow-lg ring-1 ring-border/30"
           variants={itemVariants}
         >
-          <img src={IconLight} alt="ply" className="h-12 w-12 rounded-sm" />
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 104 75"
+            className="size-12 fill-current text-foreground"
+          >
+            <path d={PLY_MARK_PATH} />
+          </svg>
         </motion.div>
 
         <motion.h1
@@ -133,14 +136,7 @@ export function WelcomeScreen({ onGetStarted }: WelcomeScreenProps) {
               isShortcutPressed ? 'scale-[0.97]' : ''
             }`}
           >
-            <Button
-              variant="primary"
-              onClick={handleGetStarted}
-              size="sm"
-              className={
-                effectiveTheme === 'emdark' ? 'bg-gray-200 text-gray-900 hover:bg-gray-300' : ''
-              }
-            >
+            <Button variant="primary" onClick={handleGetStarted} size="sm">
               <span className="flex items-center gap-2">
                 开始使用
                 <BoundShortcut command="app.confirm" variant="keycaps" />

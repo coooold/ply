@@ -14,12 +14,12 @@ export const debugOverlay = style({
 
 /** Debug overlay in OK state — faint green outline. */
 export const debugOk = style({
-  outlineColor: 'rgba(52, 211, 153, 0.5)', // emerald-400/50
+  outlineColor: 'var(--em-foreground-success)',
 });
 
 /** Debug overlay in mismatch state — red outline. */
 export const debugMismatch = style({
-  outlineColor: 'rgba(239, 68, 68, 0.8)', // red-500/80
+  outlineColor: 'var(--em-foreground-error)',
 });
 
 /** Debug label chip — dark background, small monospace text. */
@@ -27,12 +27,12 @@ export const debugLabel = style({
   position: 'absolute',
   top: 0,
   left: 0,
-  background: 'rgba(0,0,0,0.7)',
+  background: 'var(--em-background)',
   paddingLeft: '4px',
   paddingRight: '4px',
-  fontSize: '9px',
+  fontSize: 'var(--em-text-micro)',
   lineHeight: 'tight',
-  color: '#fff',
+  color: 'var(--em-foreground)',
 });
 
 /** Debug mismatch text — red. */

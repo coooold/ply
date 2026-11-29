@@ -10,6 +10,13 @@
  *   3. Hybrid     — some scales generated, some explicit (e.g. branded accent)
  */
 
+import { integrationColors } from '../themes/integrations';
+import {
+  resolveTypography,
+  typographyCss,
+  type ThemeTypography,
+  type ThemeTypographyInput,
+} from '../themes/typography';
 import { SCALE_NAMES } from './contract/roles';
 import type {
   HueScaleName,
@@ -43,6 +50,7 @@ export interface ThemeInput {
   label: string;
   /** Polarity determines APCA target direction and L-curve orientation. */
   polarity: Polarity;
+  typography?: ThemeTypographyInput;
 
   // ── Palette hue seeds ──────────────────────────────────────────────────────
   /** Accent hue: the primary (swappable) brand color. Angle (0–360) or CSS/hex string. */
@@ -115,6 +123,7 @@ export interface ResolvedTheme {
   selector: string;
   scales: Scales;
   surfaces: Surfaces;
+  typography: ThemeTypography;
   /**
    * Fully resolved CSS custom property map. Includes palette vars
    * (--neutral-1..12 etc.), surface vars, semantic vars, and syntax
@@ -221,5 +230,10 @@ export function defineTheme(input: ThemeInput): ResolvedTheme {
   const syntaxInput: SyntaxThemeInput = input.syntax ?? { generate: true };
   Object.assign(cssVars, generateSyntaxVars(scales, polarity, syntaxInput));
 
-  return { id, label, polarity, selector, scales, surfaces, cssVars };
+  // 6. Shared canvas integrations and the theme's typography.
+  Object.assign(cssVars, integrationColors(cssVars, polarity));
+  const typography = resolveTypography(input.typography);
+  Object.assign(cssVars, typographyCss(typography));
+
+  return { id, label, polarity, selector, scales, surfaces, typography, cssVars };
 }

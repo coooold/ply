@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { app, BrowserWindow, shell } from 'electron';
 import { clearBootFailureMarker } from '@main/bootstrap/core/boot-guard';
 import { getLogFilePath } from '@main/host/file-logger';
+import { getWindowTheme } from '@main/host/window-theme';
 import { log } from '@main/lib/logger';
 import { injectBootstrap, type RecoveryState } from './recovery-bootstrap';
 import recoveryHtmlTemplate from './recovery.html?raw';
@@ -75,7 +76,26 @@ export async function showRecoveryWindow(options: RecoveryWindowOptions): Promis
 
   // Inject the initial state synchronously so the page renders immediately
   // without any async round-trip.
-  const html = injectBootstrap(recoveryHtmlTemplate, buildState());
+  const { background, cssVars, polarity, typography } = getWindowTheme();
+  // The recovery page is isolated and has no renderer stylesheet. Inject the
+  // same trusted build-time token values, not the app bundle or user data.
+  const style = Object.entries({
+    ...cssVars,
+    '--font-sans': typography.sansFamily,
+    '--font-mono': typography.monoFamily,
+    ...Object.fromEntries(
+      Object.entries(typography.sizes).map(([role, size]) => [`--text-${role}`, `${size}px`])
+    ),
+  })
+    .map(([name, value]) => `${name}:${value};`)
+    .join('');
+  const html = injectBootstrap(
+    recoveryHtmlTemplate.replace(
+      '__RECOVERY_THEME__',
+      () => `:root{color-scheme:${polarity};${style}}`
+    ),
+    buildState()
+  );
 
   const window = new BrowserWindow({
     width: 560,
@@ -83,6 +103,7 @@ export async function showRecoveryWindow(options: RecoveryWindowOptions): Promis
     minWidth: 440,
     minHeight: 380,
     title: 'ply Recovery',
+    backgroundColor: background,
     show: false,
     autoHideMenuBar: true,
     webPreferences: {

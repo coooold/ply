@@ -391,7 +391,7 @@ export function WorkbenchRequirementHeader({
         <span className="shrink-0 text-sm text-foreground-passive" aria-hidden>
           /
         </span>
-        <h2 className="relative max-w-56 min-w-0">{title}</h2>
+        <h2 className="relative min-w-0">{title}</h2>
         <span
           data-status={detail.status}
           className="shrink-0 rounded-sm bg-background-secondary-2 px-2 py-0.5 text-xs font-medium data-[status=archived]:bg-background-success"

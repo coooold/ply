@@ -1,4 +1,10 @@
-const TERMINAL_FONT_FALLBACKS = ['Menlo', 'Monaco', 'Consolas', 'monospace'];
+import { getResolvedTheme } from '@ply/theme/resolved';
+import { getActiveTerminalThemeId } from './terminal-theme';
+
+export function getTerminalThemeTypography() {
+  const { typography } = getResolvedTheme(getActiveTerminalThemeId());
+  return { fontFamily: typography.terminalFamily, fontSize: typography.terminalSize };
+}
 
 const CSS_GENERIC_FAMILIES = new Set([
   'serif',
@@ -49,11 +55,15 @@ const splitFontFamilies = (fontFamily: string) => {
   return families.filter(Boolean);
 };
 
-export const buildTerminalFontFamily = (fontFamily?: string) => {
+export const buildTerminalFontFamily = (
+  fontFamily?: string,
+  fallback = getTerminalThemeTypography().fontFamily
+) => {
   const customFontFamily = fontFamily?.trim();
+  const fallbacks = splitFontFamilies(fallback);
   const families = customFontFamily
-    ? [...splitFontFamilies(customFontFamily), ...TERMINAL_FONT_FALLBACKS]
-    : TERMINAL_FONT_FALLBACKS;
+    ? [...splitFontFamilies(customFontFamily), ...fallbacks]
+    : fallbacks;
 
   return Array.from(new Set(families.map(quoteFontFamily).filter(Boolean))).join(', ');
 };
