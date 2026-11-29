@@ -201,7 +201,7 @@ merging the PR.
 4. Commit using Conventional Commits:
 
 ```text
-fix(opencode): change initialPromptFlag from -p to --prompt for TUI
+fix(codex): handle missing sessions during ACP resume
 feat(docs): add changelog tab with GitHub releases integration
 ```
 

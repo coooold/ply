@@ -6,6 +6,7 @@ import {
   sessionMcpServerSchema,
   sessionStateSchema,
   terminalStateSchema,
+  type AcpInputDecision,
   type AcpRuntimeError,
   type AcpSessionStartMode,
   type PromptInput,
@@ -278,6 +279,14 @@ export class AcpLiveSession {
       conversationId: this.conversationId,
       requestId,
       optionId,
+    });
+  }
+
+  resolveInputRequest(requestId: string, decision: AcpInputDecision) {
+    return this.client.resolveInputRequest({
+      conversationId: this.conversationId,
+      requestId,
+      ...decision,
     });
   }
 

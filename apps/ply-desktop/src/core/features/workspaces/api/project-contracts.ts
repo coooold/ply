@@ -46,6 +46,9 @@ export const projectWorkspacesContract = defineContract({
     input: z.object({
       projectId: z.string(),
       paths: z.array(z.string()),
+      expectedWorkspaces: z
+        .array(z.object({ path: z.string(), workspaceId: z.string().nullable() }))
+        .optional(),
       deleteConversations: z.boolean().optional(),
     }),
     output: z.custom<ProjectWorkspaceActionSummary>(),

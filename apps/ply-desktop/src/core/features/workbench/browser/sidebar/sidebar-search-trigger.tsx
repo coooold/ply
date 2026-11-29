@@ -9,7 +9,7 @@ import {
   useViewParams,
   useWorkspaceSlots,
 } from '@core/primitives/navigation/browser/navigation-hooks';
-import { SidebarMenuButton } from './sidebar-primitives';
+import { SidebarFooterButton } from './sidebar-primitives';
 
 export const SidebarSearchTrigger = observer(function SidebarSearchTrigger() {
   const openCommandPalette = useOpenModal('commandPaletteModal');
@@ -31,8 +31,8 @@ export const SidebarSearchTrigger = observer(function SidebarSearchTrigger() {
       : undefined;
 
   return (
-    <SidebarMenuButton
-      isActive={false}
+    <SidebarFooterButton
+      label="搜索"
       onClick={() => {
         void openCommandPalette({
           projectId: currentProjectId,
@@ -40,14 +40,9 @@ export const SidebarSearchTrigger = observer(function SidebarSearchTrigger() {
           workspaceId: currentWorkspaceId,
         });
       }}
-      aria-label="搜索"
-      className="w-full justify-between"
+      shortcut={<BoundShortcut command="app.commandPalette" variant="keycaps" />}
     >
-      <span className="flex min-w-0 items-center gap-2">
-        <Search className="h-5 w-5 shrink-0 sm:h-4 sm:w-4" />
-        <span className="truncate">搜索…</span>
-      </span>
-      <BoundShortcut command="app.commandPalette" variant="keycaps" />
-    </SidebarMenuButton>
+      <Search aria-hidden="true" className="size-4" />
+    </SidebarFooterButton>
   );
 });

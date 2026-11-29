@@ -1,6 +1,10 @@
 import type { HostDependencyView } from '@ply/core/services/host-dependencies/node';
 import { describe, expect, it } from 'vitest';
-import { buildAgentMetadataList, toAgentInstallationStatus } from './agent-payload-builder';
+import {
+  buildAgentMetadataList,
+  buildAgentPayload,
+  toAgentInstallationStatus,
+} from './agent-payload-builder';
 
 describe('toAgentInstallationStatus', () => {
   it('maps host install options into the renderer status payload', () => {
@@ -35,10 +39,18 @@ describe('toAgentInstallationStatus', () => {
 });
 
 describe('buildAgentMetadataList', () => {
+  it('advertises only Codex and Claude Code', () => {
+    expect(buildAgentMetadataList().map(({ id }) => id)).toEqual(['codex', 'claude']);
+  });
+
   it('copies provider trust capabilities into renderer metadata', () => {
     const claude = buildAgentMetadataList().find((agent) => agent.id === 'claude');
 
     expect(claude?.capabilities.auth).toEqual({ kind: 'none' });
     expect(claude?.capabilities.trust).toEqual({ kind: 'supported' });
   });
+});
+
+it('does not load settings for a removed provider', async () => {
+  await expect(buildAgentPayload({} as never, 'opencode')).resolves.toBeNull();
 });

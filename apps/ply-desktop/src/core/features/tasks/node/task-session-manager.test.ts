@@ -29,7 +29,7 @@ const dependencies = {
 } as never;
 
 function makeTask(taskId = 'task-1') {
-  const conversations = { detachAll: vi.fn(), destroyAll: vi.fn() };
+  const conversations = { destroyAll: vi.fn() };
   const task = { taskId, conversations } as unknown as TaskProvider;
   return { task, conversations };
 }
@@ -41,16 +41,15 @@ describe('executeTeardown', () => {
 
   it('detaches sessions without submitting a workspace lifecycle operation', async () => {
     const { task, conversations } = makeTask();
-    await executeTeardown(dependencies, task, 'workspace-1', 'detach');
+    await executeTeardown(task, 'detach');
 
-    expect(conversations.detachAll).toHaveBeenCalledOnce();
     expect(conversations.destroyAll).not.toHaveBeenCalled();
     expect(deactivateParticipants).not.toHaveBeenCalled();
   });
 
   it('terminates sessions and deactivates desktop participants', async () => {
     const { task, conversations } = makeTask();
-    await executeTeardown(dependencies, task, 'workspace-1', 'terminate');
+    await executeTeardown(task, 'terminate');
 
     expect(conversations.destroyAll).toHaveBeenCalledOnce();
     expect(deactivateParticipants).not.toHaveBeenCalled();
@@ -58,7 +57,7 @@ describe('executeTeardown', () => {
 
   it('reaps archive sessions while keeping workspace lifecycle out of the session plane', async () => {
     const { task, conversations } = makeTask();
-    await executeTeardown(dependencies, task, 'workspace-1', 'archive');
+    await executeTeardown(task, 'archive');
 
     expect(conversations.destroyAll).toHaveBeenCalledOnce();
     expect(deactivateParticipants).not.toHaveBeenCalled();

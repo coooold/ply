@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import { noopLogger, type Logger } from '@ply/shared/logger';
 import { systemClock, type Clock } from '@ply/shared/scheduling';
 import { nativePathIdentityKey } from '#primitives/path/api';
@@ -57,6 +58,8 @@ export type RegistryScannerDeps = {
   /** The owning runtime's git context: the idle gate and the observe defaults' exec. */
   git: RegistryGitContext;
   observe?: RegistryScannerObserve;
+  /** Host-reserved workspace paths are not discovered or offered to clients. */
+  isPrivateWorktree?: (path: string) => Promise<boolean>;
   clock?: Clock;
   logger?: Logger;
 };
@@ -75,6 +78,7 @@ export class RegistryScanner {
   private readonly landing: ScanLanding;
   private readonly git: RegistryGitContext;
   private readonly observe: RegistryScannerObserve;
+  private readonly isPrivateWorktree: (path: string) => Promise<boolean>;
   private readonly clock: Clock;
   private readonly logger: Logger;
   /**
@@ -90,6 +94,7 @@ export class RegistryScanner {
   constructor(landing: ScanLanding, deps: RegistryScannerDeps) {
     this.landing = landing;
     this.git = deps.git;
+    this.isPrivateWorktree = deps.isPrivateWorktree ?? (async () => false);
     this.observe = deps.observe ?? {
       full: (workspacePath, listing, options) =>
         observeWorkspaceGit(deps.git, workspacePath, listing, options),
@@ -267,6 +272,7 @@ export class RegistryScanner {
     for (const listing of listings) {
       if (listing.isMain) continue;
       const canonicalPath = await realpathSafe(listing.path);
+      if (await this.isPrivateWorktree(canonicalPath)) continue;
       if (!(await isDirectory(canonicalPath))) {
         // Prunable admin debris without a directory: nothing to track.
         continue;
@@ -440,4 +446,38 @@ async function realpathSafe(target: string): Promise<string> {
   } catch {
     return target;
   }
+}
+
+/** Only the owning host sets the private root. Compare filesystem identities, not
+ * string prefixes, and resolve existing ancestors of not-yet-created paths. */
+export function createPrivateWorktreeGuard(configuredRoot?: string) {
+  const root =
+    configuredRoot && path.isAbsolute(configuredRoot) ? path.resolve(configuredRoot) : null;
+  const matches = (candidate: string, base: string) => {
+    const key = nativePathIdentityKey(base);
+    for (let current = candidate; ; current = path.dirname(current)) {
+      if (nativePathIdentityKey(current) === key) return true;
+      if (path.dirname(current) === current) return false;
+    }
+  };
+  return async (input: string): Promise<boolean> => {
+    if (!root || !path.isAbsolute(input)) return false;
+    const candidate = path.resolve(input);
+    // Reject the configured spelling too, including a missing or replaced root.
+    if (matches(candidate, root)) return true;
+    const canonicalRoot = await realpathSafe(root);
+    const suffix: string[] = [];
+    let current = candidate;
+    for (;;) {
+      try {
+        const existing = await fs.realpath(current);
+        return matches(path.join(existing, ...suffix.reverse()), canonicalRoot);
+      } catch {
+        const parent = path.dirname(current);
+        if (parent === current) return false;
+        suffix.push(path.basename(current));
+        current = parent;
+      }
+    }
+  };
 }

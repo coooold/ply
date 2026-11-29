@@ -55,7 +55,7 @@ describe('usePtyPaneResize', () => {
   // against a grid that reflowed underneath it (#2985).
   it('publishes no dims and resizes nothing before a terminal calibrates', () => {
     const resize = vi.fn();
-    pty = new FrontendPty('pane-resize-uncalibrated', undefined, undefined, undefined, {
+    pty = new FrontendPty('pane-resize-uncalibrated', undefined, undefined, {
       connect: () => () => {},
       resize,
     });
@@ -72,7 +72,7 @@ describe('usePtyPaneResize', () => {
 
   it('resizes the terminal and its PTY together on first calibration', () => {
     const resize = vi.fn();
-    pty = new FrontendPty('pane-resize-calibrated', undefined, undefined, undefined, {
+    pty = new FrontendPty('pane-resize-calibrated', undefined, undefined, {
       connect: () => () => {},
       resize,
     });
@@ -103,7 +103,7 @@ describe('PtyPane remount', () => {
   // on its own.
   it('never resizes xterm without its PTY when the terminal is mounted again', async () => {
     const backend: Array<[number, number]> = [];
-    pty = new FrontendPty('pane-resize-remount', undefined, undefined, undefined, {
+    pty = new FrontendPty('pane-resize-remount', undefined, undefined, {
       connect: () => () => {},
       resize: (cols, rows) => backend.push([cols, rows]),
     });

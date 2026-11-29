@@ -4,15 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyProviderSettings, type ProviderSettingsSnapshot } from '../api/provider-settings';
 import { CreateConversationModal } from './create-conversation-modal';
 
-// Representative Wire payloads: browser code receives metadata, not Node plugin behaviors.
-const modelOptions = {
-  claude: { 'opus[1m]': { name: 'Opus 5.5' }, haiku: { name: 'Haiku 4.5' } },
-  codex: { 'gpt-6-sol': { name: '6 Sol' }, 'gpt-6-luna': { name: '6 Luna' } },
-};
-
 const mocks = vi.hoisted(() => ({
   providerId: 'claude',
-  useChatUi: false,
   preferences: null as ProviderSettingsSnapshot | null,
   createConversation: vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined),
   complete: vi.fn(),
@@ -20,23 +13,8 @@ const mocks = vi.hoisted(() => ({
   confirm: vi.fn((_props: { onClick(): void }) => null),
 }));
 
-vi.mock('@core/features/agents/api/browser/use-agents', () => ({
-  useAgents: () => ({
-    data: Object.entries(modelOptions).map(([id, options]) => ({
-      id,
-      capabilities: {
-        models: { kind: 'selectable', modelOptions: options },
-        acp: { kind: 'supported' },
-        autoApprove: { kind: 'supported' },
-      },
-    })),
-  }),
-}));
 vi.mock('@core/features/agents/contributions/browser/agent-selector', () => ({
   AgentSelector: () => null,
-}));
-vi.mock('@core/features/conversations/contributions/browser/conversation-transport-toggle', () => ({
-  ConversationTransportToggle: () => null,
 }));
 vi.mock('@core/features/conversations/api/browser/stores/conversation-registry', () => ({
   conversationRegistry: {
@@ -45,6 +23,9 @@ vi.mock('@core/features/conversations/api/browser/stores/conversation-registry',
 }));
 vi.mock('@core/features/conversations/api/browser/use-effective-provider', () => ({
   useEffectiveProvider: () => ({ providerId: mocks.providerId, createDisabled: false }),
+}));
+vi.mock('@core/features/projects/api/browser/stores/project-selectors', () => ({
+  getProjectSshConnectionId: () => undefined,
 }));
 vi.mock('@core/manifests/browser/project-availability-ui', () => ({
   projectAvailabilityUi: { getLiveActionDisabledReason: () => null },
@@ -57,15 +38,7 @@ vi.mock('@core/primitives/modals/react/use-close-guard', () => ({
 }));
 vi.mock('@core/features/conversations/api/browser/provider-preferences', () => ({
   readProviderSettings: async () => mocks.preferences,
-}));
-vi.mock('@core/features/conversations/api/browser/use-conversation-launch-settings', () => ({
-  useConversationLaunchSettings: () => ({
-    ready: true,
-    useChatUi: mocks.useChatUi,
-    autoApprove: false,
-    setUseChatUi: vi.fn(),
-    setAutoApprove: vi.fn(),
-  }),
+  useProviderSettings: () => ({ ready: true }),
 }));
 vi.mock('@core/primitives/keybindings/browser/confirm-button', () => ({
   ConfirmButton: mocks.confirm,
@@ -88,7 +61,6 @@ vi.mock('@ply/ui/react/primitives', () => {
 
 beforeEach(() => {
   mocks.providerId = 'claude';
-  mocks.useChatUi = true;
   mocks.preferences = structuredClone(emptyProviderSettings);
   vi.clearAllMocks();
 });
@@ -110,24 +82,10 @@ describe('conversation creation settings', () => {
     mocks.preferences!.acp.options = options;
     await createConversation();
     expect(mocks.select).not.toHaveBeenCalled();
-    expect(mocks.createConversation).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'acp', options })
-    );
+    expect(mocks.createConversation).toHaveBeenCalledWith(expect.objectContaining({ options }));
   });
   it('starts without provider overrides when nothing was selected', async () => {
     await createConversation();
-    expect(mocks.createConversation).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'acp', options: {} })
-    );
-  });
-  it('leaves native CLI model selection to the CLI when creating a TUI conversation', async () => {
-    mocks.useChatUi = false;
-    mocks.preferences!.acp.options = { model: 'chat-only' };
-    await createConversation();
-    expect(mocks.select).not.toHaveBeenCalled();
-    const input = mocks.createConversation.mock.calls[0]?.[0] as { options?: unknown };
-    expect(input).toMatchObject({ type: 'pty' });
-    expect(input).not.toHaveProperty('model');
-    expect(input.options).toBeUndefined();
+    expect(mocks.createConversation).toHaveBeenCalledWith(expect.objectContaining({ options: {} }));
   });
 });

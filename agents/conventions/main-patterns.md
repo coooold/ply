@@ -121,6 +121,4 @@ with `planExecutableLaunch` (`packages/core/src/primitives/exec/node/`).
 - Spawn every background child with `windowsHide: true`. ply has no console on Windows, so a
   console program (git, `where`, cmd.exe running a `.cmd` shim) spawned without it gets its own
   console window, which Windows 11 shows as a Windows Terminal tab.
-- Only launches of user-facing apps (open-in editors, external terminals) omit the flag, because
-  hiding also applies to the launched app's first window.
 - Interactive terminals and agent TUIs use the PTY plane instead (see `agents/risky-areas/pty.md`).

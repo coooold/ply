@@ -26,7 +26,11 @@ function requestExternalLinkOpen(url: string) {
  * `rendererUrl` is the URL the main window was loaded from; only navigations to that origin
  * stay in-window. Local dev servers on other localhost ports are external links like any other.
  */
-export function registerExternalLinkHandlers(win: BrowserWindow, rendererUrl: string) {
+export function registerExternalLinkHandlers(
+  win: BrowserWindow,
+  rendererUrl: string,
+  options: { lockToRenderer?: boolean } = {}
+) {
   const wc = win.webContents;
 
   // Handle window.open and target="_blank"
@@ -35,7 +39,7 @@ export function registerExternalLinkHandlers(win: BrowserWindow, rendererUrl: st
       requestExternalLinkOpen(url);
       return { action: 'deny' };
     }
-    return { action: 'allow' };
+    return { action: options.lockToRenderer ? 'deny' : 'allow' };
   });
 
   // Intercept navigations that would leave the app
@@ -43,6 +47,13 @@ export function registerExternalLinkHandlers(win: BrowserWindow, rendererUrl: st
     if (!isInternalAppUrl(url, rendererUrl) && /^https?:\/\//i.test(url)) {
       event.preventDefault();
       requestExternalLinkOpen(url);
+    } else if (options.lockToRenderer && url !== rendererUrl) {
+      event.preventDefault();
     }
   });
+  if (options.lockToRenderer) {
+    wc.on('will-redirect', (event, url) => {
+      if (url !== rendererUrl) event.preventDefault();
+    });
+  }
 }

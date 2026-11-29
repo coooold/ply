@@ -163,7 +163,12 @@ describe('WorkspaceLayout window resize', () => {
     layoutContext.current = {
       isLeftOpen: true,
       isZenActive: false,
+      openLeftToolWindows: new Set(['requirements', 'projects', 'files']),
+      collapsedLeftToolWindows: new Set(),
+      toggleLeftToolWindowCollapsed: vi.fn(),
       toggleLeftSidebar,
+      toggleLeftToolWindow: vi.fn(),
+      showLeftToolWindow: vi.fn(),
       toggleZenMode: vi.fn(),
       layoutStorage: storage,
     };

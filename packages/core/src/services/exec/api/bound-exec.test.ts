@@ -32,7 +32,7 @@ describe('BoundExec', () => {
     const chunks: string[] = [];
 
     await createBoundExec({ file: process.execPath, cwd }).execStreaming(
-      ['-e', "console.log('one'); console.log('two');"],
+      ['-e', "console.log('one'); setTimeout(() => console.log('two'), 10_000);"],
       (chunk) => {
         chunks.push(chunk);
         return false;
@@ -41,6 +41,21 @@ describe('BoundExec', () => {
 
     expect(chunks.join('')).toContain('one');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not report a process killed by a signal as success',
+    async () => {
+      await expect(
+        createBoundExec({ file: process.execPath, cwd: tmpdir() }).exec([
+          '-e',
+          "process.kill(process.pid, 'SIGTERM');",
+        ])
+      ).rejects.toMatchObject({
+        exitCode: null,
+        message: expect.stringContaining('Terminated by SIGTERM'),
+      });
+    }
+  );
 
   it('opens a piped child with the bound cwd and environment', async () => {
     const cwd = await mkdtemp(path.join(tmpdir(), 'emdash-shared-exec-spawn-'));

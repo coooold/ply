@@ -1,6 +1,7 @@
 import type { Result, Unsubscribe } from '@ply/shared';
 import { ok } from '@ply/shared';
 import type {
+  AcpInputRequest,
   AcpPermissionRequest,
   AcpRuntimeError,
   PromptInput,
@@ -47,6 +48,7 @@ export interface SessionMachineState {
   readonly conversationId: string;
   readonly phase: SessionPhase;
   readonly pendingPermissions: readonly AcpPermissionRequest[];
+  readonly pendingInputRequests: readonly AcpInputRequest[];
   readonly lastStopReason: StopReason | null;
   readonly lastTurnErrored: boolean;
   readonly nextTurnIndex: number;
@@ -60,6 +62,7 @@ export function initialMachineState(conversationId: string): SessionMachineState
     conversationId,
     phase: { kind: 'starting' },
     pendingPermissions: [],
+    pendingInputRequests: [],
     lastStopReason: null,
     lastTurnErrored: false,
     nextTurnIndex: 0,
@@ -95,6 +98,8 @@ export type DomainEvent =
   | { type: 'CancellationRequested' }
   | { type: 'PermissionRequested'; request: AcpPermissionRequest }
   | { type: 'PermissionResolved'; requestId: string }
+  | { type: 'InputRequestOpened'; request: AcpInputRequest }
+  | { type: 'InputRequestResolved'; requestId: string }
   | { type: 'ProcessClosed'; exitCode: number | null };
 
 export type TurnOutcome = { kind: 'stopped'; stopReason: StopReason } | { kind: 'errored' };
@@ -103,6 +108,7 @@ export type Effect =
   | { type: 'state' }
   | { type: 'permissionRequest'; request: AcpPermissionRequest }
   | { type: 'permissionResolved'; requestId: string; cancelled: boolean }
+  | { type: 'cancelInputRequests' }
   | { type: 'closed'; exitCode: number | null }
   | { type: 'agentEvent'; phase: 'start' | 'stop' | 'error' }
   | { type: 'settleAgents'; scope: 'turn' | 'all'; status: 'completed' | 'failed' }
@@ -120,7 +126,8 @@ export function decide(
         s.phase.kind === 'working' ||
         s.phase.kind === 'cancelling' ||
         s.agentTurnActive ||
-        s.backgroundAgentCount > 0
+        s.backgroundAgentCount > 0 ||
+        s.pendingInputRequests.length > 0
       ) {
         return ok([{ type: 'PromptQueued', prompt: cmd.prompt }]);
       }
@@ -133,7 +140,7 @@ export function decide(
       return ok([{ type: 'PromptQueued', prompt: cmd.prompt }]);
 
     case 'Cancel':
-      if (s.phase.kind !== 'working' && !s.agentTurnActive && s.backgroundAgentCount === 0) {
+      if (!canCancel(s)) {
         return ok([]);
       }
       return ok([{ type: 'CancellationRequested' }]);
@@ -256,10 +263,9 @@ export function evolve(
     case 'QueueReordered': {
       const byId = new Map(s.queuedPrompts.map((prompt) => [prompt.id, prompt]));
       const reordered = ev.ids.map((id) => byId.get(id)!).filter(Boolean);
-      const { queuedPrompts, effects: queueEffects } =
-        s.phase.kind === 'ready' && !s.agentTurnActive && s.backgroundAgentCount === 0
-          ? dequeuePromptEffects(reordered)
-          : { queuedPrompts: reordered, effects: [] as Effect[] };
+      const { queuedPrompts, effects: queueEffects } = canRunQueue(s)
+        ? dequeuePromptEffects(reordered)
+        : { queuedPrompts: reordered, effects: [] as Effect[] };
       return {
         state: { ...s, queuedPrompts },
         effects: [{ type: 'state' }, ...queueEffects],
@@ -282,9 +288,11 @@ export function evolve(
           lastTurnErrored: ev.outcome.kind === 'errored',
           queuedPrompts,
           agentTurnActive: false,
+          pendingInputRequests: [],
         },
         effects: [
           { type: 'state' },
+          ...cancelInputRequestsEffects(s),
           { type: 'agentEvent', phase: ev.outcome.kind === 'errored' ? 'error' : 'stop' },
           { type: 'settleAgents', scope: 'turn', status: 'completed' },
           ...(ev.outcome.kind === 'errored' || stopReason === 'cancelled'
@@ -298,7 +306,7 @@ export function evolve(
     case 'AgentActivity': {
       const wasActive = s.agentTurnActive;
       const { queuedPrompts, effects: queueEffects } =
-        !ev.active && s.phase.kind === 'ready' && s.backgroundAgentCount === 0
+        !ev.active && canRunQueue({ ...s, agentTurnActive: false })
           ? dequeuePromptEffects(s.queuedPrompts)
           : { queuedPrompts: s.queuedPrompts, effects: [] as Effect[] };
       return {
@@ -312,7 +320,7 @@ export function evolve(
 
     case 'AgentsChanged': {
       const { queuedPrompts, effects: queueEffects } =
-        ev.runningCount === 0 && s.phase.kind === 'ready'
+        ev.runningCount === 0 && s.phase.kind === 'ready' && s.pendingInputRequests.length === 0
           ? dequeuePromptEffects(s.queuedPrompts)
           : { queuedPrompts: s.queuedPrompts, effects: [] as Effect[] };
       return {
@@ -322,7 +330,7 @@ export function evolve(
     }
 
     case 'CancellationRequested': {
-      if (s.phase.kind !== 'working' && !s.agentTurnActive && s.backgroundAgentCount === 0) {
+      if (!canCancel(s)) {
         return warn(s, `CancellationRequested in phase '${s.phase.kind}'`);
       }
       const drainEffects: Effect[] = s.pendingPermissions.map((p) => ({
@@ -332,17 +340,28 @@ export function evolve(
       }));
       if (s.phase.kind !== 'working') {
         return {
-          state: { ...s, agentTurnActive: false, pendingPermissions: [] },
+          state: {
+            ...s,
+            agentTurnActive: false,
+            pendingPermissions: [],
+            pendingInputRequests: [],
+          },
           effects: [
             ...drainEffects,
+            ...cancelInputRequestsEffects(s),
             { type: 'settleAgents', scope: 'all', status: 'failed' },
             { type: 'state' },
           ],
         };
       }
       return {
-        state: { ...s, phase: { kind: 'cancelling', turn: s.phase.turn }, pendingPermissions: [] },
-        effects: [...drainEffects, { type: 'state' }],
+        state: {
+          ...s,
+          phase: { kind: 'cancelling', turn: s.phase.turn },
+          pendingPermissions: [],
+          pendingInputRequests: [],
+        },
+        effects: [...drainEffects, ...cancelInputRequestsEffects(s), { type: 'state' }],
       };
     }
 
@@ -361,6 +380,21 @@ export function evolve(
         effects: [{ type: 'permissionResolved', requestId: ev.requestId, cancelled: false }],
       };
 
+    case 'InputRequestOpened':
+      return {
+        state: { ...s, pendingInputRequests: [...s.pendingInputRequests, ev.request] },
+        effects: [{ type: 'state' }],
+      };
+
+    case 'InputRequestResolved': {
+      const pendingInputRequests = s.pendingInputRequests.filter((r) => r.id !== ev.requestId);
+      const next = { ...s, pendingInputRequests };
+      const { queuedPrompts, effects } = canRunQueue(next)
+        ? dequeuePromptEffects(s.queuedPrompts)
+        : { queuedPrompts: s.queuedPrompts, effects: [] };
+      return { state: { ...next, queuedPrompts }, effects: [{ type: 'state' }, ...effects] };
+    }
+
     case 'ProcessClosed': {
       const drainEffects: Effect[] = s.pendingPermissions.map((p) => ({
         type: 'permissionResolved' as const,
@@ -368,9 +402,15 @@ export function evolve(
         cancelled: true,
       }));
       return {
-        state: { ...s, phase: { kind: 'closed', exitCode: ev.exitCode }, pendingPermissions: [] },
+        state: {
+          ...s,
+          phase: { kind: 'closed', exitCode: ev.exitCode },
+          pendingPermissions: [],
+          pendingInputRequests: [],
+        },
         effects: [
           ...drainEffects,
+          ...cancelInputRequestsEffects(s),
           { type: 'settleAgents', scope: 'all', status: 'failed' },
           { type: 'state' },
           { type: 'closed', exitCode: ev.exitCode },
@@ -378,6 +418,28 @@ export function evolve(
       };
     }
   }
+}
+
+function cancelInputRequestsEffects(state: SessionMachineState): Effect[] {
+  return state.pendingInputRequests.length ? [{ type: 'cancelInputRequests' }] : [];
+}
+
+function canCancel(state: SessionMachineState): boolean {
+  return (
+    state.phase.kind === 'working' ||
+    state.agentTurnActive ||
+    state.backgroundAgentCount > 0 ||
+    state.pendingInputRequests.length > 0
+  );
+}
+
+function canRunQueue(state: SessionMachineState): boolean {
+  return (
+    isPromptReady(state.phase.kind) &&
+    !state.agentTurnActive &&
+    state.backgroundAgentCount === 0 &&
+    state.pendingInputRequests.length === 0
+  );
 }
 
 function warn(
@@ -415,14 +477,17 @@ export function projectSessionState(s: SessionMachineState): SessionState {
     activeTurnId: activeTurn?.id ?? null,
     transcript: null,
     pendingPermissions: structuredClone([...s.pendingPermissions]),
+    ...(s.pendingInputRequests.length
+      ? { pendingInputRequests: structuredClone([...s.pendingInputRequests]) }
+      : {}),
     lastStopReason: s.lastStopReason,
     lastTurnErrored: s.lastTurnErrored,
     queuedPrompts: structuredClone([...s.queuedPrompts]),
     agentTurnActive: s.agentTurnActive,
     backgroundAgentCount: s.backgroundAgentCount,
     isGenerating,
-    canSubmit: isPromptReady(lifecycle),
-    canCancel: s.phase.kind === 'working' || s.agentTurnActive || s.backgroundAgentCount > 0,
+    canSubmit: isPromptReady(lifecycle) && s.pendingInputRequests.length === 0,
+    canCancel: canCancel(s),
   };
 }
 
@@ -475,13 +540,12 @@ export class SessionMachine {
     return phase.kind === 'working' || phase.kind === 'cancelling';
   }
   get canSubmit(): boolean {
-    return isPromptReady(this.lifecycle);
+    return (
+      isPromptReady(this.lifecycle) && this.machine.current().pendingInputRequests.length === 0
+    );
   }
   get canCancel(): boolean {
-    const state = this.machine.current();
-    return (
-      state.phase.kind === 'working' || state.agentTurnActive || state.backgroundAgentCount > 0
-    );
+    return canCancel(this.machine.current());
   }
   get isGenerating(): boolean {
     const state = this.machine.current();

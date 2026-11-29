@@ -30,7 +30,6 @@ import {
   FilePen,
   FilePlus,
   FileText,
-  FolderOpen,
   FolderPlus,
   Link2,
   RefreshCw,
@@ -39,8 +38,8 @@ import {
 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import type { RenderableFileNode } from '@core/features/editor/api/browser/file-tree/tree-utils';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
+import { mapFileTreeData } from '@core/features/editor/browser/file-tree/file-tree-data';
 import {
   buildFileTreeGitDecorations,
   type FileTreeGitDecorations,
@@ -63,10 +62,7 @@ import { useTabLayout } from '@core/features/workbench/api/browser/task-tab-regi
 import { relativeToWorkspace } from '@core/features/workspaces/api/browser/workspace-path';
 import { openModal, useOpenModal } from '@core/manifests/browser/modal-api';
 import { projectAvailabilityUi } from '@core/manifests/browser/project-availability-ui';
-import {
-  copyTextToClipboard,
-  getHostClient,
-} from '@core/primitives/desktop-host/browser/host-client';
+import { copyTextToClipboard } from '@core/primitives/desktop-host/browser/host-client';
 import {
   hostFileRefFromNativePath,
   nativePathFromHost,
@@ -75,18 +71,10 @@ import {
   clearDraggedWorkspaceFile,
   setDraggedWorkspaceFile,
 } from '@core/primitives/drag-files/browser/drag-files';
-import { detectPlatformContext } from '@core/primitives/keybindings/api';
 import { disabled, enabled, hidden, type ViewScopeImpl } from '@core/primitives/view-scopes/api';
 import { useViewScope } from '@core/primitives/view-scopes/react';
 
 const MAX_COPY_FILE_BYTES = 10 * 1024 * 1024;
-const PLATFORM = detectPlatformContext().os;
-const REVEAL_LABEL =
-  PLATFORM === 'mac'
-    ? '在访达中显示'
-    : PLATFORM === 'windows'
-      ? '在文件资源管理器中显示'
-      : '在文件管理器中显示';
 
 type ResultLikeError =
   | TreeMutationError
@@ -246,7 +234,6 @@ export const EditorFileTree = observer(function EditorFileTree() {
   const [clipboard, setClipboard] = useState<FileTreeClipboard | null>(null);
   const [pendingDraft, setPendingDraft] = useState<'file' | 'directory' | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const treeRef = useRef<FileTreeHandle>(null);
   const lastSyncedActivePathRef = useRef<string | null>(null);
   const focusRequest = editorView.fileSearchFocusRequest;
@@ -273,19 +260,13 @@ export const EditorFileTree = observer(function EditorFileTree() {
 
   const setSearchInputRef = useCallback(
     (input: HTMLInputElement | null) => {
-      searchInputRef.current = input;
-      if (!input || focusRequest === 0) return;
+      if (!input || !focusRequest) return;
       input.focus();
       input.select();
+      editorView.consumeFileSearchFocus();
     },
-    [focusRequest]
+    [editorView, focusRequest]
   );
-
-  React.useEffect(() => {
-    if (focusRequest === 0) return;
-    searchInputRef.current?.focus();
-    searchInputRef.current?.select();
-  }, [focusRequest]);
 
   React.useEffect(() => {
     files?.setExclusions(filesSettings?.treeExclude);
@@ -570,24 +551,6 @@ export const EditorFileTree = observer(function EditorFileTree() {
     }
   };
 
-  const revealInFileManager = async (node: FileTreeNode) => {
-    try {
-      const result = await (
-        await getHostClient()
-      ).showWorkspaceItemInFolder({
-        workspaceId,
-        relativePath: relativeToWorkspace(workspace.path, node.path),
-      });
-      if (!result.success) {
-        toast.error('打开位置失败', { description: resultErrorMessage(result.error) });
-      }
-    } catch (error) {
-      toast.error('打开位置失败', {
-        description: error instanceof Error ? error.message : '无法显示项目位置。',
-      });
-    }
-  };
-
   const selectionOrNode = (node?: FileTreeNode): FileTreeNode[] => {
     if (node && !selectedPaths.has(node.path)) return [node];
     if (selectedNodes.length > 0) return selectedNodes;
@@ -717,14 +680,6 @@ export const EditorFileTree = observer(function EditorFileTree() {
         onSelect: () => void copyRelativePath(node),
       }
     );
-    if (!workspace.sshConnectionId) {
-      items.push({
-        id: 'reveal',
-        label: REVEAL_LABEL,
-        icon: <FolderOpen size={14} />,
-        onSelect: () => void revealInFileManager(node),
-      });
-    }
     items.push(
       {
         id: 'rename',
@@ -1040,41 +995,6 @@ function HeaderAction({
   );
 }
 
-// The store reuses nodes and child lists for unchanged entries; mapping them through
-// these caches keeps that identity, so the tree only re-sorts folders that changed.
-const fileTreeNodeCache = new WeakMap<RenderableFileNode, FileTreeNode>();
-const fileTreeListCache = new WeakMap<readonly RenderableFileNode[], readonly FileTreeNode[]>();
-
-function mapFileTreeData(
-  roots: readonly RenderableFileNode[],
-  children: Map<string | null, RenderableFileNode[]>
-): { rootNodes: readonly FileTreeNode[]; childrenById: ChildrenById } {
-  const mappedChildren = new Map<string | null, readonly FileTreeNode[]>();
-  for (const [parentId, entries] of children) {
-    mappedChildren.set(parentId, toFileTreeNodes(entries));
-  }
-  return {
-    rootNodes: toFileTreeNodes(roots),
-    childrenById: mappedChildren,
-  };
-}
-
-function toFileTreeNodes(nodes: readonly RenderableFileNode[]): readonly FileTreeNode[] {
-  let mapped = fileTreeListCache.get(nodes);
-  if (!mapped) {
-    mapped = nodes.map((node) => {
-      let treeNode = fileTreeNodeCache.get(node);
-      if (!treeNode) {
-        treeNode = toFileTreeNode(node);
-        fileTreeNodeCache.set(node, treeNode);
-      }
-      return treeNode;
-    });
-    fileTreeListCache.set(nodes, mapped);
-  }
-  return mapped;
-}
-
 function collectFileTreeNodes(
   roots: readonly FileTreeNode[],
   childrenById: ChildrenById
@@ -1123,22 +1043,6 @@ function existingChildNames(
   if (parentNode === undefined) return new Set();
   const parent = parentNode === null ? null : parentNode.id;
   return new Set((childrenById.get(parent) ?? []).map((node) => node.name));
-}
-
-function toFileTreeNode(node: RenderableFileNode): FileTreeNode {
-  return {
-    id: node.id,
-    path: node.path,
-    name: node.name,
-    parentId: node.parentId,
-    parentPath: node.parentPath,
-    depth: node.depth,
-    type: node.type,
-    symlink: Boolean(node.symlink),
-    symlinkTargetKind: node.symlink?.targetType,
-    isHidden: node.isHidden,
-    extension: node.extension,
-  };
 }
 
 function rowStateForNode(

@@ -26,7 +26,11 @@ export function SettingsTabProvider({
 }
 
 export function useSettingsTab(): SettingsTabContextValue {
-  const context = useContext(SettingsTabContext);
+  const context = useOptionalSettingsTab();
   if (!context) throw new Error('useSettingsTab must be used within a SettingsTabProvider');
   return context;
+}
+
+export function useOptionalSettingsTab(): SettingsTabContextValue | null {
+  return useContext(SettingsTabContext);
 }

@@ -1,6 +1,7 @@
 export * from './agents';
 export * from './attachments';
 export * from './config';
+export * from './input-requests';
 export * from './permissions';
 export * from './plan';
 export * from './prompt';

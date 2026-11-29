@@ -298,21 +298,16 @@ export const mcpBadge = style({
   },
 });
 
-// ── Agent trigger ─────────────────────────────────────────────────────────────
+// ── Agent options ─────────────────────────────────────────────────────────────
 
-export const agentTrigger = style({
-  display: 'flex',
-  width: '1.75rem',
-  height: '1.75rem',
+export const agentOption = style({
+  display: 'inline-flex',
   alignItems: 'center',
-  justifyContent: 'center',
-  borderRadius: tokenVars.radiusMd,
-  border: '1px solid transparent',
-  color: vars.foreground,
-  outline: 'none',
+  gap: '0.375rem',
+  fontSize: tokenVars.textXs,
+  cursor: 'pointer',
   selectors: {
-    '&:hover': { backgroundColor: vars.surfaceBaseSelected },
-    '&[data-popup-open]': { backgroundColor: vars.surfaceBaseSelected },
+    '&[data-disabled]': { cursor: 'not-allowed', color: vars.foregroundMuted },
   },
 });
 

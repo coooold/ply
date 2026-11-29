@@ -1,4 +1,4 @@
-import type { AgentProviderId } from '@ply/plugins/agents/types';
+import { isSupportedAgentProviderId } from '@ply/plugins/agents/types';
 import { useEffect, useMemo, useState } from 'react';
 import { hostRefFromConnectionId } from '@core/features/agents/api/browser/client';
 import { useAgents } from '@core/features/agents/api/browser/use-agents';
@@ -108,18 +108,21 @@ export function useAutomationFormState(
     : undefined;
   const { data: agents } = useAgents(hostRefFromConnectionId(connectionId));
 
-  const seedProvider = agents?.some((agent) => agent.id === seedConversationConfig?.provider)
-    ? (seedConversationConfig?.provider as AgentProviderId)
-    : undefined;
-
-  const seedModel = seedConversationConfig?.model ?? undefined;
+  // A previously supported provider must be replaced explicitly, never by the form default.
+  const storedProvider = seedConversationConfig?.provider;
+  const seedProvider = isSupportedAgentProviderId(storedProvider) ? storedProvider : undefined;
+  const requiresAgentSelection = Boolean(storedProvider && !seedProvider);
+  const seedModel = seedProvider ? (seedConversationConfig?.model ?? undefined) : undefined;
 
   const initialConversation = useInitialConversationState(effectiveProjectId, seedProvider, {
     resetPromptOnProjectChange: false,
-    initialOptions: seedConversationConfig ? (seedConversationConfig.options ?? {}) : undefined,
+    requireExplicitProvider: requiresAgentSelection,
+    initialOptions: seedConversationConfig
+      ? ((seedProvider ? seedConversationConfig.options : undefined) ?? {})
+      : undefined,
     launchSettings: {
-      autoApprove: seedConversationConfig?.autoApprove ?? false,
-      useChatUi: seedConversationConfig?.type === 'acp',
+      autoApprove: seedProvider ? (seedConversationConfig?.autoApprove ?? false) : false,
+      useChatUi: requiresAgentSelection || seedConversationConfig?.type === 'acp',
     },
   });
 
@@ -195,7 +198,12 @@ export function useAutomationFormState(
     workspaceConfig.isValid;
   // The base branch is the one required input the form fills in by itself, out
   // of sight in Workspace Settings, so it is the blocker worth explaining.
-  const saveBlockedReason = workspaceConfig.missingBranch ? MISSING_BRANCH_REASON : undefined;
+  const saveBlockedReason =
+    requiresAgentSelection && !provider
+      ? `原代理 ${storedProvider} 已不受支持，请选择 Codex 或 Claude Code。`
+      : workspaceConfig.missingBranch
+        ? MISSING_BRANCH_REASON
+        : undefined;
 
   function buildTaskConfig(targetProjectId: string): StoredAutomationTaskConfig | null {
     const effectiveRepoWsId =

@@ -528,16 +528,17 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
   }
 
   async deleteTask(projectId: string, taskId: string, options?: DeleteTaskOptions): Promise<void> {
-    const result = await deleteTask(this.dependencies.deletion, {
+    const input = {
       taskId,
       deleteWorktree: options?.deleteWorktree,
       deleteBranch: options?.deleteBranch,
       deleteConversations: options?.deleteConversations,
-    });
+    };
+    const result = await deleteTask(this.dependencies.deletion, input, projectId);
     if (!result.success && result.error.type !== 'task-not-found') {
       throw new Error(result.error.message);
     }
-    this.notifyTaskDeleted(taskId, projectId);
+    if (result.success) this.notifyTaskDeleted(taskId, projectId);
   }
 
   notifyTaskDeleted(taskId: string, projectId: string): void {

@@ -13,6 +13,38 @@ import { ChatComposer } from './index';
 afterEach(cleanup);
 
 describe('ChatComposer', () => {
+  const agents = [
+    { id: 'codex', name: 'Codex' },
+    { id: 'claude', name: 'Claude Code' },
+  ];
+
+  it('shows inline radio choices when the agent can still be changed', () => {
+    const onAgentChange = vi.fn();
+    const { getByRole, getByText, queryByRole } = render(
+      <ChatComposer
+        onSubmit={() => {}}
+        agentOptions={agents}
+        selectedAgent="codex"
+        onAgentChange={onAgentChange}
+      />
+    );
+
+    expect(getByRole('radiogroup', { name: 'Select agent' })).not.toBeNull();
+    expect(queryByRole('combobox')).toBeNull();
+    expect(getByRole('radio', { name: 'Codex' }).getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(getByText('Claude Code'));
+    expect(onAgentChange).toHaveBeenCalledWith('claude');
+  });
+
+  it('only shows the current agent when it is locked', () => {
+    const { getByRole, queryByRole } = render(
+      <ChatComposer onSubmit={() => {}} agentOptions={agents} selectedAgent="codex" agentLocked />
+    );
+
+    expect(getByRole('button', { name: /^Codex/ }).hasAttribute('disabled')).toBe(true);
+    expect(queryByRole('radiogroup')).toBeNull();
+  });
+
   it('shows startup failures on the MCP trigger and affected server, including while disabled', async () => {
     const { getByRole, findByRole, queryByText, getByText } = render(
       <ChatComposer

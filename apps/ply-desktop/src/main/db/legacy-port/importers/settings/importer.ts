@@ -146,17 +146,11 @@ export async function portLegacySettings(
   if (tasks) {
     const patch: Record<string, unknown> = {};
     const autoGenerateName = readBoolean(tasks.autoGenerateName);
-    const autoTrustWorktrees = readBoolean(tasks.autoTrustWorktrees);
 
     if (autoGenerateName !== null) {
       patch.autoGenerateName = autoGenerateName;
       summary.imported.push('tasks.autoGenerateName');
     }
-    if (autoTrustWorktrees !== null) {
-      patch.autoTrustWorktrees = autoTrustWorktrees;
-      summary.imported.push('tasks.autoTrustWorktrees');
-    }
-
     if (Object.keys(patch).length > 0) {
       try {
         await updateObjectSetting(settingsStore, 'tasks', patch);

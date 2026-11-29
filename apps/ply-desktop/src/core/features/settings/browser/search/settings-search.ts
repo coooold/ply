@@ -1,3 +1,4 @@
+import { builtinPluginDescriptors } from '@core/features/orchestration/api/plugins/builtin-catalog';
 import type { SettingsPageTab } from '@core/features/settings/contributions/views';
 import { settingsPageContributions } from '@core/manifests/browser/settings-page-contributions';
 import { detectPlatformContext } from '@core/primitives/keybindings/api';
@@ -18,6 +19,13 @@ const isMac = detectPlatformContext().os === 'mac';
 export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   // General
   {
+    id: 'workflow-templates',
+    label: '工作流模板',
+    tab: 'general',
+    description: '查看、编辑和发布适用于所有项目的工作流模板。',
+    keywords: ['workflow templates', 'orchestration', '编排', '需求'],
+  },
+  {
     id: 'version',
     label: '版本',
     tab: 'general',
@@ -36,7 +44,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     label: '自动信任工作树目录',
     tab: 'general',
     description: '新任务在支持的 CLI 中可跳过文件夹信任提示。',
-    keywords: ['auto-trust worktree directories', 'trust', 'claude code', 'copilot'],
+    keywords: ['auto-trust worktree directories', 'trust', 'claude code'],
   },
   {
     id: 'create-branch-and-worktree-by-default',
@@ -100,7 +108,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     label: '智能体',
     tab: 'clis-models',
     description: '管理已安装的 CLI 智能体及其配置。',
-    keywords: ['agents', 'claude', 'codex', 'copilot', 'cursor', 'gemini', 'cli'],
+    keywords: ['agents', 'claude', 'codex', 'cli'],
   },
   {
     id: 'mcp',
@@ -164,6 +172,21 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     tab: 'prompts',
     description: '管理可在任务和对话中重复使用的提示词。',
     keywords: ['prompts', 'prompt library', 'snippets'],
+  },
+
+  // Plugins
+  {
+    id: 'plugins',
+    label: '插件',
+    tab: 'plugins',
+    description: '查看插件类型，启用或停用流程节点插件。',
+    keywords: [
+      'plugins',
+      'extensions',
+      'workflow nodes',
+      '禁用',
+      ...builtinPluginDescriptors.flatMap(({ id, title }) => [id, title]),
+    ],
   },
 
   // System
@@ -266,13 +289,6 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     tab: 'interface',
     description: '修改、重置或移除应用的键盘快捷键。',
     keywords: ['keyboard shortcuts', 'hotkeys', 'keybindings', 'rebind'],
-  },
-  {
-    id: 'open-in-tools',
-    label: '工具',
-    tab: 'interface',
-    description: '在打开方式菜单中显示或隐藏已检测到的应用。',
-    keywords: ['tools', 'open in', 'editor', 'hidden tools'],
   },
   // Browser
   {

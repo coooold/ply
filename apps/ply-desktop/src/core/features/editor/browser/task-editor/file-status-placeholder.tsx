@@ -3,7 +3,6 @@ import { FileQuestion, FileX, FileX2, ShieldAlert } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
-import { openWithOS } from '@core/features/workbench/api/browser/open-with-os';
 
 /**
  * Placeholder for a file tab whose OpenFileStore entry is not ready: the
@@ -42,9 +41,6 @@ export const FileStatusPlaceholder = observer(function FileStatusPlaceholder({
     );
   }
 
-  const openInDefaultApp = () => {
-    if (resource.ref) void openWithOS(resource.ref);
-  };
   const retry = () => resource.retryLoad();
 
   switch (status.code) {
@@ -66,22 +62,12 @@ export const FileStatusPlaceholder = observer(function FileStatusPlaceholder({
       return (
         <Shell>
           <Notice icon={FileX} fileName={fileName} message="文件过大，无法在编辑器中显示" />
-          {resource.ref?.host.type === 'local' && (
-            <Button variant="secondary" size="sm" onClick={openInDefaultApp}>
-              用默认应用打开
-            </Button>
-          )}
         </Shell>
       );
     case 'binary':
       return (
         <Shell>
           <Notice icon={FileQuestion} fileName={fileName} message="二进制文件无法预览" />
-          {resource.ref?.host.type === 'local' && (
-            <Button variant="secondary" size="sm" onClick={openInDefaultApp}>
-              用默认应用打开
-            </Button>
-          )}
         </Shell>
       );
     case 'unavailable':

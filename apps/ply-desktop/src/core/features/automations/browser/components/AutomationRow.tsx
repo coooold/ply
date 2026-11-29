@@ -1,3 +1,4 @@
+import { isSupportedAgentProviderId } from '@ply/plugins/agents/types';
 import { AgentStatus } from '@ply/ui/react/components';
 import { AbsoluteTime, Switch } from '@ply/ui/react/primitives';
 import cronstrue from 'cronstrue';
@@ -56,6 +57,9 @@ export const AutomationRow = observer(function AutomationRow({
 }: AutomationRowProps) {
   const availability = useAutomationTargetAvailability(automation.projectId);
   const runtimeAvailable = availability.data?.available === true;
+  const provider = automation.conversationConfig?.provider;
+  const unsupportedAgent = Boolean(provider && !isSupportedAgentProviderId(provider));
+  const enabled = automation.enabled && !unsupportedAgent;
   const latestRunQuery = useLatestAutomationRun(
     automation.projectId!,
     automation.id,
@@ -64,7 +68,7 @@ export const AutomationRow = observer(function AutomationRow({
   const scheduledRunQuery = useScheduledAutomationRun(
     automation.projectId!,
     automation.id,
-    runtimeAvailable
+    runtimeAvailable && enabled
   );
 
   const run = latestRunQuery.data ?? null;
@@ -95,8 +99,8 @@ export const AutomationRow = observer(function AutomationRow({
         className="flex flex-row items-center justify-end gap-3"
       >
         <Switch
-          checked={automation.enabled}
-          disabled={!runtimeAvailable}
+          checked={enabled}
+          disabled={!runtimeAvailable || unsupportedAgent}
           title={availability.data?.available === false ? availability.data.reason : undefined}
           onCheckedChange={(checked) => onToggleEnabled?.(checked)}
         />
@@ -109,7 +113,7 @@ export const AutomationRow = observer(function AutomationRow({
             <span
               className={cn(
                 'min-w-0 truncate text-md',
-                automation.enabled ? 'text-foreground' : 'text-foreground-muted'
+                enabled ? 'text-foreground' : 'text-foreground-muted'
               )}
             >
               {automation.name}
@@ -159,7 +163,9 @@ export const AutomationRow = observer(function AutomationRow({
           )}
 
           <div className="shrink-0 text-xs text-foreground-muted">
-            {automation.enabled ? (
+            {unsupportedAgent ? (
+              <span className="text-foreground-warning">原 Agent 已不受支持</span>
+            ) : enabled ? (
               scheduledAt ? (
                 <span className="flex items-center gap-1">
                   Next run scheduled

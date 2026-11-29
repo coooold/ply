@@ -1,32 +1,10 @@
-import { Switch, Tooltip } from '@ply/ui/react/primitives';
-import { Info } from 'lucide-react';
+import { Switch } from '@ply/ui/react/primitives';
 import React from 'react';
 import { useAppSettingsKey } from '@core/features/settings/api/browser/use-app-settings-key';
 import { useTaskSettings } from '@core/features/tasks/api/browser/hooks/useTaskSettings';
 import { detectPlatformContext } from '@core/primitives/keybindings/api';
 import { ResetToDefaultButton } from './ResetToDefaultButton';
 import { SettingRow } from './SettingRow';
-
-function InfoTooltip({ label, content }: { label: string; content: React.ReactNode }) {
-  return (
-    <Tooltip.Provider delay={150}>
-      <Tooltip.Root>
-        <Tooltip.Trigger>
-          <button
-            type="button"
-            className="text-muted-foreground inline-flex h-4 w-4 items-center justify-center hover:text-foreground"
-            aria-label={label}
-          >
-            <Info className="h-3.5 w-3.5" />
-          </button>
-        </Tooltip.Trigger>
-        <Tooltip.Content side="top" className="max-w-xs text-xs">
-          {content}
-        </Tooltip.Content>
-      </Tooltip.Root>
-    </Tooltip.Provider>
-  );
-}
 
 export const AutoGenerateTaskNamesRow: React.FC = () => {
   const taskSettings = useTaskSettings();
@@ -47,40 +25,6 @@ export const AutoGenerateTaskNamesRow: React.FC = () => {
             checked={taskSettings.autoGenerateName}
             disabled={taskSettings.loading || taskSettings.saving}
             onCheckedChange={taskSettings.updateAutoGenerateName}
-          />
-        </>
-      }
-    />
-  );
-};
-
-export const AutoTrustWorktreesRow: React.FC = () => {
-  const taskSettings = useTaskSettings();
-
-  return (
-    <SettingRow
-      title={
-        <div className="flex items-center gap-1.5">
-          自动信任工作树目录
-          <InfoTooltip
-            label="了解自动信任工作树"
-            content="启动支持工作区信任的智能体之前，ply 会添加相应的信任记录。"
-          />
-        </div>
-      }
-      description="新任务在支持的 CLI 中可跳过文件夹信任提示。"
-      control={
-        <>
-          <ResetToDefaultButton
-            visible={taskSettings.isFieldOverridden('autoTrustWorktrees')}
-            defaultLabel="开启"
-            onReset={taskSettings.resetAutoTrustWorktrees}
-            disabled={taskSettings.loading || taskSettings.saving}
-          />
-          <Switch
-            checked={taskSettings.autoTrustWorktrees}
-            disabled={taskSettings.loading || taskSettings.saving}
-            onCheckedChange={taskSettings.updateAutoTrustWorktrees}
           />
         </>
       }

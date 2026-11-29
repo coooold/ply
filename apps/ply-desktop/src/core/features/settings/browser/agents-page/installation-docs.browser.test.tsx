@@ -6,8 +6,8 @@ import { AgentDetailSheet } from '@core/features/settings/browser/agents-page/Ag
 const mocks = vi.hoisted(() => ({
   installSection: vi.fn(() => null),
   payload: {
-    id: 'grok',
-    name: 'Grok',
+    id: 'codex',
+    name: 'Codex',
     description: '',
     websiteUrl: '',
     status: 'missing',
@@ -49,7 +49,6 @@ vi.mock('@core/features/agents/api/browser/use-agents', () => ({
 
 vi.mock('@core/features/settings/browser/agents-page/AgentIntegrationSection', () => ({
   AgentHooksSection: () => null,
-  AgentTrustSection: () => null,
 }));
 
 vi.mock('@core/features/settings/browser/agents-page/AgentMcpSection', () => ({
@@ -93,7 +92,7 @@ describe('agent installation documentation', () => {
 
   it('passes the documentation URL from the settings sheet', async () => {
     await act(async () => {
-      root.render(<AgentDetailSheet agentId="grok" onClose={vi.fn()} />);
+      root.render(<AgentDetailSheet agentId="codex" onClose={vi.fn()} />);
     });
 
     expect(mocks.installSection).toHaveBeenCalledWith(

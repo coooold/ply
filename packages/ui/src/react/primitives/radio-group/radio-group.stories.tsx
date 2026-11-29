@@ -58,3 +58,11 @@ export const Disabled: Story = {
     </RadioGroup.Root>
   ),
 };
+
+export const Inline: Story = {
+  render: () => (
+    <RadioGroup.Root layout="inline" defaultValue="password" aria-label="Authentication method">
+      <RadioOptions />
+    </RadioGroup.Root>
+  ),
+};

@@ -1,11 +1,8 @@
 import type { HostRef } from '@ply/core/primitives/host/api';
-import { Button, Field, Label, Tooltip } from '@ply/ui/react/primitives';
-import { CheckCircle2, Clock3, ExternalLink, Info, Loader2 } from 'lucide-react';
+import { Field, Label, Tooltip } from '@ply/ui/react/primitives';
+import { CheckCircle2, Clock3, Info, Loader2 } from 'lucide-react';
 import { useAgentHooksStatus } from '@core/features/agents/api/browser/use-agent-hooks-status';
-import { useAppSettingsKey } from '@core/features/settings/api/browser/use-app-settings-key';
-import { settingsViewDef } from '@core/features/settings/contributions/views';
 import type { AgentPayload } from '@core/primitives/agents/api';
-import { useNavigate } from '@core/primitives/navigation/browser/navigation-hooks';
 
 const HOME_PREFIX_RE = /^\/(?:Users|home)\/[^/]+/;
 
@@ -70,45 +67,6 @@ export function AgentHooksSection({ agent, host }: { agent: AgentPayload; host: 
           </span>
         )}
       </div>
-    </Field.Root>
-  );
-}
-
-export function AgentTrustSection({ agent }: { agent: AgentPayload }) {
-  const supportsTrust = agent.capabilities.trust.kind !== 'none';
-  const { value: taskSettings } = useAppSettingsKey('tasks');
-  const { navigate } = useNavigate();
-
-  if (!supportsTrust) return null;
-
-  return (
-    <Field.Root>
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1.5">
-          <Label>Workspace Trust</Label>
-          <InfoTooltip>Skip the folder trust prompt in supported CLIs for new tasks.</InfoTooltip>
-        </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-6 gap-1 px-2 text-xs"
-          onClick={() => navigate(settingsViewDef({ tab: 'general' }))}
-        >
-          Manage in Settings
-          <ExternalLink className="size-3" aria-hidden="true" />
-        </Button>
-      </div>
-      <span className="flex items-center gap-1.5 text-xs text-foreground-muted">
-        {taskSettings?.autoTrustWorktrees ? (
-          <>
-            <CheckCircle2 className="size-3.5 shrink-0 text-foreground-success" />
-            Enabled
-          </>
-        ) : (
-          'Disabled'
-        )}
-      </span>
     </Field.Root>
   );
 }

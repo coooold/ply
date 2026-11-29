@@ -32,7 +32,7 @@ export const TaskPaletteRow = observer(function TaskPaletteRow({
     }
 
     getTaskComposition(target.projectId, target.taskId)?.paneLayout.open(
-      'conversation',
+      'acp-chat',
       { conversationId: target.conversationId },
       { preview: false }
     );

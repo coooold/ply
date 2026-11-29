@@ -10,6 +10,7 @@ import {
   browserSettingsPage,
   generalSettingsPage,
   interfaceSettingsPage,
+  pluginsSettingsPage,
   repositorySettingsPage,
 } from '@core/features/settings/contributions/settings-pages';
 import type { SettingsPageTab } from '@core/features/settings/contributions/views';
@@ -22,6 +23,7 @@ export const settingsPageContributions = [
   browserSettingsPage,
   repositorySettingsPage,
   promptsSettingsPage,
+  pluginsSettingsPage,
   systemSettingsPage,
   localWorkspacesSettingsPage,
   conversationsSettingsPage,

@@ -25,13 +25,24 @@ function eventAction(
   return { kind: 'event', event: { ...eventBase(summary), type, payload: {} } };
 }
 
-function permissionAction(summary: SessionSummary): AcpAgentStatusAction {
+type AttentionKind = 'permission_prompt' | 'elicitation_dialog';
+
+function attentionKind(summary: SessionSummary | undefined): AttentionKind | undefined {
+  if (!summary) return;
+  if ((summary.pendingInputRequestCount ?? 0) > 0) return 'elicitation_dialog';
+  if (summary.pendingPermissionCount > 0) return 'permission_prompt';
+}
+
+function attentionAction(
+  summary: SessionSummary,
+  notificationType: AttentionKind
+): AcpAgentStatusAction {
   return {
     kind: 'event',
     event: {
       ...eventBase(summary),
       type: 'notification',
-      payload: { notificationType: 'permission_prompt' },
+      payload: { notificationType },
     },
   };
 }
@@ -48,7 +59,8 @@ function settledAction(summary: SessionSummary): AcpAgentStatusAction | null {
 }
 
 export function projectAcpStatusSnapshot(summary: SessionSummary): AcpAgentStatusAction | null {
-  if (summary.pendingPermissionCount > 0) return permissionAction(summary);
+  const attention = attentionKind(summary);
+  if (attention) return attentionAction(summary, attention);
   if (isBusy(summary)) return eventAction(summary, 'start');
   return settledAction(summary);
 }
@@ -62,37 +74,24 @@ export function deriveAcpAgentStatusActions(
     return [resetAction(previous.conversationId)];
   }
 
-  if (!previous) {
-    return next.pendingPermissionCount > 0 ? [permissionAction(next)] : [];
-  }
-
   if (next.lifecycle === 'closed') {
-    return [resetAction(next.conversationId)];
+    return previous ? [resetAction(next.conversationId)] : [];
   }
 
-  const actions: AcpAgentStatusAction[] = [];
+  const attention = attentionKind(next);
+  const previousAttention = attentionKind(previous);
+  if (attention) {
+    return attention !== previousAttention ? [attentionAction(next, attention)] : [];
+  }
+  if (!previous) return [];
+
   const wasBusy = isBusy(previous);
   const nowBusy = isBusy(next);
-  const previousPendingPermissionCount = previous?.pendingPermissionCount ?? 0;
-  const permissionAppeared =
-    previousPendingPermissionCount === 0 && next.pendingPermissionCount > 0;
-
-  if (
-    nowBusy &&
-    next.lifecycle !== 'cancelling' &&
-    next.pendingPermissionCount === 0 &&
-    (!wasBusy || previousPendingPermissionCount > 0)
-  ) {
-    actions.push(eventAction(next, 'start'));
+  if (nowBusy && next.lifecycle !== 'cancelling' && (!wasBusy || previousAttention)) {
+    return [eventAction(next, 'start')];
   }
-
-  if (permissionAppeared) {
-    actions.push(permissionAction(next));
+  if (!nowBusy && (wasBusy || previousAttention)) {
+    return [settledAction(next) ?? resetAction(next.conversationId)];
   }
-
-  if (wasBusy && !nowBusy && next.pendingPermissionCount === 0) {
-    actions.push(settledAction(next) ?? resetAction(next.conversationId));
-  }
-
-  return actions;
+  return [];
 }

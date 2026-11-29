@@ -3,19 +3,18 @@ import {
   browserPreviewSettingsContribution,
   browserSettingsContribution,
 } from '@core/features/browser/contributions/settings';
-import { preferredConversationTypeSettingsContribution } from '@core/features/conversations/contributions/settings';
 import { filesSettingsContribution } from '@core/features/editor/contributions/settings';
 import {
   localProjectSettingsSchemaContribution,
   projectSettingsContribution,
 } from '@core/features/projects/contributions/settings';
+import { pluginSettingsContribution } from '@core/features/settings/contributions/plugin-settings';
 import { changesViewModeSettingsContribution } from '@core/features/source-control/contributions/settings';
 import { taskSettingsContribution } from '@core/features/tasks/contributions/settings';
 import { terminalSettingsContribution } from '@core/features/terminals/contributions/settings';
 import {
   interfaceSettingsContribution,
   keyboardSettingsContribution,
-  openInSettingsContribution,
   themeSettingsContribution,
 } from '@core/features/workbench/contributions/settings';
 import type { SettingsValues } from '@core/primitives/settings/api';
@@ -35,11 +34,10 @@ export const appSettingsSchemaContributions = {
   tasks: taskSettingsContribution,
   files: filesSettingsContribution,
   defaultAgent: defaultAgentSettingsContribution,
-  preferredConversationType: preferredConversationTypeSettingsContribution,
+  plugins: pluginSettingsContribution,
   keyboard: keyboardSettingsContribution,
   notifications: notificationSettingsContribution,
   theme: themeSettingsContribution,
-  openIn: openInSettingsContribution,
   interface: interfaceSettingsContribution,
   terminal: terminalSettingsContribution,
   browserPreview: browserPreviewSettingsContribution,

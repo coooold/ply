@@ -51,7 +51,7 @@ export const AcpChatTabBarItem = observer(function AcpChatTabBarItem({
       host={host}
       ctx={ctx}
       label={label}
-      preSlot={<ConversationAgentIcon providerId={providerId} isAcp size={16} />}
+      preSlot={<ConversationAgentIcon providerId={providerId} size={16} />}
       statusSlot={
         conversation ? (
           <span className="transition-opacity group-hover:opacity-0">
@@ -90,7 +90,7 @@ export const AcpChatTabBarItemDragPreview = observer(function AcpChatTabBarItemD
 
   return (
     <GenericTabDragPreview
-      preSlot={<ConversationAgentIcon providerId={providerId} isAcp size={16} />}
+      preSlot={<ConversationAgentIcon providerId={providerId} size={16} />}
       label={label}
     />
   );

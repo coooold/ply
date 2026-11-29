@@ -143,8 +143,6 @@ describe('portLegacySettings', () => {
           autoCopyOnSelection: true,
         },
         browserPreview: { enabled: false },
-        defaultOpenInApp: 'cursor',
-        hiddenOpenInApps: ['terminal'],
         providerConfigs: {
           codex: { defaultArgs: '--dangerously-allow-all' },
         },
@@ -169,9 +167,6 @@ describe('portLegacySettings', () => {
       );
     appSqlite
       .prepare('INSERT INTO app_settings (key, value) VALUES (?, ?)')
-      .run('openIn', JSON.stringify({ default: 'cursor', hidden: ['terminal'] }));
-    appSqlite
-      .prepare('INSERT INTO app_settings (key, value) VALUES (?, ?)')
       .run('providerConfigs', JSON.stringify({ codex: { defaultArgs: ['--legacy-arg'] } }));
     const promptLibrary: PromptLibraryPrompt[] = [];
 
@@ -190,7 +185,6 @@ describe('portLegacySettings', () => {
       'project.branchPrefix',
       'project.pushOnCreate',
       'tasks.autoGenerateName',
-      'tasks.autoTrustWorktrees',
       'notifications.enabled',
       'notifications.sound',
       'notifications.osNotifications',
@@ -209,7 +203,6 @@ describe('portLegacySettings', () => {
 
     expect(readRawSetting(appSqlite, 'tasks')).toEqual({
       autoGenerateName: false,
-      autoTrustWorktrees: false,
     });
     expect(readRawSetting(appSqlite, 'notifications')).toEqual({
       enabled: false,
@@ -236,10 +229,6 @@ describe('portLegacySettings', () => {
     expect(readRawSetting(appSqlite, 'interface')).toEqual({
       autoRightSidebarBehavior: true,
       taskHoverAction: 'archive',
-    });
-    expect(readRawSetting(appSqlite, 'openIn')).toEqual({
-      default: 'cursor',
-      hidden: ['terminal'],
     });
     expect(readRawSetting(appSqlite, 'providerConfigs')).toEqual({
       codex: { defaultArgs: ['--legacy-arg'] },

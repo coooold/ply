@@ -7,10 +7,9 @@ import { useOpenModal } from '@core/manifests/browser/modal-api';
 
 type SkillsListProps = {
   skills: UseSkillsResult;
-  onOpenTerminal?: (skillPath: string) => void;
 };
 
-export const SkillsList: React.FC<SkillsListProps> = ({ skills, onOpenTerminal }) => {
+export const SkillsList: React.FC<SkillsListProps> = ({ skills }) => {
   const openConfirm = useOpenModal('confirmActionModal');
   const openSkillDetail = useOpenModal('skillDetailModal');
 
@@ -35,10 +34,9 @@ export const SkillsList: React.FC<SkillsListProps> = ({ skills, onOpenTerminal }
         skill,
         onInstall: skills.install,
         onUninstall: handleUninstallRequest,
-        onOpenTerminal,
       });
     },
-    [handleUninstallRequest, onOpenTerminal, openSkillDetail, skills.install]
+    [handleUninstallRequest, openSkillDetail, skills.install]
   );
 
   if (skills.isLoading) {

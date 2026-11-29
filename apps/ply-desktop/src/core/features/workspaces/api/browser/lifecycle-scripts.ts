@@ -57,7 +57,6 @@ export class LifecycleScriptStore {
       makePtySessionId(projectId, workspaceId, data.id),
       undefined,
       undefined,
-      undefined,
       createScriptsConnector(workspaceId, data.type)
     );
     makeObservable(this, {

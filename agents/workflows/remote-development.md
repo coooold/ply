@@ -3,8 +3,8 @@
 ## Current Model
 
 Remote functionality is owned by the workspace server runtime. The Electron app
-keeps SSH connection management for transport, credentials, host config parsing,
-and external "open in SSH" integrations, but runtime behavior should go through
+keeps SSH connection management for transport, credentials, and host config
+parsing, but runtime behavior should go through
 the workspace-server wire contract instead of desktop-side SSH exec, SFTP, PTY,
 or shell-profile code.
 
@@ -21,8 +21,6 @@ or shell-profile code.
   reconnecting Wire client over SSH streamlocal forwarding
 - `src/main/core/wire-workers/` — desktop-local wire runtime workers for local
   projects while remote runtimes are served by the workspace server
-- `src/main/utils/remoteOpenIn.ts` and `src/main/utils/shellEscape.ts` — external
-  SSH URL/command helpers that intentionally bypass workspace-server runtimes
 
 ## Authentication And Storage
 

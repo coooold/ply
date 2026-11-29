@@ -6,6 +6,7 @@ import {
   type AutomationDeployment,
   type AutomationId,
 } from '../../api/deployment';
+import type { UnknownProviderError } from '../../api/errors';
 import type { AutomationRun, AutomationRunId } from '../../api/run';
 import type { AutomationDeploymentStore } from '../persistence/deployment-store';
 import type { AutomationRunStore } from '../persistence/run-store';
@@ -27,6 +28,7 @@ export type AutomationSchedulerOptions = {
   runStore: AutomationRunStore;
   transitions: AutomationRunTransitions;
   execute: AutomationRunExecutor;
+  validateProvider: (providerId: string) => UnknownProviderError | null;
   clock?: Clock;
   logger?: Logger;
   tickIntervalMs?: number;
@@ -47,6 +49,7 @@ export class AutomationScheduler {
   private readonly runStore: AutomationRunStore;
   private readonly transitions: AutomationRunTransitions;
   private readonly execute: AutomationRunExecutor;
+  private readonly validateProvider: AutomationSchedulerOptions['validateProvider'];
   private readonly clock: Clock;
   private readonly logger: Logger;
   private readonly tickIntervalMs: number;
@@ -65,6 +68,7 @@ export class AutomationScheduler {
     this.runStore = options.runStore;
     this.transitions = options.transitions;
     this.execute = options.execute;
+    this.validateProvider = options.validateProvider;
     this.clock = options.clock ?? systemClock;
     this.logger = options.logger ?? noopLogger;
     this.tickIntervalMs = positiveInteger(
@@ -192,6 +196,7 @@ export class AutomationScheduler {
         this.transitions.markSkipped(run.id, { step: 'queue', code: 'automation_disabled' }, now);
         continue;
       }
+      if (this.skipUnsupportedProvider(run, now)) continue;
       if (run.status !== 'scheduled') continue;
 
       const scheduleChanged =
@@ -211,8 +216,20 @@ export class AutomationScheduler {
 
   private ensureScheduledRuns(now: number): void {
     for (const deployment of this.deploymentStore.listEnabledDeployments()) {
+      if (this.validateProvider(deployment.agent.start.providerId)) continue;
       this.ensureScheduledRun(deployment, now);
     }
+  }
+
+  private skipUnsupportedProvider(run: AutomationRun, now: number): boolean {
+    const error = this.validateProvider(run.configSnapshot.agent.start.providerId);
+    if (!error) return false;
+    this.transitions.markSkipped(
+      run.id,
+      { step: 'queue', code: error.type, message: error.message },
+      now
+    );
+    return true;
   }
 
   private ensureScheduledRun(deployment: AutomationDeployment, now: number): AutomationRun | null {
@@ -278,6 +295,10 @@ export class AutomationScheduler {
         }
         if (!deployment.enabled) {
           this.transitions.markSkipped(run.id, { step: 'queue', code: 'automation_disabled' }, now);
+          madeProgress = true;
+          continue;
+        }
+        if (this.skipUnsupportedProvider(run, now)) {
           madeProgress = true;
           continue;
         }

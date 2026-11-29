@@ -1,5 +1,6 @@
 import type {
   Client,
+  CreateElicitationResponse,
   CreateTerminalRequest,
   CreateTerminalResponse,
   KillTerminalRequest,
@@ -20,6 +21,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 import type { NormalizedEvent } from '#runtimes/acp/api';
 import type { AcpConnectionContext } from '#runtimes/acp/node/connection/source';
+import type { SessionFormRequest } from '#runtimes/acp/node/session/input-request-broker';
 import type { FsPort } from './fs-port';
 import type { TerminalPort } from './terminal-port';
 
@@ -33,6 +35,10 @@ export interface InboundRouter {
     connection: AcpConnectionContext,
     params: RequestPermissionRequest
   ): Promise<RequestPermissionResponse>;
+  onInputRequest(
+    connection: AcpConnectionContext,
+    params: SessionFormRequest
+  ): Promise<CreateElicitationResponse>;
   onCreateTerminal(
     connection: AcpConnectionContext,
     params: CreateTerminalRequest
@@ -56,6 +62,12 @@ export function buildAgentClient(
 
     requestPermission: (params: RequestPermissionRequest): Promise<RequestPermissionResponse> => {
       return router.onPermissionRequest(connection, params);
+    },
+
+    unstable_createElicitation: (params) => {
+      // This client supports session-bound forms, not external URLs or pre-session auth forms.
+      if (params.mode !== 'form' || !('sessionId' in params)) return { action: 'cancel' };
+      return router.onInputRequest(connection, params);
     },
 
     readTextFile: async (params: ReadTextFileRequest): Promise<ReadTextFileResponse> => {

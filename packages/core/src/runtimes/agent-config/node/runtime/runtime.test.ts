@@ -348,6 +348,35 @@ describe('AgentConfigRuntime', () => {
     await runtime.dispose();
   });
 
+  it('never probes or publishes an unregistered agent', async () => {
+    const authCheckStatus = vi.fn(async () => ({ kind: 'authenticated' as const }));
+    const { runtime } = makeRuntime({ authCheckStatus });
+    const providerId = 'retired-agent';
+    const statusSource = runtime.authStatusSource();
+
+    await expect(runtime.refreshAuthStatus(providerId)).resolves.toEqual({
+      success: false,
+      error: { type: 'unknown-provider', providerId },
+    });
+    await expect(runtime.listMcpForAgent(providerId)).resolves.toEqual({
+      success: false,
+      error: { type: 'unknown-provider', providerId },
+    });
+    await expect(statusSource.getStatus(providerId)).resolves.toEqual({ kind: 'unknown' });
+    expect(statusSource.markUnauthenticated(providerId)).toEqual({ kind: 'unknown' });
+    const lease = runtime.agentsLiveHost().acquireState(undefined, 'list');
+    try {
+      const source = await lease.ready();
+      expect((await source.snapshot()).data).toStrictEqual({
+        claude: expect.objectContaining({ providerId: 'claude' }),
+      });
+    } finally {
+      await lease.release();
+    }
+    expect(authCheckStatus).not.toHaveBeenCalled();
+    await runtime.dispose();
+  });
+
   it('does not let stale auth probes overwrite newer status updates', async () => {
     let resolveProbe!: () => void;
     const probeGate = new Promise<void>((resolve) => {

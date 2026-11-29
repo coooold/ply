@@ -34,13 +34,16 @@ const connArgs = (scope: Scope, onClosed = vi.fn()) => ({
   providerId: 'test-provider',
   spawn: spawnSpec(),
   scope,
-  buildClient: vi.fn(),
+  buildClient: (): Client => ({
+    sessionUpdate() {},
+    requestPermission: () => ({ outcome: { outcome: 'cancelled' } }),
+  }),
   onClosed,
 });
 
 describe('createAcpAgentConnection()', () => {
   it('spawns the resolved spec, initializes, and returns a ready connection', async () => {
-    const { host, behavior, scope } = makeCtx();
+    const { host, behavior, scope, fakeAgent } = makeCtx();
     const result = await createAcpAgentConnection({ host, behavior }, connArgs(scope));
 
     expect(isOk(result)).toBe(true);
@@ -48,6 +51,7 @@ describe('createAcpAgentConnection()', () => {
     expect(host.allHandles).toHaveLength(1);
     expect(result.data.supportsLoadSession).toBe(true);
     expect(result.data.mcpCapabilities).toEqual({ http: false, sse: false });
+    expect(fakeAgent.initialize.mock.calls[0]?.[0].clientCapabilities.elicitation).toBeUndefined();
   });
 
   it('returns err(spawn_failed) when spawn throws', async () => {
@@ -222,3 +226,4 @@ describe('createAcpAgentConnection()', () => {
     expect((out as { enriched?: boolean }).enriched).toBe(true);
   });
 });
+import type { Client } from '@agentclientprotocol/sdk';

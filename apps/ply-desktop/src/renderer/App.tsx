@@ -1,12 +1,14 @@
 import { Tooltip } from '@ply/ui/react/primitives';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { openFileStore } from '@core/features/editor/api/browser/open-file-store/open-file-store';
 import { useLegacyPortStatus } from '@core/features/legacy-port/api/browser/useLegacyPort';
 import { TerminalPoolProvider } from '@core/features/terminals/browser/pty/pty-pool-provider';
 import { confirmOpenExternalLink } from '@core/features/workbench/api/browser/open-external-link';
 import { Onboarding } from '@core/features/workbench/browser/onboarding/onboarding';
 import { FramelessTitlebarOverlay } from '@core/features/workbench/browser/window-controls';
 import { WorkspaceLayoutContextProvider } from '@core/features/workbench/contributions/browser/layout-provider';
+import type { TaskWindowTarget } from '@core/primitives/desktop-host/api/task-window';
 import { ExternalLinkProvider } from '@core/primitives/external-links/browser';
 import { queryClient } from '@core/primitives/query/browser/query-client';
 import { HostRecoveryWakeups } from '@core/services/hosts/browser/recovery-wakeups';
@@ -22,14 +24,23 @@ export const HAS_SEEN_ONBOARDING = 'emdash:has-seen-onboarding:v1';
 
 type AppView = 'onboarding' | 'welcome' | 'workspace';
 
-function AppContent() {
+function AppContent({ taskWindow }: { taskWindow?: TaskWindowTarget }) {
   const [view, setView] = useState<AppView>(() =>
-    localStorage.getItem(HAS_SEEN_ONBOARDING) === 'true' ? 'workspace' : 'onboarding'
+    taskWindow || localStorage.getItem(HAS_SEEN_ONBOARDING) === 'true' ? 'workspace' : 'onboarding'
   );
 
   const { data: legacyStatus, isLoading: legacyLoading } = useLegacyPortStatus();
 
-  const isLoading = legacyLoading;
+  const isLoading = !taskWindow && legacyLoading;
+
+  useEffect(() => {
+    if (!taskWindow) return;
+    const vetoDirtyUnload = (event: BeforeUnloadEvent) => {
+      if (openFileStore.dirtyEntries().length > 0) event.preventDefault();
+    };
+    window.addEventListener('beforeunload', vetoDirtyUnload);
+    return () => window.removeEventListener('beforeunload', vetoDirtyUnload);
+  }, [taskWindow]);
 
   const queriesReported = useRef(false);
   useEffect(() => {
@@ -57,10 +68,10 @@ function AppContent() {
   };
 
   const handleOpenSettingsFromMenu = useCallback(() => {
-    if (view === 'onboarding' && needsImport) return false;
+    if (taskWindow || (view === 'onboarding' && needsImport)) return false;
     setView('workspace');
     return true;
-  }, [view, needsImport]);
+  }, [taskWindow, view, needsImport]);
 
   const renderContent = () => {
     // Linux runs frameless (`frame: false`), so every branch — including the
@@ -88,18 +99,21 @@ function AppContent() {
         </>
       );
     }
-    return <Workspace />;
+    return <Workspace taskWindow={taskWindow} />;
   };
 
   return (
     <Tooltip.Provider delay={300}>
       <WorkspaceLayoutContextProvider>
         <TerminalPoolProvider>
-          <AppMenuEvents onOpenSettings={handleOpenSettingsFromMenu} />
+          <AppMenuEvents
+            onOpenSettings={handleOpenSettingsFromMenu}
+            taskWindow={Boolean(taskWindow)}
+          />
           <ExternalLinkProvider openExternalLink={confirmOpenExternalLink}>
             <ThemeProvider>
               <ModalRenderer />
-              <AppShutdownLifecycle />
+              {!taskWindow && <AppShutdownLifecycle />}
               <HostRecoveryWakeups />
               {renderContent()}
             </ThemeProvider>
@@ -110,10 +124,10 @@ function AppContent() {
   );
 }
 
-export function App() {
+export function App({ taskWindow }: { taskWindow?: TaskWindowTarget }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <AppContent />
+      <AppContent taskWindow={taskWindow} />
     </QueryClientProvider>
   );
 }

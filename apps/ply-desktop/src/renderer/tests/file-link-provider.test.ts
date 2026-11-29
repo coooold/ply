@@ -41,7 +41,6 @@ describe('file link provider', () => {
           end: { x: 11, y: 2 },
         },
         text: 'src/renderer/lib/pty/file-link-provider.ts',
-        isExternal: false,
       },
     ]);
     expect(findFileLinks(buffer, 2)[0]?.text).toBe('src/renderer/lib/pty/file-link-provider.ts');
@@ -63,7 +62,6 @@ describe('file link provider', () => {
         end: { x: 79, y: 1 },
       },
       text: 'src/main/core/conversations/impl/local-conversation.ts',
-      isExternal: false,
     };
     const expectedSecondLineLink = {
       range: {
@@ -71,7 +69,6 @@ describe('file link provider', () => {
         end: { x: 42, y: 2 },
       },
       text: 'src/main/core/conversations/impl/local-conversation.ts',
-      isExternal: false,
     };
     expect(findFileLinks(buffer, 1)).toEqual([expectedFirstLineLink]);
     expect(findFileLinks(buffer, 2)).toEqual([expectedSecondLineLink]);
@@ -97,7 +94,7 @@ describe('file link provider', () => {
     expect(findFileLinks(buffer, 3)).toEqual([]);
   });
 
-  it('classifies absolute and home-relative paths as external', () => {
+  it('detects absolute and home-relative paths for copying', () => {
     const buffer = makeBuffer([
       new MockBufferLine('open /tmp/output/report.md and ~/notes/todo.md'),
     ]);
@@ -109,7 +106,6 @@ describe('file link provider', () => {
           end: { x: 26, y: 1 },
         },
         text: '/tmp/output/report.md',
-        isExternal: true,
       },
       {
         range: {
@@ -117,7 +113,6 @@ describe('file link provider', () => {
           end: { x: 46, y: 1 },
         },
         text: '~/notes/todo.md',
-        isExternal: true,
       },
     ]);
   });
@@ -166,12 +161,12 @@ describe('file link provider', () => {
 
   it('only opens links when the activation modifier is pressed', () => {
     const openedFiles: string[] = [];
-    const openedExternal: string[] = [];
-    const buffer = makeBuffer([new MockBufferLine('open ./src/app.ts and /tmp/report.md')]);
+    const buffer = makeBuffer([
+      new MockBufferLine('open ./src/app.ts and /tmp/report.md and ~/notes/todo.md'),
+    ]);
     const provider = new FileLinkProvider(
       { buffer: { active: buffer } } as never,
       (filePath) => openedFiles.push(filePath),
-      (filePath) => openedExternal.push(filePath),
       new ActivationModifierTracker(true)
     );
 
@@ -180,6 +175,7 @@ describe('file link provider', () => {
       links = providedLinks ?? [];
     });
 
+    expect(links.map((link) => link.text)).toEqual(['./src/app.ts']);
     const relativeLink = links[0]!;
     relativeLink.activate(
       { button: 0, metaKey: false, ctrlKey: false } as MouseEvent,
@@ -194,21 +190,6 @@ describe('file link provider', () => {
       relativeLink.text
     );
 
-    const externalLink = links[1]!;
-    externalLink.activate(
-      { button: 0, metaKey: false, ctrlKey: false } as MouseEvent,
-      externalLink.text
-    );
-    externalLink.activate(
-      { button: 2, metaKey: true, ctrlKey: false } as MouseEvent,
-      externalLink.text
-    );
-    externalLink.activate(
-      { button: 0, metaKey: true, ctrlKey: false } as MouseEvent,
-      externalLink.text
-    );
-
     expect(openedFiles).toEqual(['src/app.ts']);
-    expect(openedExternal).toEqual(['/tmp/report.md']);
   });
 });

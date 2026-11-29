@@ -210,14 +210,12 @@ describe('buildAllowlistedAgentEnv', () => {
         PATH: '/bin',
         anthropic_api_key: 'excluded',
         ANTHROPIC_API_KEY: 'included',
-        META_API_KEY: 'meta-secret',
       },
       { platform: 'posix' }
     );
 
     expect(env.PATH).toBe('/bin');
     expect(env.ANTHROPIC_API_KEY).toBe('included');
-    expect(env.META_API_KEY).toBe('meta-secret');
   });
 
   it('forwards all persistent XDG base-directory variables', () => {
@@ -238,30 +236,26 @@ describe('buildAllowlistedAgentEnv', () => {
     expect(env.XDG_UNSAFE_HOME).toBeUndefined();
   });
 
-  it('forwards supported Prime configuration without leaking internal daemon state', () => {
+  it('forwards Codex and Claude settings and model gateways, but not retired CLI credentials', () => {
     const env = buildAllowlistedAgentEnv({
-      HOME: '/home/ada',
-      PATH: '/usr/bin',
-      PRIME_AGENT_CODING_AGENT_DIR: '/configs/prime-agent',
-      PRIME_AGENT_SESSION_DIR: '/sessions/prime-agent',
-      PRIME_AGENT_KERNEL_PYTHON: '/opt/prime/kernel-python',
-      PRIME_AGENT_TELEMETRY: 'off',
-      PRIME_API_KEY: 'prime-secret',
-      PRIME_TEAM_ID: 'team-1',
-      RLM_MAX_DEPTH: '3',
-      PRIME_AGENT_INTERNAL_DAEMON_WORKER_TOKEN: 'do-not-forward',
+      CODEX_HOME: '/configs/codex',
+      CLAUDE_CONFIG_DIR: '/configs/claude',
+      OPENAI_API_KEY: 'openai-secret',
+      ANTHROPIC_API_KEY: 'anthropic-secret',
+      OPENROUTER_API_KEY: 'gateway-secret',
+      PRIME_API_KEY: 'legacy-prime-secret',
+      COPILOT_CLI_TOKEN: 'legacy-copilot-secret',
     });
 
     expect(env).toMatchObject({
-      PRIME_AGENT_CODING_AGENT_DIR: '/configs/prime-agent',
-      PRIME_AGENT_SESSION_DIR: '/sessions/prime-agent',
-      PRIME_AGENT_KERNEL_PYTHON: '/opt/prime/kernel-python',
-      PRIME_AGENT_TELEMETRY: 'off',
-      PRIME_API_KEY: 'prime-secret',
-      PRIME_TEAM_ID: 'team-1',
-      RLM_MAX_DEPTH: '3',
+      CODEX_HOME: '/configs/codex',
+      CLAUDE_CONFIG_DIR: '/configs/claude',
+      OPENAI_API_KEY: 'openai-secret',
+      ANTHROPIC_API_KEY: 'anthropic-secret',
+      OPENROUTER_API_KEY: 'gateway-secret',
     });
-    expect(env.PRIME_AGENT_INTERNAL_DAEMON_WORKER_TOKEN).toBeUndefined();
+    expect(env).not.toHaveProperty('PRIME_API_KEY');
+    expect(env).not.toHaveProperty('COPILOT_CLI_TOKEN');
   });
 });
 

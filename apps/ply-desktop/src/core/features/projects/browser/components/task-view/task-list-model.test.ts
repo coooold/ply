@@ -83,16 +83,6 @@ describe('createTaskListView', () => {
     expect(visibleIds(view)).toEqual(['b']);
   });
 
-  it('searches by task name', () => {
-    const { view } = createView([
-      task({ id: 'a', name: 'Fix login bug' }),
-      task({ id: 'b', name: 'Refactor sidebar' }),
-    ]);
-
-    view.store.search?.setQuery('sidebar');
-    expect(visibleIds(view)).toEqual(['b']);
-  });
-
   it('orders by recency with id tiebreak for the default sort', () => {
     const { view } = createView([
       task({ id: 'old', updatedAt: '2026-01-01T00:00:00Z' }),

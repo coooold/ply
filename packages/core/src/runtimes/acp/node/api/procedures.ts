@@ -6,7 +6,9 @@ import type {
   AcpEditQueuedPromptError,
   AcpExportRawLogError,
   AcpExportTranscriptError,
+  AcpInputDecision,
   AcpLoadHistoryError,
+  AcpResolveInputRequestError,
   AcpResolvePermissionError,
   AcpSendPromptError,
   AcpSetOptionError,
@@ -89,6 +91,12 @@ export function createAcpProcedures(runtime: AcpRuntime) {
       optionId: string;
     }): Result<void, AcpResolvePermissionError> {
       return runtime.resolvePermission(input.conversationId, input.requestId, input.optionId);
+    },
+    resolveInputRequest(
+      input: { conversationId: string; requestId: string } & AcpInputDecision
+    ): Result<void, AcpResolveInputRequestError> {
+      const { conversationId, requestId, ...decision } = input;
+      return runtime.resolveInputRequest(conversationId, requestId, decision);
     },
     exportAcpTranscript(input: {
       conversationId: string;

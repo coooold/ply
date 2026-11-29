@@ -19,6 +19,10 @@ export async function linkConversationToTask(
     throw new Error(`Conversation ${input.conversationId} was not found`);
   }
 
+  if (row.type !== 'acp') {
+    throw new Error('Only chat conversations can be linked to a task');
+  }
+
   const [task] = db
     .select({ id: tasks.id })
     .from(tasks)

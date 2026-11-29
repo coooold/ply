@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { DIFF_EDITOR_BASE_OPTIONS } from '@core/features/editor/browser/monaco/editorConfig';
+import { DEFAULT_EDITOR_OPTIONS } from '@core/features/editor/browser/renderers/utils';
+
+describe('DEFAULT_EDITOR_OPTIONS', () => {
+  it('hides the minimap in the text editor', () => {
+    expect(DEFAULT_EDITOR_OPTIONS.minimap.enabled).toBe(false);
+  });
+});
 
 describe('DIFF_EDITOR_BASE_OPTIONS', () => {
   it('keeps unchanged diff regions visible for large text selection', () => {

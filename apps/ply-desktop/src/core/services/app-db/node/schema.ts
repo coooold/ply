@@ -1,6 +1,7 @@
 import type { TerminalShellId } from '@ply/core/primitives/terminal-shell/api';
 import { sql } from 'drizzle-orm';
 import {
+  foreignKey,
   index,
   integer,
   primaryKey,
@@ -20,6 +21,7 @@ import {
 } from '@core/primitives/conversations/api';
 import { linkedIssue } from '@core/primitives/linked-issues/api';
 import { providerAccountMeta } from '@core/primitives/provider-accounts/api';
+import { requirementDefinition } from '@core/primitives/requirements/api/definition';
 import { sshConnectionMetadata } from '@core/primitives/ssh/api';
 import { workspaceConfig } from '@core/primitives/workspaces/api';
 import {
@@ -34,6 +36,7 @@ import type { WorkspaceKind } from '@core/primitives/workspaces/api';
 import { notificationPayload } from '@root/src/core/services/notifications/api';
 import type { StoredBranch } from './stored-branch';
 import { versionedJsonColumn } from './versioned-column';
+import { workbenchModules, workbenchSnapshot } from './workbench-snapshot';
 
 export const sshConnections = sqliteTable(
   'ssh_connections',
@@ -84,6 +87,83 @@ export const projects = sqliteTable(
     repositoryWorkspaceIdIdx: uniqueIndex('idx_projects_repository_workspace_id')
       .on(table.repositoryWorkspaceId)
       .where(sql`${table.repositoryWorkspaceId} IS NOT NULL AND ${table.deletedAt} IS NULL`),
+  })
+);
+
+export const requirements = sqliteTable(
+  'requirements',
+  {
+    id: text('id').primaryKey(),
+    // The requirement can still be read if its project was removed. Never rebind it
+    // to a different project that happens to use the same repository or path.
+    projectId: text('project_id').notNull(),
+    definition: versionedJsonColumn(requirementDefinition)('definition').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => ({
+    projectIdIdx: index('idx_requirements_project_id').on(table.projectId),
+  })
+);
+
+export const workbenchTemplates = sqliteTable(
+  'workbench_templates',
+  {
+    id: text('id').notNull(),
+    version: integer('version').notNull(),
+    title: text('title').notNull(),
+    definition: versionedJsonColumn(workbenchSnapshot)('definition').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.id, table.version] }),
+  })
+);
+
+export const workbenchRequirements = sqliteTable(
+  'workbench_requirements',
+  {
+    id: text('id').primaryKey(),
+    // Compatibility execution still owns these definitions. Project links are independent
+    // of worktrees; explicit deletion of a legacy requirement also removes its projection.
+    legacyRequirementId: text('legacy_requirement_id')
+      .unique()
+      .references(() => requirements.id, { onDelete: 'cascade' }),
+    title: text('title'),
+    goal: text('goal'),
+    templateId: text('template_id'),
+    templateVersion: integer('template_version'),
+    strategy: text('strategy').$type<'independent-branch' | 'merge-to-target'>(),
+    state: versionedJsonColumn(workbenchSnapshot)('state'),
+    revision: integer('revision').notNull().default(0),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (table) => ({
+    template: foreignKey({
+      columns: [table.templateId, table.templateVersion],
+      foreignColumns: [workbenchTemplates.id, workbenchTemplates.version],
+    }),
+  })
+);
+
+export const workbenchProjects = sqliteTable(
+  'workbench_projects',
+  {
+    requirementId: text('requirement_id')
+      .notNull()
+      .references(() => workbenchRequirements.id, { onDelete: 'cascade' }),
+    // Deliberately not FKs: deleting a project/root never erases historical provenance
+    // and a newly added project at the same path must not inherit the old binding.
+    projectId: text('project_id').notNull(),
+    repositoryId: text('repository_id'),
+    baselineCommit: text('baseline_commit'),
+    integrationBranch: text('integration_branch'),
+    targetBranch: text('target_branch'),
+    modules: versionedJsonColumn(workbenchModules)('modules'),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.requirementId, table.projectId] }),
+    projectIdIdx: index('idx_workbench_projects_project_id').on(table.projectId),
   })
 );
 

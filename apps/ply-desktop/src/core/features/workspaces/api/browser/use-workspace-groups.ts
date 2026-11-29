@@ -79,15 +79,18 @@ export function useProjectWorkspaceUsage(
 export async function deleteProjectWorkspaces({
   projectId,
   paths,
+  expectedWorkspaces,
   deleteConversations,
 }: {
   projectId: string;
   paths: string[];
+  expectedWorkspaces?: { path: string; workspaceId: string | null }[];
   deleteConversations?: boolean;
 }) {
   return (await getProjectWorkspacesClient()).deleteProjectWorkspaces({
     projectId,
     paths,
+    expectedWorkspaces,
     deleteConversations,
   });
 }

@@ -458,6 +458,7 @@ function invalidDefinition(reason: InvalidAutomationDefinitionReason): Automatio
     name_required: 'Give the automation a name.',
     automation_not_configured: 'Finish configuring the automation before saving.',
     conversation_config_prompt_required: 'Add a prompt before saving.',
+    conversation_config_provider_unsupported: 'Select Codex or Claude Code to run this automation.',
     cron_invalid: 'Enter a valid schedule.',
   };
   return { type: 'invalid-definition', reason, message: messages[reason] };

@@ -14,13 +14,12 @@ import { openModal } from '@core/manifests/browser/modal-api';
 import { projectAvailabilityUi } from '@core/manifests/browser/project-availability-ui';
 import { windowScope } from '@core/manifests/browser/scope-catalog';
 import { confirmRegistry } from '@core/primitives/keybindings/browser';
+import { modalStore } from '@core/primitives/modals/react/modal-store';
 import {
   useViewParams,
   useWorkspaceSlots,
 } from '@core/primitives/navigation/browser/navigation-hooks';
 import { getNavigationHistory } from '@core/primitives/navigation/browser/navigation-selectors';
-import { toggleSettingsView } from '@core/primitives/navigation/browser/settings-toggle';
-import { openInCommandRegistry } from '@core/primitives/open-in-apps/browser/open-in-command-registry';
 import { disabled, enabled, hidden, type ViewScopeImpl } from '@core/primitives/view-scopes/api';
 import { scopes } from '@core/primitives/view-scopes/browser';
 import { useViewScope, ViewScopeInstanceProvider } from '@core/primitives/view-scopes/react';
@@ -41,7 +40,10 @@ export function WindowScope({ children }: { readonly children: ReactNode }) {
 
   const implementation = {
     'app.settings': () => ({
-      execute: () => toggleSettingsView(),
+      execute: () => {
+        // The native menu accelerator and renderer hotkey can both fire for Cmd+,.
+        if (modalStore.activeModalId !== 'settingsModal') void openModal('settingsModal');
+      },
     }),
     'app.newProject': () => ({
       execute: () => {
@@ -95,10 +97,6 @@ export function WindowScope({ children }: { readonly children: ReactNode }) {
           workspaceId,
         });
       },
-    }),
-    'app.openInEditor': () => ({
-      availability: () => (openInCommandRegistry.get() ? enabled : hidden),
-      execute: () => openInCommandRegistry.get()?.trigger(),
     }),
     'app.confirm': () => ({
       availability: () => (confirmRegistry.current?.isEnabled() ? enabled : hidden),

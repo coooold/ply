@@ -33,6 +33,7 @@ const SIDEBAR_ITEMS: PageSidebarMenuItem[] = [
   navItemFor('browser'),
   navItemFor('repository'),
   navItemFor('prompts'),
+  navItemFor('plugins'),
   LOCAL_SECTION,
   navItemFor('system'),
   navItemFor('workspaces-local'),
@@ -59,6 +60,7 @@ export const SettingsPage = observer(function SettingsPage({
   openDetail,
   closeDetail,
   setDetailPath,
+  presentation = 'page',
 }: {
   tab: SettingsPageTab;
   detail?: string[];
@@ -66,6 +68,7 @@ export const SettingsPage = observer(function SettingsPage({
   openDetail: (detailId: string) => void;
   closeDetail: () => void;
   setDetailPath: (path: string[] | undefined) => void;
+  presentation?: 'page' | 'modal';
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -124,25 +127,24 @@ export const SettingsPage = observer(function SettingsPage({
         }
       : null;
 
-  const focusSearchInput = useCallback(() => {
-    searchInputRef.current?.focus();
+  const focusSearchInput = useCallback((event: KeyboardEvent) => {
+    const input = searchInputRef.current;
+    if (!input) return;
+    // Search shortcuts should not steal focus from a dialog open above this page.
+    const focusedDialog =
+      event.target instanceof Element ? event.target.closest('[role="dialog"]') : null;
+    if (focusedDialog !== input.closest('[role="dialog"]')) return;
+    event.preventDefault();
+    input.focus();
   }, []);
 
-  useChordKeydown(
-    'Mod+F',
-    (event) => {
-      event.preventDefault();
-      focusSearchInput();
-    },
-    { enabled: true }
-  );
+  useChordKeydown('Mod+F', focusSearchInput);
 
   useChordKeydown(
     '/',
     (event) => {
       if (isTextInputFocusTarget(event.target)) return;
-      event.preventDefault();
-      focusSearchInput();
+      focusSearchInput(event);
     },
     { enabled: true }
   );
@@ -150,11 +152,13 @@ export const SettingsPage = observer(function SettingsPage({
   return (
     <SettingsSearchProvider query={searchQuery} setQuery={setSearchQuery}>
       <PageLayout
+        density={presentation === 'modal' ? 'compact' : undefined}
         sidebar={
           <PageLayout.SidebarMenu
             items={visibleItems}
             activeId={activeTab}
-            draggable
+            draggable={presentation === 'page'}
+            fitContainer={presentation === 'modal'}
             header={
               <SearchInput
                 ref={searchInputRef}
@@ -187,7 +191,9 @@ export const SettingsPage = observer(function SettingsPage({
       >
         {detailView ? (
           <PageLayout.Content>
-            <div className="sticky top-0 z-10 bg-background pt-10 pb-4">
+            <div
+              className={`sticky top-0 z-10 bg-background pb-4 ${presentation === 'modal' ? 'pt-4' : 'pt-10'}`}
+            >
               <Breadcrumbs
                 items={[
                   {

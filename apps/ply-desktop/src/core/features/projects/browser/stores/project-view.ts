@@ -8,26 +8,35 @@ import type {
 import type { IssueProviderType } from '@core/primitives/issue-providers/api';
 import type { MementoHandle } from '@core/primitives/mementos/browser';
 
-export type ProjectView = 'tasks' | 'pull-request' | 'workspaces' | 'settings';
-
 export class ProjectViewStore {
   readonly taskView: TaskViewStore;
+  openedFilePath: string | null = null;
 
   constructor(private readonly handle: MementoHandle<ProjectViewState>) {
     this.taskView = new TaskViewStore(handle);
     makeAutoObservable<ProjectViewStore, 'handle'>(this, { handle: false, taskView: false });
   }
 
-  get activeView(): ProjectView {
-    return this.handle.value.activeView;
+  get restoringWorkspaceManagement(): boolean {
+    return this.handle.value.activeView === 'workspaces';
   }
 
   get selectedIssueProvider(): IssueProviderType | null {
     return (this.handle.value.selectedIssueProvider as IssueProviderType | undefined) ?? null;
   }
 
-  setProjectView(view: ProjectView) {
-    this.handle.update((current) => ({ ...current, activeView: view }));
+  openFile(path: string): void {
+    this.openedFilePath = path;
+  }
+
+  closeFile(path: string): void {
+    if (this.openedFilePath === path) this.openedFilePath = null;
+  }
+
+  finishWorkspaceManagementRestore() {
+    if (this.restoringWorkspaceManagement) {
+      this.handle.update((current) => ({ ...current, activeView: 'tasks' }));
+    }
   }
 
   setSelectedIssueProvider(provider: IssueProviderType | null) {

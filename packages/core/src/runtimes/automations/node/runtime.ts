@@ -11,6 +11,7 @@ import type {
   RunReadError,
   RemoveError,
   StartRunError,
+  UnknownProviderError,
 } from '../api/errors';
 import { automationRunStatuses, type AutomationRun } from '../api/run';
 import type {
@@ -42,6 +43,7 @@ import { AutomationScheduler } from './scheduling/scheduler';
 
 export type AutomationsRuntimeOptions = {
   handle: StoreHandle<AutomationsDb>;
+  providerIds: readonly string[];
   workspacePort: AutomationWorkspacePort;
   sessionPort: AutomationSessionPort;
   clock?: Clock;
@@ -56,12 +58,14 @@ export class AutomationsRuntime {
   private readonly transitions: AutomationRunTransitions;
   private readonly scheduler: AutomationScheduler;
   private readonly clock: Clock;
+  private readonly providerIds: ReadonlySet<string>;
   private readonly activeAutomationIds = new Set<AutomationId>();
   private allRunEventsActive = false;
   readonly runEventsHost: EventStreamHost<typeof automationsContract.runEvents>;
 
   constructor(options: AutomationsRuntimeOptions) {
     this.clock = options.clock ?? systemClock;
+    this.providerIds = new Set(options.providerIds);
     const logger = options.logger ?? noopLogger;
 
     this.deploymentStore = new AutomationDeploymentStore(options.handle);
@@ -98,6 +102,7 @@ export class AutomationsRuntime {
       runStore: this.runStore,
       transitions: this.transitions,
       execute: executor,
+      validateProvider: (providerId) => this.validateProvider(providerId),
       clock: this.clock,
       logger,
       tickIntervalMs: options.tickIntervalMs,
@@ -116,6 +121,9 @@ export class AutomationsRuntime {
   }
 
   async deploy(input: DeployInput): Promise<Result<DeployResult, DeployError>> {
+    const providerError = this.validateProvider(input.agent.start.providerId);
+    if (providerError) return err(providerError);
+
     const now = this.clock.now();
     const scheduleError = validateAutomationSchedule(input.schedule, now);
     if (scheduleError) return err(scheduleError);
@@ -167,6 +175,9 @@ export class AutomationsRuntime {
         message: `Automation ${automationId} is disabled`,
       });
     }
+    const providerError = this.validateProvider(deployment.agent.start.providerId);
+    if (providerError) return err(providerError);
+
     const run = this.scheduler.runNow(deployment);
     return ok({ run });
   }
@@ -229,6 +240,16 @@ export class AutomationsRuntime {
       latestRun: this.runStore.getLatestRun(input.automationId),
       nextScheduledRun: this.runStore.getNextScheduledRun(input.automationId),
     });
+  }
+
+  private validateProvider(providerId: string): UnknownProviderError | null {
+    return this.providerIds.has(providerId)
+      ? null
+      : {
+          type: 'unknown-provider',
+          providerId,
+          message: `Agent provider '${providerId}' is not supported. Select a supported agent to run this automation.`,
+        };
   }
 
   private emitRunEvent(run: AutomationRun): void {

@@ -1,9 +1,4 @@
-import {
-  hostRefEquals,
-  LOCAL_HOST_REF,
-  parseHostRef,
-  type HostRef,
-} from '@ply/core/primitives/host/api';
+import { hostRefEquals, LOCAL_HOST_REF, parseHostRef } from '@ply/core/primitives/host/api';
 import { getPluginMetadata } from '@core/features/agents/api/node/plugin-registry';
 import { AutomationsService } from '@core/features/automations/api/node/automations-service';
 import { buildAutomationDeployment } from '@core/features/automations/node/deployment-builder';
@@ -79,10 +74,8 @@ import {
 } from '@main/core/runtime/operations/session-cleanup';
 import { sweepSessionHygiene } from '@main/core/runtime/operations/session-hygiene';
 import { createDesktopSessionIntentStores } from '@main/core/runtime/session-intent-stores';
-import { getTerminalColorEnv } from '@main/core/terminal-shell/color-env';
 import { cleanupLegacyOperationsDatabases } from '@main/db/legacy-operations-cleanup';
 import type { DesktopRuntimes } from '@main/gateway/desktop-runtimes';
-import { createDesktopWorkspaceRuntimeAcquirer } from '@main/gateway/workspace-runtime';
 import { setBrowserCorsRelaxationSettings } from '@main/host/browser/browser-profile-session';
 import { browserWebContentsRegistry } from '@main/host/browser/browser-webcontents-registry';
 import { HostAttachmentRegistry } from '@main/host/host-attachment-registry';
@@ -160,19 +153,6 @@ export async function bootServices(
     deactivateWorkspaceParticipants: (identity) =>
       deactivateWorkspaceParticipants(lifecycleParticipants, identity),
   });
-  const tuiConversationDependencies = {
-    db,
-    getProviderConfig: (providerId: string) => providerOverrideSettings.getItem(providerId),
-    getTaskSettings: () => appSettingsService.get('tasks'),
-    getTerminalColorEnv,
-    // Late-bound: the git-credentials service is constructed further down in
-    // this phase; sessions only call this after boot completes.
-    resolveSessionGitCredentials: (params: {
-      sessionId: string;
-      projectId: string;
-      host: HostRef;
-    }) => gitCredentials.resolveSessionSpec(params),
-  };
   const projectAttachmentAdapter = createProjectAttachmentAdapter({
     db,
     taskSessions: taskSessionManager,
@@ -240,17 +220,7 @@ export async function bootServices(
     workspaceIdentity,
   });
   const createConversationProvider = (options: TaskProviderOpts) =>
-    new TuiConversationProvider(
-      {
-        projectId: options.projectId,
-        taskId: options.taskId,
-        taskPath: options.taskPath,
-        host: options.host,
-        tuiAgents: options.tuiAgents,
-        launchContextSource: options.launchContextSource,
-      },
-      tuiConversationDependencies
-    );
+    new TuiConversationProvider(db, options.taskId, options.tuiAgents);
   const workspaceCreations = new WorkspaceCreations();
   const sessionCleanupDependencies: SessionCleanupDependencies = {
     getAcpRuntimeClient: async () => clients.acp,
@@ -358,10 +328,8 @@ export async function bootServices(
   });
   projectSettingsService.initialize();
   appService.initialize({
-    acquireWorkspaceRuntime: createDesktopWorkspaceRuntimeAcquirer(runtimes, workspaceIdentity),
     emitHostEvent: (event) => desktopHostEvents.emit(undefined, event),
   });
-  appScope.add(() => appService.dispose());
   await step('services:app-settings-init', () => appSettingsService.initialize());
   setTrayVisible((await appSettingsService.get('interface')).showTrayIcon);
   applyNativeTheme(await appSettingsService.get('theme'));

@@ -2,6 +2,7 @@ import { emdashConfigSchema } from '@ply/core/primitives/emdash-config/api';
 import { hostRefEquals } from '@ply/core/primitives/host/api';
 import { hostFileRef } from '@ply/core/primitives/path/api';
 import type { AutomationDeployment } from '@ply/core/runtimes/automations/api';
+import { isSupportedAgentProviderId } from '@ply/plugins/agents/types';
 import { err, ok, type Result } from '@ply/shared';
 import { eq } from 'drizzle-orm';
 import { storedGitSettingsFromRow } from '@core/features/projects/api/node/settings/effective-settings';
@@ -57,6 +58,14 @@ async function buildAutomationDeploymentOnce(
     });
   }
 
+  const conversation = automation.conversationConfig;
+  if (!isSupportedAgentProviderId(conversation.provider)) {
+    return err({
+      type: 'invalid-definition',
+      reason: 'conversation_config_provider_unsupported',
+      message: 'Select Codex or Claude Code to run this automation.',
+    });
+  }
   const project = await dependencies.getProjectById(automation.projectId);
   if (!project) {
     return err({
@@ -67,7 +76,6 @@ async function buildAutomationDeploymentOnce(
   }
   const projectHost = projectHostRef(project);
 
-  const conversation = automation.conversationConfig;
   const prompt = conversation.prompt.trim();
   if (!prompt) {
     return err({

@@ -88,15 +88,11 @@ it.each(['claude', 'codex'] as const)(
         workspaceIdentity,
       });
       const controller = createConversationsWireController({
-        terminalFileSources: { prepare: vi.fn() },
         db: fixture.db,
-        logger: { warn: vi.fn() } as never,
         runtimes,
         workspaceIdentity,
         sessionLaunchContexts,
         projects,
-        taskSessions: { getTask: vi.fn() },
-        withCompensation: async ({ action }) => action(),
         hostIsReachable: () => true,
       });
 
@@ -115,7 +111,7 @@ it.each(['claude', 'codex'] as const)(
             taskConfig: {
               version: '1',
               name: `Task ${agent}`,
-              initialConversation: { id: conversationId, provider: agent, type: 'acp' },
+              initialConversation: { id: conversationId, provider: agent },
             },
             workspaceConfig: {
               version: '2',

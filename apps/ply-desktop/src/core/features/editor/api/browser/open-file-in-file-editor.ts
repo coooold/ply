@@ -5,7 +5,6 @@ import {
   getTaskStore,
 } from '@core/features/tasks/api/browser/task-state/task-selectors';
 import { openFile } from '@core/features/workbench/api/browser/open-file';
-import { openWithOS } from '@core/features/workbench/api/browser/open-with-os';
 import { getTaskComposition } from '@core/features/workbench/api/browser/task-composition-selectors';
 import { workspaceRegistry } from '@core/features/workspaces/api/browser/stores/workspace-registry';
 import {
@@ -91,29 +90,4 @@ export async function openFileInAdjacentPane(
   options: { line?: number } = {}
 ): Promise<void> {
   return openFileInTaskEditor(projectId, taskId, filePath, { ...options, target: 'right' });
-}
-
-/**
- * Terminal sugar over the seam (spec §10). Callers choose the pane target;
- * the explicit "open external" affordance hands off to the OS via
- * {@link openWithOS}.
- */
-export function makeFileLinkHandlers(
-  projectId: string,
-  taskId: string,
-  options: { target?: 'active' | 'right' } = {}
-): { onOpenFile: (filePath: string) => void; onOpenExternal: (filePath: string) => void } {
-  return {
-    onOpenFile: (filePath) => {
-      void openFileInTaskEditor(projectId, taskId, filePath, options);
-    },
-    onOpenExternal: (filePath) => {
-      const provisioned = asProvisioned(getTaskStore(projectId, taskId));
-      if (!provisioned) return;
-      const workspace = workspaceRegistry.get(provisioned.workspaceId);
-      if (!workspace) return;
-      const ref = resolveTaskFileRef(workspace.path, workspace.sshConnectionId, filePath);
-      if (ref) void openWithOS(ref);
-    },
-  };
 }

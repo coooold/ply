@@ -14,9 +14,8 @@ import { deleteTask, type TaskDeletionDependencies } from './deleteTask';
 /**
  * Task deletion as a plain function (operation-log retirement spec §3, §7): the
  * desktop-local stages complete immediately in one transaction, the host-artifact half
- * rides the workspace removal verbs (reachable → verb, unreachable → durable tombstone,
- * ADR 0006), and nothing submits to the operations kernel — the dependency surface has
- * no submitter at all. Ported from the retired delete-task-definition tests.
+ * rides the workspace removal verbs without queuing recovery if unreachable
+ * (ADR 0006). Ported from the retired delete-task-definition tests.
  */
 describe('deleteTask', () => {
   let fixture: Awaited<ReturnType<typeof openFixture>>;
@@ -155,6 +154,19 @@ describe('deleteTask', () => {
     });
     expect(createWorkspaceRegistry(fixture.db).getLive('workspace-1')).toBeUndefined();
     expect(mementos.deleteBySubject).toHaveBeenCalled();
+  });
+
+  it('does not delete a task routed through a different project', async () => {
+    await seedTask();
+    const { registry, runtimes } = makeRuntimes();
+    const { dependencies, sessionCleanup } = makeDependencies(runtimes);
+
+    const result = await deleteTask(dependencies, { taskId: 'task-1' }, 'other-project');
+
+    expect(result).toMatchObject({ success: false, error: { type: 'task-not-found' } });
+    expect(fixture.db.select().from(tasks).where(eq(tasks.id, 'task-1')).get()).toBeDefined();
+    expect(registry.deleteWorktree).not.toHaveBeenCalled();
+    expect(sessionCleanup.resolve).not.toHaveBeenCalled();
   });
 
   it('passes deleteBranch through to the verb', async () => {

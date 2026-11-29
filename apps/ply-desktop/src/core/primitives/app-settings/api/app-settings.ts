@@ -1,6 +1,5 @@
 import type { TerminalShellId } from '@ply/core/primitives/terminal-shell/api';
 import type { BrowserProfile, BrowserProfileSelection } from '@core/primitives/browser/api';
-import type { OpenInAppId } from '@core/primitives/open-in-apps/api/open-in-apps';
 
 export type LocalProjectSettings = {
   defaultProjectsDirectory: string;
@@ -24,7 +23,6 @@ export type NotificationSettings = {
 
 export type TaskSettings = {
   autoGenerateName: boolean;
-  autoTrustWorktrees: boolean;
   createBranchAndWorktree: boolean;
   deleteBranchByDefault: boolean;
   preserveNameCapitalization: boolean;
@@ -54,7 +52,6 @@ export type InterfaceSettings = {
   showLeftSidebarLineChanges: boolean;
   showLeftSidebarPrStatus: boolean;
   showLeftSidebarTimestamps: boolean;
-  hideContextBar: boolean;
 };
 
 export type ProviderCustomConfig = {
@@ -77,11 +74,6 @@ export type BrowserSettings = {
 };
 
 export type KeyboardSettings = Record<string, string | null | undefined>;
-
-export type OpenInSettings = {
-  default: OpenInAppId;
-  hidden: OpenInAppId[];
-};
 
 export type ChangesSection = keyof ChangesViewMode;
 export type ChangesListViewMode = ChangesViewMode[ChangesSection];

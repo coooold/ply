@@ -126,7 +126,7 @@ describe('AgentHookInstaller', () => {
     const configRoot = path.join(homeDir, 'plugin-home');
     const pluginPath = 'plugins/emdash.ts';
     const behavior: IPlugins = {
-      resolveConfigRoot: envConfigRoot('OPENCODE_CONFIG_DIR', '.test-plugin'),
+      resolveConfigRoot: envConfigRoot('CLAUDE_CONFIG_DIR', '.test-plugin'),
       installPlugin: async (fs) => {
         await fs.write(pluginPath, 'installed');
         return [pluginPath];
@@ -136,7 +136,7 @@ describe('AgentHookInstaller', () => {
       getPluginVersion: async () => '1',
       getPluginPath: async () => pluginPath,
     };
-    const installer = createInstaller(homeDir, { OPENCODE_CONFIG_DIR: configRoot }, [
+    const installer = createInstaller(homeDir, { CLAUDE_CONFIG_DIR: configRoot }, [
       pluginProvider('plugin-agent', behavior),
     ]);
 

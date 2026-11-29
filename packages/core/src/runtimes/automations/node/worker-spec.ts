@@ -14,6 +14,7 @@ export type AutomationsWorkerSpecInput = {
   env: NodeJS.ProcessEnv;
   dependencies: ProvidedWireComponentRequirements<AutomationsComponent['requirements']>;
   dbFile: string;
+  providerIds: string[];
 };
 
 /**
@@ -32,7 +33,7 @@ export function automationsWorkerSpec(
       executable: input.executable,
       env: input.env,
       dependencies: input.dependencies,
-      config: { dbFile: input.dbFile },
+      config: { dbFile: input.dbFile, providerIds: input.providerIds },
       shutdownGraceMs: 3_000,
     },
   ];

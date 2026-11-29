@@ -13,6 +13,10 @@ export class AppSettingsService {
     return this.store.get(key);
   }
 
+  getCurrent<K extends AppSettingsKey>(key: K): AppSettings[K] {
+    return this.store.getCurrent(key);
+  }
+
   getAll(): Promise<AppSettings> {
     return this.store.getAll();
   }

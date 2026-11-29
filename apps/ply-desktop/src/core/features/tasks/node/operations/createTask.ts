@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { HostRef } from '@ply/core/primitives/host/api';
 import type { CreateConversationInput } from '@ply/core/runtimes/conversations/api';
 import { compileWorktreePayload } from '@ply/core/runtimes/workspace-registry/api';
+import { isSupportedAgentProviderId } from '@ply/plugins/agents/types';
 import { err, ok, type Result } from '@ply/shared';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { conversationWireEvents } from '@core/features/conversations/api/node';
@@ -82,6 +83,13 @@ export async function prepareCreateTask(
   placement: Pick<WorkspacePlacementResolver, 'resolveWorktreeRoot'>,
   params: CreateTaskParams
 ): Promise<Result<PreparedCreateTask, CreateTaskError>> {
+  const initialConversation = params.taskConfig.initialConversation;
+  if (initialConversation && !isSupportedAgentProviderId(initialConversation.provider)) {
+    return err({
+      type: 'provision-failed',
+      message: 'Select Codex or Claude Code for the initial conversation.',
+    });
+  }
   const attached = projectSessions.requireAttached(params.projectId);
   if (!attached.success && attached.error.type === 'project-missing') {
     return err({ type: 'project-not-found' });
@@ -253,27 +261,15 @@ export async function prepareCreateTask(
 
   let convInsert: ConvInsert | undefined;
   let hostConversationInput: CreateConversationInput | undefined;
-  if (params.taskConfig.initialConversation) {
-    const ic = params.taskConfig.initialConversation;
-    const conversationType = ic.type ?? 'pty';
+  if (initialConversation) {
+    const ic = initialConversation;
     const initialQueue = ic.initialQueue?.filter((prompt) => prompt.text.trim());
-    const configObj: ConversationConfig =
-      conversationType === 'acp'
-        ? {
-            version: '1',
-            type: 'acp',
-            ...(ic.options && { options: ic.options }),
-            ...(ic.autoApprove !== undefined && { autoApprove: ic.autoApprove }),
-            ...(initialQueue?.length && { initialQueue }),
-            ...(ic.model && { model: ic.model }),
-          }
-        : {
-            version: '1',
-            type: 'pty',
-            ...(ic.autoApprove !== undefined && { autoApprove: ic.autoApprove }),
-            ...(ic.initialPrompt?.trim() && { initialPrompt: ic.initialPrompt.trim() }),
-            ...(ic.model && { model: ic.model }),
-          };
+    const configObj: ConversationConfig = {
+      version: '1',
+      type: 'acp',
+      ...(ic.options && { options: ic.options }),
+      ...(initialQueue?.length && { initialQueue }),
+    };
     if (conversationWorkspacePath === null) {
       return err({
         type: 'provision-failed',
@@ -290,19 +286,19 @@ export async function prepareCreateTask(
       config: configObj,
       isInitialConversation: true,
       lastSessionActivityAt: new Date().toISOString(),
-      type: conversationType,
+      type: 'acp',
       // Frozen at creation (spec §6.1): the record's paths are set before the
       // worktree exists; sessions run in the workspace root, so cwd matches.
       cwd: conversationWorkspacePath,
       workspacePath: conversationWorkspacePath,
-      idRegime: conversationIdRegimeFor(conversationType),
+      idRegime: conversationIdRegimeFor('acp'),
       location: isRemote ? 'remote' : 'local',
       sshConnectionId: isRemote ? project.host.id : null,
     };
     hostConversationInput = buildHostConversationCreateInput({
       id: ic.id,
       provider: ic.provider,
-      type: conversationType,
+      type: 'acp',
       title: ic.title ?? '',
       workspacePath: conversationWorkspacePath,
       config: configObj,

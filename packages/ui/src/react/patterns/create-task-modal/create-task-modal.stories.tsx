@@ -3,7 +3,6 @@ import { useState } from 'react';
 import { CreateTaskModal } from './create-task-modal';
 import {
   createReadyCreateTaskState,
-  fixtureAgent,
   fixtureBranch,
   fixtureEffort,
   fixtureIssue,
@@ -179,20 +178,17 @@ function updateState(
           resources: state.prompt.resources.filter((resource) => resource.id !== intent.resourceId),
         },
       };
-    case 'run.agent-query-changed':
+    case 'run.agent-selected': {
+      const option = options(state.run.agent).find((agent) => agent.id === intent.agentId);
+      if (!option) return state;
       return {
         ...state,
-        run: { ...state.run, agent: { ...state.run.agent, query: intent.query } },
-      };
-    case 'run.agent-selected':
-      return {
-        ...state,
-        overlay: { kind: 'none' },
         run: {
           ...state.run,
-          agent: { ...state.run.agent, selection: { kind: 'selected', option: fixtureAgent } },
+          agent: { ...state.run.agent, selection: { kind: 'selected', option } },
         },
       };
+    }
     case 'run.model-query-changed':
       return {
         ...state,

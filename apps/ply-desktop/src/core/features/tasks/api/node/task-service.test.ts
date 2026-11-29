@@ -92,7 +92,8 @@ describe('TaskService offline desktop mutations', () => {
         taskId: 'task-1',
         deleteWorktree: false,
         deleteConversations: false,
-      })
+      }),
+      'project-1'
     );
     expect(projects.requireAttached).not.toHaveBeenCalled();
   });
@@ -247,7 +248,7 @@ function makeLifecycleService(
   } as never);
   const taskProvider = {
     taskId: row.id,
-    conversations: { destroyAll: vi.fn(async () => {}), detachAll: vi.fn(async () => {}) },
+    conversations: { destroyAll: vi.fn(async () => {}) },
   };
   operationMocks.createWorkspaceRegistry.mockReturnValue({
     getLive: () => ({

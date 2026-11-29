@@ -19,6 +19,7 @@ import { appStoreContributions } from '@core/manifests/browser/app-scoped-stores
 import { featureViewRuntimes } from '@core/manifests/browser/browser-contributions';
 import { viewCatalog } from '@core/manifests/browser/view-catalog';
 import { mementoCatalog } from '@core/manifests/shared/memento-catalog';
+import { parseTaskWindow } from '@core/primitives/desktop-host/api/task-window';
 import { log } from '@core/primitives/logging/browser/logger';
 import { getMementosWireClient } from '@core/primitives/mementos/api/client';
 import { configureMementos, initMementos } from '@core/primitives/mementos/browser';
@@ -81,7 +82,8 @@ async function bootstrap() {
 
   // Navigation lives in core behind a seeded host seam; the bootstrap hands it
   // the aggregated view catalog before the app scope creates the stores.
-  seedRendererNavigationHost();
+  const taskWindow = parseTaskWindow(window.location.search);
+  seedRendererNavigationHost(taskWindow);
 
   installChatUiRuntime({
     connectSession,
@@ -90,7 +92,7 @@ async function bootstrap() {
     createChatView,
     pinTopMode,
   });
-  wireExternalLinkRequests();
+  if (!taskWindow) wireExternalLinkRequests();
 
   // Builds and activates all app-scoped stores (projects, machines, sidebar,
   // updates) before React mounts.
@@ -107,7 +109,9 @@ async function bootstrap() {
     })
     .then(() => bootMark('monaco-ready'));
   initSoundPlayer();
-  initNotificationDeliveryListener((sound, dedupeKey) => soundPlayer.play(sound, dedupeKey));
+  if (!taskWindow) {
+    initNotificationDeliveryListener((sound, dedupeKey) => soundPlayer.play(sound, dedupeKey));
+  }
   configureDevPerfClient(async () => (await getDesktopWireClient()).devPerf);
 
   // Stores may acquire memento spaces while project data loads, so initialize
@@ -139,11 +143,13 @@ async function bootstrap() {
   // the stores are observable, so the last-active view snaps in when ready.
   const navigationRestored = appSpace.ready.then(() => {
     bootMark('memento-handles-ready');
-    getNavigation().attachMemento(historyHandle, legacyNavigationHandle);
-    getSidebarStore().attachMemento(sidebarHandle);
+    if (!taskWindow) {
+      getNavigation().attachMemento(historyHandle, legacyNavigationHandle);
+      getSidebarStore().attachMemento(sidebarHandle);
+    }
   });
   const sidebarInitialized = Promise.all([navigationRestored, projectsLoaded]).then(() => {
-    if (!sidebarHandle.hasStoredValue) getSidebarStore().expandAllProjects();
+    if (!taskWindow && !sidebarHandle.hasStoredValue) getSidebarStore().expandAllProjects();
   });
 
   // The gate below awaits only desktop context for the Project required by the restored view.
@@ -170,7 +176,7 @@ async function bootstrap() {
     <ErrorBoundary>
       <MementoClientProvider client={mementoClient}>
         <SubjectProvider subject={appSubject({})}>
-          <App />
+          <App taskWindow={taskWindow} />
         </SubjectProvider>
       </MementoClientProvider>
     </ErrorBoundary>
@@ -180,7 +186,7 @@ async function bootstrap() {
   const outcome = await gate;
   dismissBootSplash();
   bootMark('app-content-ready', { gate: outcome });
-  window.electronAPI.reportBootUsable();
+  if (!taskWindow) window.electronAPI.reportBootUsable();
 }
 
 bootstrap().catch((error: unknown) => {

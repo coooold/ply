@@ -79,6 +79,7 @@ describe('AutomationsRuntime', () => {
     sessionPort = fakeSessionPort();
     runtime = new AutomationsRuntime({
       handle,
+      providerIds: ['codex', 'claude'],
       workspacePort,
       sessionPort,
       clock,
@@ -113,6 +114,56 @@ describe('AutomationsRuntime', () => {
     });
     expect(new AutomationDeploymentStore(handle).getDeployment('auto-1')).toBeNull();
     expect(runsOf(runtime, 'auto-1')).toHaveLength(0);
+  });
+  it('rejects new deployments with unregistered agent providers', async () => {
+    const config = deployment();
+    config.agent.start.providerId = 'retired-agent';
+
+    expect(await runtime.deploy(config)).toMatchObject({
+      success: false,
+      error: { type: 'unknown-provider', providerId: 'retired-agent' },
+    });
+    expect(new AutomationDeploymentStore(handle).getDeployment('auto-1')).toBeNull();
+    expect(runsOf(runtime, 'auto-1')).toHaveLength(0);
+  });
+  it('preserves legacy agent deployments but neither schedules nor provisions new runs', async () => {
+    await runtime.dispose();
+    const legacyRuntime = new AutomationsRuntime({
+      handle,
+      providerIds: ['retired-agent'],
+      workspacePort,
+      sessionPort,
+      clock,
+    });
+    const config = deployment();
+    config.agent.start.providerId = 'retired-agent';
+    expect((await legacyRuntime.deploy(config)).success).toBe(true);
+    await legacyRuntime.dispose();
+
+    runtime = new AutomationsRuntime({
+      handle,
+      providerIds: ['codex', 'claude'],
+      workspacePort,
+      sessionPort,
+      clock,
+      tickIntervalMs: MINUTE,
+    });
+    runtime.start();
+    await clock.advanceBy(MINUTE);
+
+    expect(await runtime.startRun({ automationId: 'auto-1' })).toMatchObject({
+      success: false,
+      error: { type: 'unknown-provider', providerId: 'retired-agent' },
+    });
+    expect(runsOf(runtime, 'auto-1')).toEqual([
+      expect.objectContaining({
+        status: 'skipped',
+        error: expect.objectContaining({ step: 'queue', code: 'unknown-provider' }),
+      }),
+    ]);
+    expect(workspacePort.provision).not.toHaveBeenCalled();
+    expect(sessionPort.start).not.toHaveBeenCalled();
+    expect(new AutomationDeploymentStore(handle).getDeployment('auto-1')).toEqual(config);
   });
   it('redeploy with a new schedule skips the old scheduled run', async () => {
     await runtime.deploy(deployment());
@@ -187,7 +238,13 @@ describe('AutomationsRuntime', () => {
       triggerKind: 'manual',
     });
     await runtime.dispose();
-    runtime = new AutomationsRuntime({ handle, workspacePort, sessionPort, clock });
+    runtime = new AutomationsRuntime({
+      handle,
+      providerIds: ['codex', 'claude'],
+      workspacePort,
+      sessionPort,
+      clock,
+    });
     expect(workspacePort.provision).toHaveBeenCalled();
   });
   it('startRun errors for missing automation', async () => {

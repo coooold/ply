@@ -67,6 +67,7 @@ async function createHarness(options: {
   let identity = 0;
   const execute = vi.fn(options.execute ?? (async () => {}));
   const scheduler = new AutomationScheduler({
+    validateProvider: () => null,
     clock,
     deploymentStore,
     runStore,

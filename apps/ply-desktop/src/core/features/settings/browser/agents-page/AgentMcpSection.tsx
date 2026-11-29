@@ -4,6 +4,8 @@ import { Button, Field, Label } from '@ply/ui/react/primitives';
 import { ExternalLink, Globe, Loader2, Terminal, X } from 'lucide-react';
 import React from 'react';
 import { useAgentMcps } from '@core/features/agents/api/browser/use-agent-mcps';
+import { useSettingsSearch } from '@core/features/settings/browser/search/settings-search-context';
+import { useOptionalSettingsTab } from '@core/features/settings/browser/settings-tab-context';
 import { settingsViewDef } from '@core/features/settings/contributions/views';
 import { useNavigate } from '@core/primitives/navigation/browser/navigation-hooks';
 
@@ -57,8 +59,17 @@ function EmptyMcpState() {
 }
 
 export function useManageMcpSettingsNavigation(): () => void {
+  const settingsTab = useOptionalSettingsTab();
+  const { setQuery } = useSettingsSearch();
   const { navigate } = useNavigate();
-  return () => navigate(settingsViewDef({ tab: 'mcp' }));
+  return () => {
+    if (settingsTab) {
+      setQuery('');
+      settingsTab.onTabChange('mcp');
+    } else {
+      navigate(settingsViewDef({ tab: 'mcp' }));
+    }
+  };
 }
 
 export function AgentMcpSection({

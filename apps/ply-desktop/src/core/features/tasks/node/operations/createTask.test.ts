@@ -980,8 +980,7 @@ describe('createTask', () => {
         name: 'Test Task',
         initialConversation: {
           id: 'conv-1',
-          provider: 'claude-code',
-          type: 'acp' as const,
+          provider: 'claude',
           title: 'First conversation',
           initialQueue: [{ text: 'do the thing' }],
         },
@@ -996,6 +995,23 @@ describe('createTask', () => {
         workspace: { kind: 'new-worktree' as const },
       },
     };
+
+    it('rejects a removed initial conversation provider without creating any records', async () => {
+      await expect(
+        createTask(db, projects, hostIsReachable, {
+          ...worktreeParams,
+          taskConfig: {
+            ...worktreeParams.taskConfig,
+            initialConversation: {
+              ...worktreeParams.taskConfig.initialConversation,
+              provider: 'opencode',
+            },
+          },
+        })
+      ).resolves.toMatchObject({ success: false, error: { type: 'provision-failed' } });
+      expect(hostConversations.create).not.toHaveBeenCalled();
+      expect(mocks.transaction).not.toHaveBeenCalled();
+    });
 
     it('registers the record on the host before the desktop commit, path frozen and prompt in config', async () => {
       const { captured } = setupTransactionMock();
@@ -1015,7 +1031,7 @@ describe('createTask', () => {
       expect(hostInput.cwd).toBe(verbInput.path);
       expect(hostInput).toMatchObject({
         conversationId: 'conv-1',
-        provider: 'claude-code',
+        provider: 'claude',
         type: 'acp',
         idRegime: 'provider-minted',
         title: 'First conversation',
@@ -1063,15 +1079,6 @@ describe('createTask', () => {
 
       const result = await createTask(db, projects, hostIsReachable, {
         ...worktreeParams,
-        taskConfig: {
-          ...worktreeParams.taskConfig,
-          initialConversation: {
-            ...worktreeParams.taskConfig.initialConversation,
-            type: 'pty' as const,
-            initialQueue: undefined,
-            initialPrompt: 'do the thing',
-          },
-        },
         workspaceConfig: {
           version: '2',
           git: { kind: 'none' },
@@ -1084,8 +1091,8 @@ describe('createTask', () => {
       expect(hostInput).toMatchObject({
         workspacePath: '/repo',
         cwd: '/repo',
-        idRegime: 'emdash-chosen',
-        config: expect.objectContaining({ initialPrompt: 'do the thing' }),
+        idRegime: 'provider-minted',
+        config: expect.objectContaining({ initialQueue: [{ text: 'do the thing' }] }),
       });
       // captured[0]=task, captured[1]=conversation registry row with the same frozen path.
       const convInsert = captured[1] as Record<string, unknown>;

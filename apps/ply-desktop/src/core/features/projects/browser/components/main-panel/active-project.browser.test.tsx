@@ -13,30 +13,19 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@core/features/projects/api/browser/stores/project-selectors', () => ({
   asAvailableProject: () => ({ project: { id: 'project-1' } }),
-  getProjectManagerStore: () => undefined,
-  getProjectSettingsStore: () => undefined,
   getProjectStore: () => ({}),
   getProjectViewStore: () => state.view,
 }));
 
 vi.mock('@core/primitives/navigation/browser/navigation-hooks', () => ({
-  useCurrentViewParams: () => ({ params: { projectId: 'project-1' } }),
+  useCurrentViewParams: () => ({
+    params: { projectId: 'project-1' },
+  }),
 }));
 
-vi.mock('@core/features/projects/browser/components/settings-view/settings-panel', () => ({
-  SettingsPanel: () => <div>Settings panel</div>,
+vi.mock('@core/features/projects/browser/components/task-view/project-task-area', () => ({
+  ProjectTaskArea: () => <section aria-label="项目任务">Tasks panel</section>,
 }));
-
-vi.mock('@core/features/projects/browser/components/task-view/task-list', () => ({
-  TaskList: () => <div>Tasks panel</div>,
-}));
-
-vi.mock(
-  '@core/features/projects/browser/components/workspaces-view/project-workspaces-view',
-  () => ({
-    ProjectWorkspacesView: () => <div>Workspaces panel</div>,
-  })
-);
 
 beforeAll(() => {
   (
@@ -50,8 +39,6 @@ describe('ActiveProject section state', () => {
   let handle: MementoHandle<ProjectViewState>;
 
   beforeEach(() => {
-    handle = createHandle('settings');
-    state.view = new ProjectViewStore(handle);
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
@@ -62,51 +49,32 @@ describe('ActiveProject section state', () => {
     host.remove();
   });
 
-  it('does not expose hosted pull-request or merge-request tabs', async () => {
-    await act(async () => root.render(<ActiveProject />));
-    const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs.map((tab) => tab.textContent)).toEqual(['任务', '工作区', '设置']);
-  });
+  it.each(['tasks', 'settings', 'pull-request'] as const)(
+    'opens tasks without a section switcher for the saved %s view',
+    async (savedView) => {
+      handle = createHandle(savedView);
+      state.view = new ProjectViewStore(handle);
+      await act(async () => root.render(<ActiveProject />));
+      expect(host.querySelector('section[aria-label="项目任务"]')?.textContent).toBe('Tasks panel');
+      expect(host.querySelector('[role="tablist"], [role="tabpanel"]')).toBeNull();
+    }
+  );
 
-  it('falls back to tasks for a persisted pull-request section', async () => {
-    handle = createHandle('pull-request');
+  it('restores the old workspaces section inside tasks once, preserving other preferences', async () => {
+    handle = createHandle('workspaces');
+    handle.update((current) => ({ ...current, taskViewTab: 'archived', taskSortBy: 'unread' }));
     state.view = new ProjectViewStore(handle);
     await act(async () => root.render(<ActiveProject />));
-    expect(host.querySelector('[role="tabpanel"]')?.textContent).toBe('Tasks panel');
-    expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('任务');
-  });
+    expect(host.querySelector('section[aria-label="项目任务"]')?.textContent).toBe('Tasks panel');
+    expect(handle.value).toMatchObject({
+      activeView: 'tasks',
+      taskViewTab: 'archived',
+      taskSortBy: 'unread',
+    });
 
-  it('starts from persisted selection and switches sections without changing the URL', async () => {
-    const initialUrl = window.location.href;
+    await act(async () => root.render(null));
     await act(async () => root.render(<ActiveProject />));
-
-    const settings = host.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
-    const panel = host.querySelector<HTMLElement>('[role="tabpanel"]');
-    expect(settings?.textContent).toBe('设置');
-    expect(panel?.textContent).toBe('Settings panel');
-    expect(panel?.getAttribute('aria-labelledby')).toBe('project-section-panel-tab-settings');
-    // Settings is viewport-sized and scrolls internally, like tasks and PRs.
-    expect(panel?.classList.contains('h-[calc(100vh-16rem)]')).toBe(true);
-
-    const tasks = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
-      (tab) => tab.textContent === '任务'
-    );
-    await act(async () => tasks?.click());
-
-    expect(handle.value.activeView).toBe('tasks');
-    expect(host.querySelector('[role="tabpanel"]')?.textContent).toBe('Tasks panel');
-    expect(
-      host.querySelector('[role="tabpanel"]')?.classList.contains('h-[calc(100vh-16rem)]')
-    ).toBe(true);
-
-    const workspaces = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
-      (tab) => tab.textContent === '工作区'
-    );
-    await act(async () => workspaces?.click());
-    expect(
-      host.querySelector('[role="tabpanel"]')?.classList.contains('min-h-[calc(100vh-16rem)]')
-    ).toBe(true);
-    expect(window.location.href).toBe(initialUrl);
+    expect(host.querySelector('section[aria-label="项目任务"]')?.textContent).toBe('Tasks panel');
   });
 });
 

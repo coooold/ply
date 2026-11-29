@@ -3,7 +3,7 @@ import { parseFrontmatter } from '@ply/core/primitives/skills/api';
 import { Markdown } from '@ply/ui/react/components';
 import { Button, Dialog } from '@ply/ui/react/primitives';
 import { useQuery } from '@tanstack/react-query';
-import { FolderOpen, Trash2 } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 import React, { useCallback, useState } from 'react';
 import { getCatalogClient } from '@core/features/catalog/api/browser/client';
 import { useModalController } from '@core/manifests/browser/modal-api';
@@ -23,14 +23,12 @@ export interface SkillDetailModalProps {
   skill: CatalogSkill;
   onInstall: (skillId: string) => Promise<boolean>;
   onUninstall: (skillId: string) => Promise<boolean>;
-  onOpenTerminal?: (skillPath: string) => void;
 }
 
 export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
   skill,
   onInstall,
   onUninstall,
-  onOpenTerminal,
 }) => {
   const { dismiss } = useModalController('skillDetailModal');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -66,12 +64,6 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
       setIsProcessing(false);
     }
   }, [detailedSkill.id, dismiss, onUninstall]);
-
-  const handleOpen = useCallback(() => {
-    if (detailedSkill.localPath && onOpenTerminal) {
-      onOpenTerminal(detailedSkill.localPath);
-    }
-  }, [detailedSkill.localPath, onOpenTerminal]);
 
   const openLink = useMarkdownLinkOpener();
 
@@ -123,27 +115,18 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
       </Dialog.Body>
 
       <Dialog.Footer className="gap-2 sm:gap-2">
-        {detailedSkill.installed && (
-          <>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void handleUninstall()}
-              disabled={isProcessing}
-              className="text-destructive hover:text-destructive"
-            >
-              <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-              Uninstall
-            </Button>
-            {detailedSkill.localPath && onOpenTerminal && (
-              <Button variant="secondary" size="sm" onClick={handleOpen}>
-                <FolderOpen className="mr-1.5 h-3.5 w-3.5" />
-                Open
-              </Button>
-            )}
-          </>
-        )}
-        {!detailedSkill.installed && (
+        {detailedSkill.installed ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void handleUninstall()}
+            disabled={isProcessing}
+            className="text-destructive hover:text-destructive"
+          >
+            <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+            Uninstall
+          </Button>
+        ) : (
           <ConfirmButton
             variant="primary"
             size="sm"

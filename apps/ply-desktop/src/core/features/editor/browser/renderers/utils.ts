@@ -15,7 +15,7 @@ export const isMarkdownFile = isMarkdownPath;
 
 /** Default Monaco editor options shared across all editor instances. */
 export const DEFAULT_EDITOR_OPTIONS = {
-  minimap: { enabled: true },
+  minimap: { enabled: false },
   fontSize: 13,
   padding: { top: 12, bottom: 12 },
   lineNumbers: 'on' as const,

@@ -33,8 +33,6 @@ vi.mock('@core/features/conversations/node/controller', () => ({
     getConversations: vi.fn(),
     createConversation: vi.fn(),
     deleteConversation: vi.fn(),
-    hydrateConversation: vi.fn(),
-    dehydrateConversation: vi.fn(),
     renameConversation: vi.fn(),
     getConversationsForTask: vi.fn(),
     getConversationsForProject: vi.fn(),
@@ -59,6 +57,42 @@ const target = {
 } as const;
 
 describe('createConversationsWireController', () => {
+  it('keeps historical records for removed providers from starting an ACP session', async () => {
+    const startSession = vi.fn();
+    const resolvedHosts: HostRef[] = [];
+    const controller = setupController({
+      client: { acp: { startSession } },
+      providerId: 'opencode',
+      resolvedHosts,
+    });
+    await expect(
+      controller.call('acp.startSession', { conversationId: target.conversationId, mode: 'resume' })
+    ).rejects.toThrow('已不再受支持');
+    expect(resolvedHosts).toEqual([]);
+    expect(startSession).not.toHaveBeenCalled();
+  });
+
+  it('returns an answer to the ACP runtime for the conversation’s host', async () => {
+    const host = hostRef('remote', 'question-host');
+    const resolvedHosts: HostRef[] = [];
+    const resolveInputRequest = vi.fn(async () => ok());
+    const controller = setupController({
+      host,
+      resolvedHosts,
+      client: { acp: { resolveInputRequest } },
+    });
+    const input = {
+      conversationId: target.conversationId,
+      requestId: 'question-1',
+      action: 'accept' as const,
+      content: { targets: ['internal', 'staging'] },
+    };
+
+    await expect(controller.call('acp.resolveInputRequest', input)).resolves.toEqual(ok());
+    expect(resolveInputRequest).toHaveBeenCalledExactlyOnceWith(input, {});
+    expect(resolvedHosts).toEqual([host]);
+  });
+
   it.each([false, true])(
     'shares native preferences only after provider acceptance (%s)',
     async (success) => {
@@ -228,9 +262,7 @@ describe('createConversationsWireController', () => {
         })),
       };
       const controller = createConversationsWireController({
-        terminalFileSources: { prepare: vi.fn() },
         db: db as never,
-        logger: { warn: vi.fn() } as never,
         runtimes: { client: async () => ok({ acp: { attach } }) } as never,
         workspaceIdentity: {
           resolve: vi.fn(async () => ({ host: LOCAL_HOST_REF, path: target.workspacePath })),
@@ -238,8 +270,6 @@ describe('createConversationsWireController', () => {
         getProviderEnv,
         sessionLaunchContexts: { resolve: resolveLaunchContext },
         projects: { requireAttached: vi.fn(() => ok({} as never)) },
-        taskSessions: { getTask: vi.fn() },
-        withCompensation: async ({ action }) => action(),
         hostIsReachable: () => true,
       });
 
@@ -510,15 +540,6 @@ describe('createConversationsWireController', () => {
     }
   );
 
-  it('forwards TUI input to the conversation runtime', async () => {
-    const sendInput = vi.fn(async () => ok(undefined));
-    const controller = setupController({ client: { tuiAgents: { sendInput } } });
-    const input = { conversationId: target.conversationId, data: 'hello\r' };
-
-    await expect(controller.call('tui.sendInput', input)).resolves.toEqual(ok(undefined));
-    expect(sendInput).toHaveBeenCalledWith(input, expect.anything());
-  });
-
   it.each(['acp', 'pty'] as const)(
     'routes %s attachments to the conversation host',
     async (conversationType) => {
@@ -648,31 +669,6 @@ describe('createConversationsWireController', () => {
     await lease?.release();
   });
 
-  it('forwards aggregate TUI sessions through the host encoded in the desktop key', async () => {
-    const remoteHost = hostRef('remote', 'ssh-2');
-    const resolvedHosts: HostRef[] = [];
-    const source: LiveSource = {
-      snapshot: async () => ({ generation: 1, sequence: 0, timestamp: 0, data: {} }),
-      subscribe: () => () => {},
-    };
-    const state = vi.fn(() => ({ asLiveSource: () => source }));
-    const controller = setupController({
-      client: { tuiAgents: { sessions: { state } } },
-      resolvedHosts,
-    });
-    const topic = encodeTopic(conversationsContract.tui.sessions.states.list.id, {
-      host: formatHostRef(remoteHost),
-      projectId: target.projectId,
-    });
-
-    const lease = controller.acquireLive(topic);
-    await expect(lease?.ready()).resolves.toBe(source);
-
-    expect(resolvedHosts).toEqual([remoteHost]);
-    expect(state).toHaveBeenCalledWith(undefined, 'list');
-    await lease?.release();
-  });
-
   it('returns RuntimeResolveError from fallible conversation procedures and downloads', async () => {
     const resolveError: RuntimeResolveError = {
       type: 'host-unavailable',
@@ -719,10 +715,12 @@ describe('createConversationsWireController', () => {
       })
     ).resolves.toEqual(err(attachmentError));
     await expect(
-      controller.call('dehydrateConversation', {
+      controller.call('createConversation', {
         projectId: target.projectId,
         taskId: target.taskId,
-        conversationId: target.conversationId,
+        id: target.conversationId,
+        provider: 'codex',
+        title: 'Chat',
       })
     ).resolves.toEqual(err(attachmentError));
     const topic = encodeTopic(conversationsContract.acp.sessions.states.list.id, {
@@ -741,14 +739,13 @@ function setupController(options: {
   savedOptions?: ProviderOptionValues;
   host?: HostRef;
   conversationType?: 'acp' | 'pty';
+  providerId?: string;
   runtimeError?: RuntimeResolveError;
   attachmentError?: { type: 'project-missing'; projectId: string };
   resolvedHosts?: HostRef[];
 }) {
   return createConversationsWireController({
-    terminalFileSources: { prepare: vi.fn() },
     db: {} as never,
-    logger: { warn: vi.fn() } as never,
     runtimes: {
       client: async (host: HostRef) => {
         options.resolvedHosts?.push(host);
@@ -780,13 +777,13 @@ function setupController(options: {
         options.attachmentError ? err(options.attachmentError) : ok({} as never)
       ),
     },
-    taskSessions: { getTask: vi.fn() },
-    withCompensation: async ({ action }) => action(),
     hostIsReachable: () => true,
     resolveTarget: async () => ({
       ...target,
       host: options.host ?? target.host,
       conversationType: options.conversationType ?? target.conversationType,
+      providerId: options.providerId ?? target.providerId,
+      acpInput: options.providerId ? undefined : target.acpInput,
     }),
   });
 }

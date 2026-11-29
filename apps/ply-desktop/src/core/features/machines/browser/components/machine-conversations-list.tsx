@@ -322,11 +322,15 @@ function ConversationActionsCell({
         {busy ? <Spinner size="sm" /> : <EllipsisIcon className="size-3.5" />}
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end">
-        <DropdownMenu.Item onClick={onLink}>
-          <Link2Icon />
-          {item.linked ? '关联其他任务…' : '关联任务…'}
-        </DropdownMenu.Item>
-        <DropdownMenu.Separator />
+        {item.conversation.type === 'acp' && (
+          <>
+            <DropdownMenu.Item onClick={onLink}>
+              <Link2Icon />
+              {item.linked ? '关联其他任务…' : '关联任务…'}
+            </DropdownMenu.Item>
+            <DropdownMenu.Separator />
+          </>
+        )}
         <DropdownMenu.Item variant="destructive" onClick={onDelete}>
           <Trash2Icon />
           Delete…

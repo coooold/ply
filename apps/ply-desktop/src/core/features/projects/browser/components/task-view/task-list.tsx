@@ -1,7 +1,7 @@
-import { ListPopoverCard } from '@ply/ui/react/components';
+import { EmptyState, ListPopoverCard } from '@ply/ui/react/components';
 import { CollectionToolbar, CollectionView, SortSelect } from '@ply/ui/react/patterns';
 import { Button, ToggleGroup } from '@ply/ui/react/primitives';
-import { Archive, RotateCcw, Trash2, X } from 'lucide-react';
+import { Archive, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useLayoutEffect, useState } from 'react';
 import { getProjectViewStore } from '@core/features/projects/api/browser/stores/project-selectors';
@@ -17,7 +17,6 @@ import {
 import { taskListScope } from '@core/features/tasks/contributions/scopes';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
 import { useOpenModal } from '@core/manifests/browser/modal-api';
-import { useSearchFocusHotkeys } from '@core/primitives/keybindings/browser';
 import { BoundShortcut } from '@core/primitives/keybindings/browser/shortcut';
 import {
   useCurrentViewParams,
@@ -26,13 +25,8 @@ import {
 import { disabled, enabled, type ViewScopeImpl } from '@core/primitives/view-scopes/api';
 import { useViewScope, ViewScopeInstanceProvider } from '@core/primitives/view-scopes/react';
 import { TaskListEmptyState } from './task-list-empty-state';
-import {
-  createTaskListView,
-  type ReadyTask,
-  type TaskListTab,
-  type TaskListViewModel,
-} from './task-list-model';
-import { TaskRow } from './task-row';
+import { createTaskListView, type ReadyTask, type TaskListViewModel } from './task-list-model';
+import { TaskRow, type RenderTaskWorktreeDetails } from './task-row';
 
 /** The tasks this surface lists: registered, and not automation runs. */
 function listedTasks(taskManager: TaskManagerStore): ReadyTask[] {
@@ -41,66 +35,50 @@ function listedTasks(taskManager: TaskManagerStore): ReadyTask[] {
   );
 }
 
-const TasksTabs = observer(function TasksTabs({
-  view,
-  taskView,
-  taskManager,
-}: {
-  view: TaskListViewModel;
-  taskView: TaskViewStore;
-  taskManager: TaskManagerStore;
-}) {
-  const filter = view.useFilter();
-  const allTasks = listedTasks(taskManager);
-  const activeCount = allTasks.filter((t) => !t.data.archivedAt).length;
-  const archivedCount = allTasks.length - activeCount;
-
-  return (
-    <ToggleGroup.Root
-      multiple={false}
-      value={[taskView.tab]}
-      aria-label="任务状态"
-      onValueChange={([value]) => {
-        if (!value) return;
-        const tab = value as TaskListTab;
-        // The memento remembers the tab across sessions; the filter shows it now.
-        taskView.setTab(tab);
-        filter.set({ tab });
-      }}
-    >
-      <ToggleGroup.Item value="active">进行中（{activeCount}）</ToggleGroup.Item>
-      <ToggleGroup.Item value="archived">已归档（{archivedCount}）</ToggleGroup.Item>
-    </ToggleGroup.Root>
-  );
-});
-
 const TasksToolbar = observer(function TasksToolbar({
   view,
   taskView,
-  taskManager,
+  activeCount,
+  archivedCount,
   projectId,
 }: {
   view: TaskListViewModel;
   taskView: TaskViewStore;
-  taskManager: TaskManagerStore;
+  activeCount: number;
+  archivedCount: number;
   projectId: string;
 }) {
-  const searchRef = useSearchFocusHotkeys();
-  const search = view.useSearch();
   const sort = view.useSort();
-  const openCreateTaskModal = useOpenModal('taskModal');
-  const createAvailability = taskHostActionAvailability(projectId);
-  const createDisabledReason =
-    createAvailability.kind === 'disabled'
-      ? (projectAvailabilityUi.getLiveActionDisabledReason(projectId) ??
-        projectAvailabilityUi.defaultLiveActionDisabledReason)
-      : undefined;
-
+  const filter = view.useFilter();
+  const openTaskModal = useOpenModal('taskModal');
+  const taskCreationDisabled = taskHostActionAvailability(projectId).kind === 'disabled';
+  const taskCreationDisabledReason = taskCreationDisabled
+    ? (projectAvailabilityUi.getLiveActionDisabledReason(projectId) ??
+      projectAvailabilityUi.defaultLiveActionDisabledReason)
+    : undefined;
   return (
     <CollectionToolbar.Root>
-      <TasksTabs view={view} taskView={taskView} taskManager={taskManager} />
-      <CollectionToolbar.Separator />
+      <ToggleGroup.Root
+        multiple={false}
+        value={[taskView.tab]}
+        aria-label="任务归档状态"
+        onValueChange={([tab]) => {
+          if (tab !== 'active' && tab !== 'archived') return;
+          // The memento remembers the tab across sessions; the filter shows it now.
+          taskView.setTab(tab);
+          filter.set({ tab });
+        }}
+      >
+        <ToggleGroup.Item value="active">
+          未归档 <span className="text-xs text-foreground-muted tabular-nums">{activeCount}</span>
+        </ToggleGroup.Item>
+        <ToggleGroup.Item value="archived">
+          已归档 <span className="text-xs text-foreground-muted tabular-nums">{archivedCount}</span>
+        </ToggleGroup.Item>
+      </ToggleGroup.Root>
+      <CollectionToolbar.Spacer />
       <SortSelect
+        label="任务排序"
         sort={{
           ...sort,
           // Persist the chosen sort in the project memento alongside the view.
@@ -110,21 +88,19 @@ const TasksToolbar = observer(function TasksToolbar({
           },
         }}
       />
-      <CollectionToolbar.Spacer />
-      <CollectionToolbar.Search
-        ref={searchRef}
-        value={search.query}
-        onValueChange={search.setQuery}
-        placeholder="搜索任务…"
-      />
       <Button
+        type="button"
         variant="primary"
-        disabled={!!createDisabledReason}
-        title={createDisabledReason}
-        aria-label={createDisabledReason ? `创建任务。 ${createDisabledReason}` : '创建任务'}
-        onClick={() => void openCreateTaskModal({ projectId })}
+        size="sm"
+        disabled={taskCreationDisabled}
+        title={taskCreationDisabledReason}
+        onClick={() => void openTaskModal({ projectId })}
       >
-        创建任务 <BoundShortcut command="app.newTask" variant="keycaps" />
+        <Plus aria-hidden />
+        创建任务
+        <span className="hidden @md:inline-flex">
+          <BoundShortcut command="app.newTask" variant="keycaps" />
+        </span>
       </Button>
     </CollectionToolbar.Root>
   );
@@ -147,9 +123,9 @@ const TasksSelectionBar = observer(function TasksSelectionBar({
   };
 
   return (
-    <ListPopoverCard className="justify-between">
+    <ListPopoverCard className="flex-wrap justify-between">
       <span className="whitespace-nowrap text-foreground-muted">已选择 {taskView.count} 项</span>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
         {taskView.tab === 'active' && (
           <Button
             variant="secondary"
@@ -173,7 +149,10 @@ const TasksSelectionBar = observer(function TasksSelectionBar({
         )}
         <Button variant="destructive" size="sm" onClick={() => void deleteSelectedTasks(projectId)}>
           <Trash2 className="size-3.5" />
-          删除 <BoundShortcut command="task.deleteSelected" variant="keycaps" />
+          删除
+          <span className="hidden @md:inline-flex">
+            <BoundShortcut command="task.deleteSelected" variant="keycaps" />
+          </span>
         </Button>
         <Button
           variant="ghost"
@@ -189,16 +168,24 @@ const TasksSelectionBar = observer(function TasksSelectionBar({
   );
 });
 
+type TaskListProps = {
+  renderTaskWorktreeDetails?: RenderTaskWorktreeDetails;
+};
+
 const TaskListContent = observer(function TaskListContent({
   projectId,
   taskManager,
   taskView,
-}: {
+  renderTaskWorktreeDetails,
+}: TaskListProps & {
   projectId: string;
   taskManager: TaskManagerStore;
   taskView: TaskViewStore;
 }) {
   const { navigate } = useNavigate();
+  const tasks = listedTasks(taskManager);
+  const archivedCount = tasks.filter((task) => Boolean(task.data.archivedAt)).length;
+  const activeCount = tasks.length - archivedCount;
   const [view] = useState(() =>
     createTaskListView({
       getTasks: () => listedTasks(taskManager),
@@ -213,33 +200,45 @@ const TaskListContent = observer(function TaskListContent({
     taskView.attachOrderedIds(() => view.store.orderedIds);
   }, [taskView, view]);
 
+  function openTask(task: ReadyTask) {
+    if (task.data.archivedAt) return;
+    navigate(taskViewDef({ projectId, taskId: task.data.id }));
+  }
+
   return (
     <view.Root>
       <CollectionView
         view={view}
-        renderRow={(task) => <TaskRow task={task} view={view} />}
+        renderRow={(task) => (
+          <TaskRow
+            task={task}
+            view={view}
+            renderTaskWorktreeDetails={renderTaskWorktreeDetails}
+            onOpenWorkspace={() => openTask(task)}
+          />
+        )}
         toolbar={
           <TasksToolbar
             view={view}
             taskView={taskView}
-            taskManager={taskManager}
+            activeCount={activeCount}
+            archivedCount={archivedCount}
             projectId={projectId}
           />
         }
         footer={
           <TasksSelectionBar taskView={taskView} taskManager={taskManager} projectId={projectId} />
         }
-        onItemClick={(task) => {
-          if (task.data.archivedAt) return;
-          navigate(taskViewDef({ projectId, taskId: task.data.id }));
-        }}
+        onItemClick={openTask}
         emptySlot={
-          taskView.tab === 'active' ? (
-            <TaskListEmptyState projectId={projectId} />
+          taskView.tab === 'archived' ? (
+            <EmptyState
+              bare
+              label="暂无已归档任务"
+              description="归档后的任务会保留在这里，可以随时恢复。"
+            />
           ) : (
-            <div className="flex h-full items-center justify-center p-6 text-sm text-foreground-muted">
-              没有已归档任务
-            </div>
+            <TaskListEmptyState projectId={projectId} />
           )
         }
       />
@@ -247,7 +246,7 @@ const TaskListContent = observer(function TaskListContent({
   );
 });
 
-export const TaskList = observer(function TaskList() {
+export const TaskList = observer(function TaskList(props: TaskListProps) {
   const {
     params: { projectId },
   } = useCurrentViewParams(projectViewDef);
@@ -272,7 +271,7 @@ export const TaskList = observer(function TaskList() {
       <div
         ref={attachRef}
         tabIndex={-1}
-        className="relative flex h-full min-h-0 w-full flex-col outline-none"
+        className="@container relative flex h-full min-h-0 w-full min-w-0 flex-col outline-none"
         onPointerDownCapture={(event) => event.currentTarget.focus({ preventScroll: true })}
       >
         <TaskListContent
@@ -280,6 +279,7 @@ export const TaskList = observer(function TaskList() {
           projectId={projectId}
           taskManager={taskManager}
           taskView={taskView}
+          {...props}
         />
       </div>
     </ViewScopeInstanceProvider>

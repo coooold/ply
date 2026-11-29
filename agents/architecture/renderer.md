@@ -42,7 +42,7 @@ for as long as the task row exists (`task-persistent-stores.ts`), while operatio
 disposed when the task session is torn down (`task-scoped-stores.ts`).
 
 Task attention indicators aggregate unseen events from saved Conversations, independently of open
-tabs. A successful user close of either an ACP or terminal conversation tab acknowledges its
+tabs. A successful user close of an ACP chat tab acknowledges its
 existing notification through the resource's `onClose` hook; later background events can notify
 again. Generic disposal (including snapshot restoration, preview replacement and teardown) only
 releases resources. Conversation managers reconcile membership on successful list reloads and
@@ -51,9 +51,18 @@ invalidate the list so a gap during a reload schedules another fetch. Failed rel
 current stores. An empty pane can still have background attention, but a task with no Conversations
 has no agent status indicator.
 
-Notification clicks wait for the task composition and saved conversation record, then resolve
-its tab kind through the Conversations API. Opening through the pane layout focuses an existing
-ACP chat or terminal conversation tab across panes; unavailable targets expire without opening a tab.
+Creating a task or adding a conversation to a task opens an ACP chat. Non-ACP agents cannot
+be selected for these flows, and saved terminal conversation records are not shown in tasks.
+The task terminal drawer remains independent of agent conversations.
+
+The Create Task dialog remembers the submitted initial conversation agent in an app-scoped
+memento. On the next open, it preselects and lists that agent first if the current host has it
+installed and the agent supports chat. Canceling or submitting without a conversation leaves
+the remembered agent unchanged. This does not change the global default agent setting.
+
+Notification clicks wait for the task composition and saved conversation record. Opening through
+the pane layout focuses an existing ACP chat across panes; unavailable targets expire without
+opening a tab.
 
 The Tasks slice owns current-task workspace activation in its app-scoped
 `TaskActivationCoordinator`. It derives activation from navigation, Project context hydration,
@@ -61,11 +70,16 @@ Task state, and Host generation readiness. Views and navigation handlers only ex
 is current; they do not opportunistically provision it. Explicit Retry and Re-provision actions
 remain direct user commands.
 
-The workbench layout's optional `sidebar` slot is rendered inside the left sidebar, below the
-project/task list and above the footer. Task views fill it with an always-visible file tree for
-the active task's workspace; the right sidebar only contains conversations and changes. The view
-wrapper encloses the whole workspace layout so all slots share the same task scope. Switching
-worktrees remounts the tree's transient UI while preserving each task's stored expansion state.
+The main window has one resizable left dock shared by the Requirements, Projects, and Files
+tool windows. They stack vertically with independent content viewports. Each bottom toolbar
+button toggles only its own window, without navigating the main view or hiding its siblings.
+The toolbar remains accessible even when every tool window is hidden. Requirements lists items
+across projects and opens their details in the main view. Projects owns the pinned tasks and
+project/task tree; Files hosts the active view's optional `sidebar` slot. The project view
+browses the original project directory without entering a task. Opening a project file uses the
+main panel and the existing file-buffer store, keyed by the original file's host and path.
+The task view instead shows its workspace and uses the task scope's stored expansion state.
+Detached task windows retain their file-only sidebar.
 
 Feature views, modals, and task tabs are exposed through `contributions/` and aggregated by
 `src/core/manifests/browser/browser-contributions.ts` and
@@ -156,3 +170,40 @@ the same missed-update guarantees.
 
 See the [LSP runtime README](../../packages/core/src/runtimes/lsp/README.md) for
 server setup, architecture, editor integration and testing.
+
+### Project task orchestration
+
+The local Git project page defaults to the dependency board. Each linked worktree owns
+exactly one current requirement. The board stacks requirements in one column,
+with each workflow always visible and horizontal overflow contained inside its own canvas.
+The task list remains an alternate view for task operations; its requirement link scrolls to
+the matching workflow. Requirement cards and task rows linked to a worktree show its status,
+disk usage, and worktree actions inline. Cleanup and removal still require confirmation.
+Switching views keeps the board mounted. The repository overview (including batch workspace
+actions) appears directly above the task area. Project settings still open in a dialog.
+The submit-requirement dialog also supports creating a task without a workflow; it keeps the
+workspace, branch, and initial conversation settings in the same dialog.
+
+On entry, the registry refreshes the repository, not the whole host. Reconciliation
+uses actual Git worktrees and registered workspace IDs; external checkouts may initially
+be identified by path. Trees without requirements get an empty workflow. Filling that
+placeholder keeps its ID; a new independent requirement needs a different worktree. The
+project plan lock serializes submission, reconciliation and cascading deletion.
+A failed or partial inventory alone is never evidence to erase a requirement.
+There is no archive of replaced or deleted requirements.
+
+The desktop `orchestration` Wire domain resolves the project root from its ID and owns
+read/modify/write operations on `.ply/orchestration.json`. This is not an app DB schema:
+the existing task and conversation registries are used only to resolve the relevant
+workspace and session. The board claims an eligible node, creates an attempt-specific ACP
+conversation, binds its ID, then sends a correlated prompt with upstream results. Dispatch
+is serialized per worktree because ACP providers do not universally enforce read-only roles.
+The board reconciles a matching terminal turn before unlocking dependencies; an ACK alone
+does not indicate completion. Marking a turn complete is not code approval, Git publication,
+or a release operation.
+
+Project task execution defaults to Codex with model `gpt-6.2-sol` and reasoning effort
+`medium`. Roles inherit the project execution profile unless given an override. Submission
+snapshots the resolved provider and native model/effort options into each node. Opening its
+chat and dispatching the task use that same snapshot. Provider availability gates dispatch;
+a session reporting different option values is stopped before receiving the task prompt.

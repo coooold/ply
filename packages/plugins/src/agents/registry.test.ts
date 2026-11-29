@@ -1,35 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { pluginRegistry } from './registry';
-
-const GLOBAL_HOOK_PROVIDERS = [
-  'amp',
-  'antigravity',
-  'auggie',
-  'claude',
-  'codebuddy',
-  'codex',
-  'commandcode',
-  'copilot',
-  'cursor',
-  'devin',
-  'droid',
-  'goose',
-  'grok',
-  'kilocode',
-  'kimi',
-  'kiro',
-  'mimocode',
-  'mistral',
-  'muse',
-  'oh-my-pi',
-  'opencode',
-  'pi',
-  'prime-agent',
-  'qoder',
-  'qwen',
-].sort();
+import { isSupportedAgentProviderId } from './types';
 
 describe('agent plugin registry', () => {
+  it('ships only Codex and Claude and provides ACP for both', () => {
+    const providers = pluginRegistry.getAll();
+    expect(providers.map((provider) => provider.metadata.id)).toEqual(['codex', 'claude']);
+    for (const provider of providers) {
+      expect(isSupportedAgentProviderId(provider.metadata.id)).toBe(true);
+      expect(provider.capabilities.acp.kind).toBe('supported');
+      expect(provider.behavior.acp?.buildSpawn).toBeTypeOf('function');
+    }
+    expect(isSupportedAgentProviderId('opencode')).toBe(false);
+    expect(isSupportedAgentProviderId(null)).toBe(false);
+  });
+
   it.each([
     ['claude', '--model', 'opus[1m]'],
     ['claude', '--model', 'claude-fable-5-1[1m]'],
@@ -58,9 +43,7 @@ describe('agent plugin registry', () => {
       .getAll()
       .filter((provider) => provider.capabilities.hooks.kind !== 'none');
 
-    expect(hookProviders.map((provider) => provider.metadata.id).sort()).toEqual(
-      GLOBAL_HOOK_PROVIDERS
-    );
+    expect(hookProviders.map((provider) => provider.metadata.id)).toEqual(['codex', 'claude']);
     for (const provider of hookProviders) {
       expect(provider.capabilities.hooks).toMatchObject({ scope: 'global' });
     }

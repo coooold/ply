@@ -14,6 +14,8 @@
       // must resolve, but '@root/src/main/...' must stay unresolvable here.
       "@root/src/core/*": ["./src/core/*"],
       "@/assets/*": ["./src/assets/*"],
+      // Browser tests may opt in to the real desktop styles without allowing other tooling imports.
+      "@tooling/vitest/desktop-styles": ["./tooling/vitest/desktop-styles.ts"],
       // The real @types/jsdom references node types, which would leak node
       // ambient globals into this program; see the shim for details.
       "jsdom": ["./tooling/types/jsdom.browser.d.ts"]

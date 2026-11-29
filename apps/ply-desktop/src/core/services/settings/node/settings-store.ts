@@ -23,12 +23,8 @@ export class SettingsStore {
     return typeof defaults === 'function' ? (defaults as () => AppSettings[K])() : defaults;
   }
 
-  private async readRaw(key: AppSettingsKey): Promise<unknown> {
-    const [row] = await this.db
-      .select()
-      .from(appSettings)
-      .where(eq(appSettings.key, key))
-      .execute();
+  private readRaw(key: AppSettingsKey): unknown {
+    const row = this.db.select().from(appSettings).where(eq(appSettings.key, key)).get();
     if (!row) return null;
     try {
       return JSON.parse(row.value);
@@ -73,10 +69,15 @@ export class SettingsStore {
   }
 
   async get<K extends AppSettingsKey>(key: K): Promise<AppSettings[K]> {
+    return this.getCurrent(key);
+  }
+
+  /** Synchronous policy checks use the same validated cache as Wire and see committed updates. */
+  getCurrent<K extends AppSettingsKey>(key: K): AppSettings[K] {
     if (key in this.cache) return this.cache[key] as AppSettings[K];
 
     const defaults = this.getDefault(key);
-    const raw = await this.readRaw(key);
+    const raw = this.readRaw(key);
     const value =
       raw === null || raw === undefined ? defaults : this.parseEffective(key, raw, defaults);
 

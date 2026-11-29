@@ -1,10 +1,6 @@
 import type { AgentProviderId } from '@ply/plugins/agents/types';
 import { type AgentStatus } from '@core/primitives/agents/api';
-import {
-  type Conversation,
-  type ConversationType,
-  type InitialQueuePrompt,
-} from '@core/primitives/conversations/api';
+import { type Conversation, type InitialQueuePrompt } from '@core/primitives/conversations/api';
 import { type ConversationRow } from '@core/services/app-db/node/schema';
 
 function initialQueueFromRow(row: ConversationRow): InitialQueuePrompt[] | undefined {
@@ -15,12 +11,11 @@ function initialQueueFromRow(row: ConversationRow): InitialQueuePrompt[] | undef
 }
 
 /**
- * Maps a registry row to the task-surface Conversation DTO. Unlinked rows (adopted mirror
- * rows with no task annotation) map to null: they never appear inside task surfaces
- * (spec §5.4) — they surface on the machine page instead.
+ * Task surfaces only show linked ACP chats. Other registry records remain visible on
+ * the machine page.
  */
 export function mapConversationRowToConversation(row: ConversationRow): Conversation | null {
-  if (row.taskId === null || row.projectId === null) return null;
+  if (row.type !== 'acp' || row.taskId === null || row.projectId === null) return null;
   const config = row.config;
   return {
     id: row.id,
@@ -28,20 +23,17 @@ export function mapConversationRowToConversation(row: ConversationRow): Conversa
     taskId: row.taskId,
     projectId: row.projectId,
     providerId: row.provider as AgentProviderId,
-    autoApprove: config?.type === 'pty' ? config.autoApprove : undefined,
     sessionId: row.providerSessionId ?? undefined,
-    model: config?.type === 'pty' ? config.model : undefined,
     options: config?.type === 'acp' ? config.options : undefined,
     initialQueue: initialQueueFromRow(row),
     lastInteractedAt: row.lastSessionActivityAt ?? null,
     isInitialConversation: row.isInitialConversation,
     agentStatus: (row.agentStatus as AgentStatus | null) ?? null,
     agentStatusSeen: row.agentStatusSeen === 1,
-    type: (row.type as ConversationType | null) ?? 'pty',
+    type: 'acp',
   };
 }
 
-/** List-mapping helper: maps rows and drops unlinked mirror rows. */
 export function mapConversationRowsToConversations(rows: ConversationRow[]): Conversation[] {
   return rows
     .map(mapConversationRowToConversation)

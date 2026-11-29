@@ -3,10 +3,14 @@ import { log } from '@ply/shared/logger';
 import { openFixture } from '@tooling/utils/db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { conversationEvents } from '@core/features/conversations/api/node/conversation-events';
+import {
+  conversationRegistryTable as conversations,
+  createConversationRegistry,
+} from '@core/features/conversations/api/node/registry';
 import { projectEvents } from '@core/features/projects/api/node/project-events';
 import { deleteProject } from '@core/features/projects/node/operations/deleteProject';
 import { createSearchService } from '@core/features/search/node/search-service';
-import { conversations, projects, tasks } from '@core/services/app-db/node/schema';
+import { projects, tasks } from '@core/services/app-db/node/schema';
 
 describe('project deletion search cleanup', () => {
   let fixture: Awaited<ReturnType<typeof openFixture>>;
@@ -47,15 +51,13 @@ describe('project deletion search cleanup', () => {
         .insert(tasks)
         .values({ id: taskId, projectId, name: `Triage task ${suffix}`, status: 'in_progress' })
         .run();
-      fixture.db
-        .insert(conversations)
-        .values({
-          id: `conversation-${suffix}`,
-          projectId,
-          taskId,
-          title: `Triage conversation ${suffix}`,
-        })
-        .run();
+      createConversationRegistry(fixture.db).register({
+        id: `conversation-${suffix}`,
+        projectId,
+        taskId,
+        title: `Triage conversation ${suffix}`,
+        type: 'acp',
+      });
     }
     const searchService = createSearchService({
       db: fixture.db,

@@ -12,7 +12,7 @@ function noopConnector() {
 
 async function createPty() {
   const { FrontendPty } = await getPtyModule();
-  return new FrontendPty('retention-session', undefined, undefined, undefined, noopConnector());
+  return new FrontendPty('retention-session', undefined, undefined, noopConnector());
 }
 
 function createVisibleContainer(): HTMLDivElement {

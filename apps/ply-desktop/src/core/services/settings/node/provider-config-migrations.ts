@@ -2,6 +2,7 @@ import type {
   DependencyId,
   HostDependencySelection,
 } from '@ply/core/primitives/host-dependencies/api';
+import { isSupportedAgentProviderId } from '@ply/plugins/agents/types';
 import type { ProviderCustomConfig } from '@core/primitives/app-settings/api';
 
 export type HostDependencySelectionStore = {
@@ -25,6 +26,7 @@ export async function migrateProviderConfigToHostDependencyStore(
   const migrations: Promise<void>[] = [];
 
   for (const [providerId, config] of Object.entries(rawOverrides)) {
+    if (!isSupportedAgentProviderId(providerId)) continue;
     const cli = typeof config['cli'] === 'string' ? config['cli'] : undefined;
     const path = typeof config['path'] === 'string' ? config['path'] : undefined;
     const installSource =

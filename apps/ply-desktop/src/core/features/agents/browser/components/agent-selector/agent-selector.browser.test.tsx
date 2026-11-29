@@ -1,46 +1,21 @@
 import '@ply/ui/style.css';
-import React, { act } from 'react';
+import type { AgentProviderId } from '@ply/plugins/agents/types';
+import React, { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { AgentSelector } from '@core/features/agents/contributions/browser/agent-selector';
 
+const mocks = vi.hoisted(() => ({
+  options: [
+    { label: 'Codex', agentId: 'codex', disabledReason: undefined as string | undefined },
+    { label: 'Claude Code', agentId: 'claude', disabledReason: undefined as string | undefined },
+  ],
+}));
+
 vi.mock(
   '@core/features/agents/api/browser/components/agent-selector/use-agent-availability',
-  () => ({
-    useAgentAvailability: () => ({
-      groups: [
-        {
-          value: 'installed',
-          label: 'Installed',
-          items: [
-            {
-              value: 'codex',
-              label: 'Codex',
-              agentId: 'codex',
-              disabled: false,
-              canInstall: false,
-              supportsAcp: true,
-            },
-          ],
-        },
-        {
-          value: 'not-installed',
-          label: 'Not installed',
-          items: [
-            {
-              value: 'grok',
-              label: 'Grok',
-              agentId: 'grok',
-              disabled: true,
-              canInstall: true,
-              supportsAcp: false,
-            },
-          ],
-        },
-      ],
-    }),
-  })
+  () => ({ useAgentAvailability: () => mocks.options })
 );
 
 vi.mock('@core/features/agents/browser/components/agent-selector/agent-info-card', async () => {
@@ -70,6 +45,7 @@ describe('AgentSelector', () => {
   let root: Root;
 
   beforeEach(() => {
+    mocks.options[1].disabledReason = undefined;
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
@@ -80,46 +56,62 @@ describe('AgentSelector', () => {
     host.remove();
   });
 
-  it('shows Chat UI and TUI capability icons instead of a Chat UI pill', async () => {
+  it('shows both inline options and applies a single selection by click or keyboard', async () => {
+    const onChange = vi.fn();
+    function Controlled() {
+      const [value, setValue] = useState<AgentProviderId>('codex');
+      return (
+        <AgentSelector
+          value={value}
+          onChange={(id) => {
+            setValue(id);
+            onChange(id);
+          }}
+        />
+      );
+    }
+
+    await act(async () => root.render(<Controlled />));
+
+    expect(page.getByRole('radiogroup', { name: '代理' }).element()).toBeDefined();
+    await expect.element(page.getByRole('combobox')).not.toBeInTheDocument();
+    const codex = page.getByRole('radio', { name: 'Codex' });
+    const claude = page.getByRole('radio', { name: 'Claude Code' });
+    await expect.element(codex).toBeChecked();
+    await expect.element(claude).not.toBeChecked();
+
+    await act(async () => page.getByText('Claude Code', { exact: true }).click());
+    await expect.element(claude).toBeChecked();
+    await expect.element(codex).not.toBeChecked();
+    expect(onChange).toHaveBeenLastCalledWith('claude');
+
     await act(async () => {
-      root.render(<AgentSelector value="codex" onChange={vi.fn()} />);
+      const control = claude.element() as HTMLElement;
+      control.focus();
+      control.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
     });
-
-    const trigger = host.querySelector<HTMLElement>('[data-slot="combobox-trigger"]');
-    expect(trigger).not.toBeNull();
-    await act(async () => trigger!.click());
-
-    const codexOption = page.getByRole('option', { name: 'Codex' }).element();
-    expect(codexOption.querySelector('[aria-label="支持聊天界面"]')).not.toBeNull();
-    expect(codexOption.querySelector('[aria-label="支持终端界面"]')).not.toBeNull();
-    expect(codexOption.textContent).not.toContain('Chat UI');
-
-    const grokOption = page.getByRole('option', { name: 'Grok' }).element();
-    expect(grokOption.querySelector('[aria-label="支持聊天界面"]')).toBeNull();
-    expect(grokOption.querySelector('[aria-label="支持终端界面"]')).not.toBeNull();
+    await expect.element(codex).toBeChecked();
+    expect(onChange).toHaveBeenLastCalledWith('codex');
   });
 
-  it('shows agent details when an uninstalled agent is hovered', async () => {
+  it('shows installation details when an unavailable option is hovered', async () => {
+    mocks.options[1].disabledReason = '未安装';
+    const onChange = vi.fn();
+    await act(async () => root.render(<AgentSelector value={null} onChange={onChange} />));
+
+    const claude = page.getByRole('radio', { name: 'Claude Code' });
+    await expect.element(claude).toBeDisabled();
+    await expect.element(claude).not.toBeChecked();
+    await expect.element(claude).toHaveAccessibleDescription('未安装');
+
+    const label = page.getByText('Claude Code', { exact: true });
+    await act(async () => (label.element() as HTMLElement).click());
+    expect(onChange).not.toHaveBeenCalled();
+
     await act(async () => {
-      root.render(<AgentSelector value="codex" onChange={vi.fn()} />);
+      await label.hover();
+      await new Promise((resolve) => setTimeout(resolve, 550));
     });
-
-    const trigger = host.querySelector<HTMLElement>('[data-slot="combobox-trigger"]');
-    expect(trigger).not.toBeNull();
-    await act(async () => trigger!.click());
-
-    const uninstalledAgent = page.getByRole('option', { name: 'Grok' });
-    const uninstalledAgentElement = uninstalledAgent.element();
-    expect(uninstalledAgentElement.hasAttribute('data-disabled')).toBe(true);
-    expect(getComputedStyle(uninstalledAgentElement).pointerEvents).toBe('auto');
-
-    await uninstalledAgent.hover();
-
-    await vi.waitFor(
-      () => {
-        expect(document.body.textContent).toContain('Details for grok');
-      },
-      { timeout: 2_000 }
-    );
+    await expect.element(page.getByText('Details for claude')).toBeVisible();
   });
 });

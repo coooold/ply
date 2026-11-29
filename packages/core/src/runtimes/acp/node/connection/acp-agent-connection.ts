@@ -101,10 +101,13 @@ export async function createAcpAgentConnection(
   };
 
   let connection: AcpAgentApi;
+  let hasFormElicitation = false;
   try {
-    connection = behavior.connect({ stdin: handle.stdin, stdout: handle.stdout }, (agent) =>
-      buildClient(agent, normalize)
-    );
+    connection = behavior.connect({ stdin: handle.stdin, stdout: handle.stdout }, (agent) => {
+      const client = buildClient(agent, normalize);
+      hasFormElicitation = typeof client.unstable_createElicitation === 'function';
+      return client;
+    });
   } catch (e) {
     await connectionScope.dispose();
     return acpErr.initializeFailed(toSerializedError(e));
@@ -112,7 +115,7 @@ export async function createAcpAgentConnection(
 
   try {
     const initialized = await Promise.race([
-      initializeAgent(connection, host),
+      initializeAgent(connection, host, hasFormElicitation),
       processClosed.then(failClosedBeforeReady),
     ]);
     const supportsLoadSession = initialized.agentCapabilities?.loadSession === true;
@@ -154,12 +157,17 @@ function onceProcessClosed(handle: AcpProcessHandle, logger: Logger): Promise<Pr
   });
 }
 
-function initializeAgent(agent: AcpAgentApi, host: AcpAgentProcessHost) {
+function initializeAgent(
+  agent: AcpAgentApi,
+  host: AcpAgentProcessHost,
+  hasFormElicitation: boolean
+) {
   return agent.initialize({
     protocolVersion: 1,
     clientInfo: { name: 'emdash', version: '1' },
     clientCapabilities: {
       ...{ session: { configOptions: { boolean: {} } } },
+      ...(hasFormElicitation ? { elicitation: { form: {} } } : {}),
       fs: { readTextFile: true, writeTextFile: true },
       terminal: typeof host.spawnTerminal === 'function',
     },

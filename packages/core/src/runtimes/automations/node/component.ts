@@ -14,6 +14,7 @@ import { AutomationsRuntime } from './runtime';
 
 export const automationsComponentConfigSchema = z.object({
   dbFile: z.string().min(1),
+  providerIds: z.array(z.string().min(1)),
   tickIntervalMs: z.number().int().positive().optional(),
   maxConcurrentRuns: z.number().int().positive().optional(),
 });
@@ -38,6 +39,7 @@ export function createAutomationsComponent() {
 
       const runtime = new AutomationsRuntime({
         handle,
+        providerIds: config.providerIds,
         workspacePort: createWorkspacePortFromDependency(
           dependencies.workspaceRegistry,
           dependencies.creationAdmission

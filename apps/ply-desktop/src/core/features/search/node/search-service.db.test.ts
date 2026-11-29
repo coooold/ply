@@ -1,12 +1,14 @@
 import { openFixture } from '@tooling/utils/db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { conversationEvents } from '@core/features/conversations/api/node/conversation-events';
+import { createConversationRegistry } from '@core/features/conversations/api/node/registry';
 import { projectEvents } from '@core/features/projects/api/node/project-events';
 import type { TaskLifecycleHooks } from '@core/features/tasks/api/node/task-service';
 import type { Conversation } from '@core/primitives/conversations/api';
 import { HookCore } from '@core/primitives/hooks/api/hookable';
 import type { Project } from '@core/primitives/projects/api';
 import type { Task } from '@core/primitives/tasks/api';
+import { projects, tasks } from '@core/services/app-db/node/schema';
 import { createSearchService, type SearchService } from './search-service';
 
 describe('SearchService entity index updates', () => {
@@ -40,6 +42,22 @@ describe('SearchService entity index updates', () => {
 
   beforeEach(async () => {
     fixture = await openFixture('empty');
+    fixture.db.insert(projects).values({ id: context.projectId, name: 'Project' }).run();
+    fixture.db
+      .insert(tasks)
+      .values({
+        id: context.taskId,
+        projectId: context.projectId,
+        name: 'Task',
+        status: 'in_progress',
+      })
+      .run();
+    createConversationRegistry(fixture.db).register({
+      id: conversation.id,
+      ...context,
+      type: 'acp',
+      title: conversation.title,
+    });
     unsubscribe = [];
     const onConversation = conversationEvents.on.bind(conversationEvents);
     vi.spyOn(conversationEvents, 'on').mockImplementation((name, handler) => {

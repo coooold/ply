@@ -5,16 +5,25 @@ import { COMMAND_CATALOG } from '@core/manifests/shared/command-catalog';
 import { scopes } from '@core/primitives/view-scopes/browser';
 import { getDesktopWireClient } from '@renderer/lib/runtime/desktop-wire-client';
 
-export function AppMenuEvents({ onOpenSettings }: { onOpenSettings?: () => boolean | void }) {
+function RegisterNotificationOpenHandlers() {
   useRegisterNotificationOpenHandlers();
+  return null;
+}
 
+export function AppMenuEvents({
+  onOpenSettings,
+  taskWindow,
+}: {
+  onOpenSettings?: () => boolean | void;
+  taskWindow?: boolean;
+}) {
   useEffect(() => {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     void getDesktopWireClient().then(async (client) => {
       const nextUnsubscribe = await client.host.events.subscribe(undefined, {
         onEvent: (event) => {
-          if (event.type === 'menu-command') {
+          if (event.type === 'menu-command' && document.hasFocus()) {
             const command = COMMAND_CATALOG.byId(event.commandId);
             if (!command) return;
             if (command.id === 'app.settings' && onOpenSettings?.() === false) return;
@@ -52,7 +61,7 @@ export function AppMenuEvents({ onOpenSettings }: { onOpenSettings?: () => boole
     void getDesktopWireClient().then(async (client) => {
       const nextUnsubscribe = await client.browser.events.subscribe(undefined, {
         onEvent: (event) => {
-          if (event.type !== 'link-copied') return;
+          if (event.type !== 'link-copied' || !document.hasFocus()) return;
           const title =
             event.kind === 'url'
               ? 'Browser URL copied'
@@ -72,5 +81,5 @@ export function AppMenuEvents({ onOpenSettings }: { onOpenSettings?: () => boole
     };
   }, []);
 
-  return null;
+  return taskWindow ? null : <RegisterNotificationOpenHandlers />;
 }

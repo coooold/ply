@@ -1,6 +1,8 @@
 import { settingsViewDef } from '@core/features/settings/contributions/views';
+import { taskViewDef } from '@core/features/tasks/contributions/views';
 import { homeViewDef } from '@core/features/workbench/contributions/views';
 import { viewCatalog } from '@core/manifests/browser/view-catalog';
+import type { TaskWindowTarget } from '@core/primitives/desktop-host/api/task-window';
 import { log } from '@core/primitives/logging/browser/logger';
 import {
   resetNavigationHost,
@@ -13,9 +15,12 @@ import {
  * code — it hands the aggregated view catalog and the well-known home/settings
  * refs to the core seam so the primitive never imports feature manifests.
  */
-export function seedRendererNavigationHost(): void {
+export function seedRendererNavigationHost(taskWindow?: TaskWindowTarget): void {
   seedNavigationHost({
     views: viewCatalog,
+    lockedRef: taskWindow
+      ? taskViewDef({ projectId: taskWindow.projectId, taskId: taskWindow.taskId })
+      : undefined,
     homeRef: () => homeViewDef(),
     settingsViewId: settingsViewDef.id,
     settingsRef: () => settingsViewDef(),

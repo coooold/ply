@@ -20,6 +20,7 @@ export type WorkspaceRegistryWorkerSpecInput = {
   databasePath: string;
   attachmentsDir: string;
   watchIgnore?: string[];
+  privateWorktreeRoot?: string;
 };
 
 /**
@@ -44,6 +45,7 @@ export function workspaceRegistryWorkerSpec(
         databasePath: input.databasePath,
         attachmentsDir: input.attachmentsDir,
         ...(input.watchIgnore ? { watchIgnore: input.watchIgnore } : {}),
+        ...(input.privateWorktreeRoot ? { privateWorktreeRoot: input.privateWorktreeRoot } : {}),
       },
       shutdownGraceMs: 3_000,
     },

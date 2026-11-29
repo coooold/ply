@@ -47,6 +47,8 @@ browser test project are the one extra step, only needed for tests:
 
 Notes:
 
+- `make dev` installs the pinned Electron binary if it is missing, unless
+  `ELECTRON_EXEC_PATH` points to a custom executable.
 - App dev scripts hardcode `LOG_LEVEL=debug` and write the main-process log to
   `apps/ply-desktop/.emdash-logs/emdash.log`.
 - Root `pnpm run dev` already includes every package watcher; the per-package
@@ -133,6 +135,7 @@ running (doctor reports it). See
 | --- | --- | --- |
 | Local packaging | `pnpm run package` / `package:mac` / `package:linux` / `package:win` | `apps/ply-desktop/` |
 | Local macOS DMG (native architecture) | `make build` (`ARCH=arm64` / `ARCH=x64` to override) | root |
+| Fast local DMG (Apple Silicon only) | `make fast-build` | root |
 | Build and replace the local macOS app | `make install` (quit ply first; `INSTALL_DIR` defaults to `/Applications`) | root |
 | Packaged language-server regression check | `EMDASH_TEST_PACKAGED_LSP=1 pnpm exec vitest run --project scripts scripts/release/lib/packaged-language-servers.test.ts` | `apps/ply-desktop/` |
 | Packaged SSH regression check | `EMDASH_TEST_PACKAGED_SSH=1 pnpm exec vitest run --project scripts scripts/release/lib/packaged-ssh.test.ts` | `apps/ply-desktop/` |
@@ -144,6 +147,14 @@ running (doctor reports it). See
 
 - Local packaging without signing identities still produces installable
   artifacts; mac builds are unsigned/un-notarized and Gatekeeper will warn.
+- `make fast-build` writes to `apps/ply-desktop/release-fast/` without replacing
+  normal release artifacts. Neither output directory is restaged by `pnpm deploy`.
+  It uses macOS arm64 prebuilds for node-pty, Parcel
+  Watcher, and SQLite. If SQLite has no prebuild, it builds against Electron and
+  caches the binary in `node_modules/.cache/ply-fast-build/`.
+  The lockfile and the SQLite, Electron, and macOS kernel versions key the cache.
+  It reports packaging stage times, uses faster DMG compression, and still
+  verifies the packaged language servers and native modules (including a PTY).
 - The packaged SSH check builds small stable/canary apps through the production main-process
   configuration and packaging rules, then imports the emitted `ssh2` specifiers using the shipped
   Electron runtime. Windows also checks that the relative Pageant helper is present and unpacked.

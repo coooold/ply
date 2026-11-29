@@ -1,5 +1,3 @@
-import type { HostFileRef } from '@ply/core/primitives/path/api';
-import type { OpenInAppId } from '@core/primitives/open-in-apps/api/open-in-apps';
 import {
   ackShutdownFlush,
   markShutdownReady,
@@ -26,22 +24,6 @@ export const appOperations = {
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
-  },
-  openPath: async (ref: HostFileRef) => {
-    try {
-      await appService.openPath(ref);
-      return { success: true };
-    } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : String(error) };
-    }
-  },
-  showWorkspaceItemInFolder: async (args: { workspaceId: string; relativePath: string }) => {
-    const result = await appService.showWorkspaceItemInFolder(args);
-    if (result.success) return { success: true };
-    return {
-      success: false,
-      error: 'message' in result.error ? result.error.message : result.error.type,
-    };
   },
   clipboardWriteText: async (text: string) => {
     try {
@@ -107,20 +89,6 @@ export const appOperations = {
   },
   ackShutdownFlush,
   shutdownReady: markShutdownReady,
-  openIn: async (args: {
-    app: OpenInAppId;
-    path: string;
-    isRemote?: boolean;
-    sshConnectionId?: string | null;
-  }) => {
-    try {
-      await appService.openIn(args);
-      return { success: true };
-    } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : String(error) };
-    }
-  },
-  checkInstalledApps: () => appService.checkInstalledApps(),
   listInstalledFonts: async (args?: { refresh?: boolean }) => {
     const { fonts, cached, error } = await appService.listInstalledFonts(args?.refresh);
     return { success: !error, fonts, cached, ...(error ? { error } : {}) };

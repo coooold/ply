@@ -34,6 +34,8 @@ export interface NavigationViewCatalog {
 export interface NavigationHost {
   readonly views: NavigationViewCatalog;
   readonly homeRef: () => ViewRef;
+  /** Set by dedicated task windows; redirects and global navigation stay in the main window. */
+  readonly lockedRef?: ViewRef;
   readonly settingsViewId: string;
   readonly settingsRef: () => ViewRef;
   /** Reports non-fatal navigation failures to the host log. */

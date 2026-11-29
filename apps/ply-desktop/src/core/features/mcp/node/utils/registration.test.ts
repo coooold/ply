@@ -15,7 +15,7 @@ describe('MCP registration conversion', () => {
         timeout: 10_000,
         oauth: false,
       },
-      ['opencode']
+      ['codex']
     );
 
     expect(server).toEqual({
@@ -25,7 +25,7 @@ describe('MCP registration conversion', () => {
       cwd: './mcp',
       timeout: 10_000,
       oauth: false,
-      providers: ['opencode'],
+      providers: ['codex'],
     });
 
     expect(mcpServerToRegistration(server)).toEqual({
@@ -40,15 +40,15 @@ describe('MCP registration conversion', () => {
 
   it('does not treat enabled=true as extra merge signal', () => {
     const implicitDefault = registrationToMcpServer({ name: 'docs', url: 'https://example.com' }, [
-      'cursor',
+      'claude',
     ]);
     const explicitDefault = registrationToMcpServer(
       { name: 'docs', url: 'https://example.com', enabled: true },
-      ['grok']
+      ['codex']
     );
     const disabled = registrationToMcpServer(
       { name: 'docs', url: 'https://example.com', enabled: false },
-      ['opencode']
+      ['codex']
     );
 
     expect(mcpServerFieldCount(explicitDefault)).toBe(mcpServerFieldCount(implicitDefault));

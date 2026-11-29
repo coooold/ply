@@ -36,20 +36,20 @@ export type StandardCommandSpec = {
   /**
    * Flag for passing a session ID, e.g. '--session-id'. On fresh sessions (non-resuming),
    * the emdash session UUID is passed. On resume sessions, `resumeFlag` is used instead.
-   * If both are the same flag (e.g. grok/copilot), set sessionIdOnResumeOnly=true.
+   * If both are the same flag, set sessionIdOnResumeOnly=true.
    */
   sessionIdFlag?: string;
   /** Only pass sessionId when resuming, not on fresh sessions. */
   sessionIdOnResumeOnly?: boolean;
   /** Resume flag used when sessionIdOnResumeOnly=true but sessionId is absent (no stored session yet). */
   resumeWithoutSessionFlag?: string;
-  /** A flag appended when starting a fresh conversation (e.g. letta's --new). */
+  /** A flag appended when starting a fresh conversation. */
   newConversationFlag?: string;
-  /** When true, skip auto-approve flag on resume (kimi special case). */
+  /** When true, skip auto-approve flag on resume. */
   omitAutoApproveOnResume?: boolean;
   /** List of singleton flags to deduplicate (keep first occurrence only). */
   deduplicateFlags?: string[];
-  /** Validate a session ID before using it for resume (e.g. opencode needs 'ses' prefix). */
+  /** Validate a session ID before using it for resume. */
   validateSessionId?: (id: string) => boolean;
   /** Extra static env vars to inject (on top of ctx env). */
   extraEnv?: Record<string, string>;
@@ -69,7 +69,7 @@ export function buildStandardCommand(ctx: CommandContext, spec: StandardCommandS
   const args: string[] = [];
   const env: Record<string, string> = { ...spec.extraEnv };
 
-  // Default args (e.g. goose's ['run', '-s'])
+  // Default args
   if (spec.defaultArgs?.length) {
     args.push(...spec.defaultArgs);
   }

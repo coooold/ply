@@ -4,7 +4,11 @@ import type {
   HostDependencyView,
 } from '@ply/core/services/host-dependencies/node';
 import type { AgentProviderId } from '@ply/plugins/agents/types';
-import { getPlugin, listPlugins } from '@core/features/agents/api/node/plugin-registry';
+import {
+  getPlugin,
+  isValidProviderId,
+  listPlugins,
+} from '@core/features/agents/api/node/plugin-registry';
 import type {
   AgentInstallationStatus,
   AgentMetadata,
@@ -56,9 +60,8 @@ async function buildOne(
   id: AgentProviderId,
   snapshot?: HostDependencySnapshot,
   connectionId?: string
-): Promise<AgentPayload | null> {
+): Promise<AgentPayload> {
   const provider = getPlugin(id);
-  if (!provider) return null;
 
   const settingsMeta = await providerSettings.getItemWithMeta(id);
   const view = snapshot?.dependencies[id];
@@ -86,7 +89,7 @@ export async function buildAgentPayload(
   snapshot?: HostDependencySnapshot,
   connectionId?: string
 ): Promise<AgentPayload | null> {
-  return buildOne(providerSettings, id as AgentProviderId, snapshot, connectionId);
+  return isValidProviderId(id) ? buildOne(providerSettings, id, snapshot, connectionId) : null;
 }
 
 export async function buildAgentPayloads(
@@ -94,12 +97,11 @@ export async function buildAgentPayloads(
   snapshot?: HostDependencySnapshot,
   connectionId?: string
 ): Promise<AgentPayload[]> {
-  const results = await Promise.all(
+  return Promise.all(
     listPlugins().map((provider) =>
       buildOne(providerSettings, provider.metadata.id as AgentProviderId, snapshot, connectionId)
     )
   );
-  return results.filter((r): r is AgentPayload => r !== null);
 }
 
 export function buildAgentMetadataList(): AgentMetadata[] {

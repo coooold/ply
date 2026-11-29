@@ -1,3 +1,5 @@
+import '@tooling/vitest/desktop-styles';
+import { observable, runInAction } from 'mobx';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5,6 +7,7 @@ import { ProjectContextErrorPanel, ProjectMainPanel } from './main-panel';
 
 const panelState = vi.hoisted(() => ({
   kind: 'ready',
+  repositoryReady: true,
   store: {
     id: 'project-1',
     name: 'ply',
@@ -21,7 +24,38 @@ const panelState = vi.hoisted(() => ({
   },
 }));
 
+const openedPath = observable.box<string | null>(null);
+const projectView = {
+  get openedFilePath() {
+    return openedPath.get();
+  },
+  closeFile() {
+    runInAction(() => openedPath.set(null));
+  },
+};
+
+vi.mock('@core/features/editor/contributions/browser/directory-file-editor', () => ({
+  DirectoryFileEditor: ({
+    path,
+    rootPath,
+    onClose,
+  }: {
+    path: string;
+    rootPath: string;
+    onClose: () => void;
+  }) => (
+    <button type="button" data-editor-root={rootPath} data-editor-path={path} onClick={onClose}>
+      关闭文件
+    </button>
+  ),
+}));
+
 vi.mock('@core/features/projects/api/browser/stores/project-selectors', () => ({
+  asAvailableProject: () => ({
+    project: { type: 'local', path: '/project' },
+    host: { state: { kind: 'ready' } },
+    get: () => projectView,
+  }),
   getProjectManagerStore: () => ({ hydrateProjectContext: vi.fn() }),
   getProjectStore: () => panelState.store,
   projectDisplayName: () => 'ply',
@@ -32,8 +66,8 @@ vi.mock('@core/features/projects/contributions/browser/use-confirm-delete-projec
   useConfirmDeleteProject: () => vi.fn(),
 }));
 
-vi.mock('@core/features/workbench/contributions/browser/BorderlessTitlebar', () => ({
-  BorderlessTitlebar: () => <header data-borderless-titlebar />,
+vi.mock('@core/features/workbench/contributions/browser/layout-provider', () => ({
+  useWorkspaceLayoutContext: () => ({ isLeftOpen: true, toggleLeftSidebar: vi.fn() }),
 }));
 
 vi.mock('@core/primitives/navigation/browser/navigation-hooks', () => ({
@@ -57,12 +91,21 @@ vi.mock('@core/features/projects/contributions/browser/project-availability-boun
 }));
 
 vi.mock('./active-project', () => ({
-  ActiveProject: () => (
-    <>
-      <nav data-layout-part="tabs">Tabs</nav>
-      <main data-layout-part="panel">Panel</main>
-    </>
-  ),
+  ActiveProject: ({
+    renderPage,
+  }: {
+    renderPage?: (content: ReactNode, repositoryHeader?: ReactNode) => ReactNode;
+  }) => {
+    const panel = (
+      <main data-layout-part="panel" className="min-h-72 flex-1">
+        Panel
+      </main>
+    );
+    const repositoryHeader = panelState.repositoryReady ? (
+      <div data-slot="repository-summary-bar">仓库概览</div>
+    ) : undefined;
+    return renderPage ? renderPage(panel, repositoryHeader) : panel;
+  },
 }));
 
 beforeAll(() => {
@@ -151,6 +194,8 @@ describe('ProjectMainPanel layout', () => {
 
   beforeEach(() => {
     panelState.kind = 'ready';
+    runInAction(() => openedPath.set(null));
+    panelState.repositoryReady = true;
     panelState.store.context = undefined;
     host = document.createElement('div');
     document.body.appendChild(host);
@@ -162,20 +207,100 @@ describe('ProjectMainPanel layout', () => {
     host.remove();
   });
 
-  it('scrolls one page in header, banner, tabs, and panel order', async () => {
+  it('opens the original file in the main panel and restores the project on close', async () => {
+    await act(async () => root.render(<ProjectMainPanel />));
+    expect(host.querySelector('[data-project-page-content]')).not.toBeNull();
+
+    await act(async () => runInAction(() => openedPath.set('/project/README.md')));
+    const editor = host.querySelector<HTMLButtonElement>('[data-editor-path]');
+    expect(editor?.dataset.editorRoot).toBe('/project');
+    expect(editor?.dataset.editorPath).toBe('/project/README.md');
+
+    await act(async () => editor?.click());
+    expect(host.querySelector('[data-editor-path]')).toBeNull();
+    expect(host.querySelector('[data-project-page-content]')).not.toBeNull();
+  });
+
+  it('keeps the header, banner, and panel in reading order', async () => {
     await act(async () => root.render(<ProjectMainPanel />));
 
     const scroller = host.querySelector('[data-project-page-scroll]');
     const content = host.querySelector('[data-project-page-content]');
     expect(scroller?.classList.contains('overflow-y-auto')).toBe(true);
-    expect(content?.classList.contains('max-w-4xl')).toBe(true);
-    expect(content?.querySelectorAll('[data-layout-part]')).toHaveLength(4);
+    expect(content?.querySelectorAll('[data-layout-part]')).toHaveLength(3);
     expect(host.querySelector('[data-borderless-titlebar]')).not.toBeNull();
     expect(
       [...host.querySelectorAll('[data-layout-part]')].map((element) =>
         element.getAttribute('data-layout-part')
       )
-    ).toEqual(['header', 'banner', 'tabs', 'panel']);
+    ).toEqual(['header', 'banner', 'panel']);
+  });
+
+  it('keeps the only repository overview in the top titlebar while the project body scrolls', async () => {
+    host.style.cssText = 'display:flex;width:600px;height:250px';
+    await act(async () => root.render(<ProjectMainPanel />));
+
+    const titlebars = host.querySelectorAll('[data-borderless-titlebar]');
+    const summaries = host.querySelectorAll('[data-slot="repository-summary-bar"]');
+    expect(titlebars).toHaveLength(1);
+    expect(summaries).toHaveLength(1);
+    const [titlebar] = titlebars;
+    const [summary] = summaries;
+    const scroller = host.querySelector<HTMLElement>('[data-project-page-scroll]');
+    const panel = host.querySelector('[data-layout-part="panel"]');
+    if (!titlebar || !summary || !scroller || !panel) throw new Error('Expected project layout');
+    expect(titlebar.contains(summary)).toBe(true);
+    expect(scroller.contains(summary)).toBe(false);
+    expect(titlebar.nextElementSibling).toBe(scroller);
+
+    const titlebarBounds = titlebar.getBoundingClientRect();
+    const summaryTop = summary.getBoundingClientRect().top;
+    const panelTop = panel.getBoundingClientRect().top;
+    expect(titlebarBounds.top).toBe(host.getBoundingClientRect().top);
+    expect(titlebarBounds.height).toBe(40);
+    expect(scroller.getBoundingClientRect().top).toBe(titlebarBounds.bottom);
+
+    scroller.scrollTop = 72;
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+    expect(panel.getBoundingClientRect().top).toBeLessThan(panelTop);
+    expect(titlebar.getBoundingClientRect().top).toBe(titlebarBounds.top);
+    expect(summary.getBoundingClientRect().top).toBe(summaryTop);
+  });
+
+  it('reserves the titlebar before the repository overview is available', async () => {
+    host.style.cssText = 'display:flex;width:600px;height:640px';
+    panelState.repositoryReady = false;
+    await act(async () => root.render(<ProjectMainPanel />));
+
+    const scroller = host.querySelector<HTMLElement>('[data-project-page-scroll]');
+    const titlebar = host.querySelector('[data-borderless-titlebar]');
+    expect(titlebar?.getBoundingClientRect().height).toBe(40);
+    expect(scroller?.getBoundingClientRect().top).toBe(titlebar?.getBoundingClientRect().bottom);
+    expect(host.querySelector('[data-slot="repository-summary-bar"]')).toBeNull();
+  });
+
+  it('uses its container height and scrolls the shell only when the panel has no room', async () => {
+    host.style.cssText = 'display:flex;width:600px;height:640px';
+    await act(async () => root.render(<ProjectMainPanel />));
+
+    const scroller = host.querySelector<HTMLElement>('[data-project-page-scroll]')!;
+    const panel = host.querySelector<HTMLElement>('[data-layout-part="panel"]')!;
+    expect(scroller.clientHeight).toBe(600);
+    expect(scroller.scrollHeight).toBe(600);
+    expect(panel.clientHeight).toBeGreaterThan(288);
+
+    host.style.height = '250px';
+    expect(scroller.clientHeight).toBe(210);
+    expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
+    expect(panel.clientHeight).toBe(288);
+  });
+
+  it('lets project content fill the available width without the old width cap', async () => {
+    await act(async () => root.render(<ProjectMainPanel />));
+
+    const content = host.querySelector('[data-project-page-content]');
+    expect(content?.classList.contains('w-full')).toBe(true);
+    expect(content?.classList.contains('max-w-4xl')).toBe(false);
   });
 
   it.each([
@@ -200,5 +325,6 @@ describe('ProjectMainPanel layout', () => {
     expect(host.querySelector('[data-layout-part="header"]')?.textContent).toBe('ply');
     expect(host.textContent).toContain(message);
     expect(host.querySelector('[data-project-page-scroll]')).not.toBeNull();
+    expect(host.querySelector('[data-slot="repository-summary-bar"]')).toBeNull();
   });
 });

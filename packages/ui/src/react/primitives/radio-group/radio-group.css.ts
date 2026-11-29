@@ -7,6 +7,14 @@ export const radioGroup = style({
   gap: '0.75rem',
 });
 
+export const inlineRadioGroup = style({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  columnGap: '0.75rem',
+  rowGap: '0.375rem',
+});
+
 export const radioItem = style({
   position: 'relative',
   display: 'inline-flex',

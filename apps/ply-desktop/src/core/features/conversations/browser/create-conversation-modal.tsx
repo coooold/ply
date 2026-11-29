@@ -1,22 +1,27 @@
-import { formatHostRef, LOCAL_HOST_REF } from '@ply/core/primitives/host/api';
-import { Dialog, Field, Switch } from '@ply/ui/react/primitives';
+import { formatHostRef } from '@ply/core/primitives/host/api';
+import { Dialog, Field } from '@ply/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useState } from 'react';
-import { useAgents } from '@core/features/agents/api/browser/use-agents';
+import { hostRefFromConnectionId } from '@core/features/agents/api/browser/client';
+import type { AgentDisableReason } from '@core/features/agents/api/browser/components/agent-selector/agent-selector-options';
 import { AgentSelector } from '@core/features/agents/contributions/browser/agent-selector';
 import { nextDefaultConversationTitle } from '@core/features/conversations/api/browser/conversation-title-utils';
-import { readProviderSettings } from '@core/features/conversations/api/browser/provider-preferences';
+import {
+  readProviderSettings,
+  useProviderSettings,
+} from '@core/features/conversations/api/browser/provider-preferences';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
-import { useConversationLaunchSettings } from '@core/features/conversations/api/browser/use-conversation-launch-settings';
 import { useEffectiveProvider } from '@core/features/conversations/api/browser/use-effective-provider';
-import { ConversationTransportToggle } from '@core/features/conversations/contributions/browser/conversation-transport-toggle';
+import { getProjectSshConnectionId } from '@core/features/projects/api/browser/stores/project-selectors';
 import { useModalController } from '@core/manifests/browser/modal-api';
 import { projectAvailabilityUi } from '@core/manifests/browser/project-availability-ui';
-import { agentSupportsAcp, agentSupportsAutoApprove } from '@core/primitives/agents/api';
-import type { ConversationType } from '@core/primitives/conversations/api';
+import { agentSupportsAcp } from '@core/primitives/agents/api';
 import { ConfirmButton } from '@core/primitives/keybindings/browser/confirm-button';
 import { defineModal } from '@core/primitives/modals/react';
 import { useCloseGuard } from '@core/primitives/modals/react/use-close-guard';
+
+const getDisabledReason: AgentDisableReason = (agent) =>
+  agentSupportsAcp(agent.capabilities) ? null : '不支持聊天模式';
 
 export const CreateConversationModal = observer(function CreateConversationModal({
   projectId,
@@ -26,26 +31,20 @@ export const CreateConversationModal = observer(function CreateConversationModal
   taskId: string;
 }) {
   const { complete } = useModalController('createConversationModal');
-  const { providerId, setProviderOverride, createDisabled } = useEffectiveProvider();
+  const connectionId = getProjectSshConnectionId(projectId);
+  const { providerId, setProviderOverride, createDisabled } = useEffectiveProvider(
+    connectionId,
+    undefined,
+    { chatOnly: true }
+  );
   const conversationMgr = conversationRegistry.get(taskId);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const liveActionDisabledReason = projectAvailabilityUi.getLiveActionDisabledReason(projectId);
   useCloseGuard(isSubmitting);
 
-  const { data: agents } = useAgents(LOCAL_HOST_REF);
-  const selectedAgent = agents?.find((a) => a.id === providerId);
-  const host = formatHostRef(LOCAL_HOST_REF);
-  const launchSettings = useConversationLaunchSettings(
-    host,
-    providerId,
-    selectedAgent?.capabilities
-  );
-  const showAcpToggle = agentSupportsAcp(selectedAgent?.capabilities);
-  const useAcp = showAcpToggle && launchSettings.useChatUi;
-  const transport = useAcp ? 'acp' : 'pty';
-  const showAutoApproveToggle = agentSupportsAutoApprove(selectedAgent?.capabilities, transport);
-  const skipPermissions = showAutoApproveToggle && launchSettings.autoApprove;
+  const host = formatHostRef(hostRefFromConnectionId(connectionId));
+  const { ready } = useProviderSettings(providerId ? { host, providerId } : null);
   const title = providerId
     ? nextDefaultConversationTitle(
         providerId,
@@ -67,7 +66,7 @@ export const CreateConversationModal = observer(function CreateConversationModal
     if (
       liveActionDisabledReason ||
       createDisabled ||
-      !launchSettings.ready ||
+      !ready ||
       isSubmitting ||
       !conversationMgr ||
       !providerId
@@ -79,19 +78,16 @@ export const CreateConversationModal = observer(function CreateConversationModal
     setError(null);
     try {
       const settings = await readProviderSettings({ host, providerId });
-      const conversationType: ConversationType = useAcp ? 'acp' : 'pty';
       await conversationMgr.createConversation({
         projectId,
         taskId,
         id,
-        autoApprove: showAutoApproveToggle && settings.pty.autoApprove,
         provider: providerId,
         title,
-        options: conversationType === 'acp' ? settings.acp.options : undefined,
-        type: conversationType,
+        options: settings.acp.options,
       });
       setIsSubmitting(false);
-      complete({ conversationId: id, type: conversationType });
+      complete({ conversationId: id });
     } catch {
       setError('无法创建对话');
       setIsSubmitting(false);
@@ -100,15 +96,13 @@ export const CreateConversationModal = observer(function CreateConversationModal
     conversationMgr,
     liveActionDisabledReason,
     createDisabled,
-    launchSettings.ready,
+    ready,
     isSubmitting,
     providerId,
     title,
     complete,
     projectId,
     taskId,
-    showAutoApproveToggle,
-    useAcp,
     host,
   ]);
 
@@ -124,29 +118,10 @@ export const CreateConversationModal = observer(function CreateConversationModal
               autoFocus
               value={providerId}
               onChange={handleProviderChange}
-              trailingControl={
-                showAcpToggle ? (
-                  <ConversationTransportToggle
-                    value={transport}
-                    disabled={!launchSettings.ready || isSubmitting}
-                    onValueChange={(value) => launchSettings.setUseChatUi(value === 'acp')}
-                  />
-                ) : null
-              }
+              connectionId={connectionId}
+              getDisabledReason={getDisabledReason}
             />
           </Field.Root>
-          {showAutoApproveToggle ? (
-            <Field.Root>
-              <div className="flex items-center gap-2">
-                <Switch
-                  checked={skipPermissions}
-                  disabled={!providerId || !launchSettings.ready || isSubmitting}
-                  onCheckedChange={launchSettings.setAutoApprove}
-                />
-                <Field.Label>自动批准权限</Field.Label>
-              </div>
-            </Field.Root>
-          ) : null}
           {error && <p className="text-destructive text-xs">{error}</p>}
           {liveActionDisabledReason && (
             <p className="text-xs text-foreground-muted" role="note" tabIndex={0}>
@@ -159,12 +134,7 @@ export const CreateConversationModal = observer(function CreateConversationModal
         <ConfirmButton
           variant="primary"
           onClick={() => void handleCreateConversation()}
-          disabled={
-            Boolean(liveActionDisabledReason) ||
-            createDisabled ||
-            !launchSettings.ready ||
-            isSubmitting
-          }
+          disabled={Boolean(liveActionDisabledReason) || createDisabled || !ready || isSubmitting}
         >
           {isSubmitting ? '正在创建…' : '创建'}
         </ConfirmButton>
@@ -175,7 +145,6 @@ export const CreateConversationModal = observer(function CreateConversationModal
 
 export const createConversationModal = defineModal<{
   conversationId: string;
-  type: ConversationType;
 }>()({
   id: 'createConversationModal',
   component: CreateConversationModal,

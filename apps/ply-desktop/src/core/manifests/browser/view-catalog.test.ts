@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { automationsViewDef } from '@core/features/automations/contributions/views';
+import { requirementsViewDef } from '@core/features/orchestration/contributions/views';
 import { projectViewDef } from '@core/features/projects/contributions/views';
 import { settingsViewDef } from '@core/features/settings/contributions/views';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
@@ -11,6 +12,7 @@ describe('viewCatalog', () => {
     expect(viewCatalog.defs.map(({ id }) => id)).toEqual([
       'home',
       'automations',
+      'requirements',
       'project',
       'task',
       'settings',
@@ -31,6 +33,20 @@ describe('viewCatalog', () => {
     expect(automationsViewDef.safeRef({ automationId: 1 })).toBeUndefined();
     expect(settingsViewDef.safeRef({ tab: 'browser' })).toBeDefined();
     expect(settingsViewDef.safeRef({ tab: 'unknown' })).toBeUndefined();
+  });
+
+  it('opens only a specific requirement and ignores historical project params', () => {
+    expect(requirementsViewDef.safeRef(undefined)).toBeUndefined();
+    expect(requirementsViewDef.safeRef({})).toBeUndefined();
+    expect(requirementsViewDef.safeRef({ projectId: 'p' })).toBeUndefined();
+    expect(requirementsViewDef.safeRef({ requirementId: '' })).toBeUndefined();
+    expect(requirementsViewDef.safeRef({ projectId: 'p', requirementId: 'r' })?.params).toEqual({
+      requirementId: 'r',
+    });
+    expect(requirementsViewDef({ requirementId: 'r' }).key).toBe('requirements:r');
+    expect(projectViewDef.safeRef({ projectId: 'p', focusIntakeId: 'unused' })?.params).toEqual({
+      projectId: 'p',
+    });
   });
 
   it('requires the params expected by project and task guards', () => {

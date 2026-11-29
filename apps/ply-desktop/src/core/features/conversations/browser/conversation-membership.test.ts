@@ -10,7 +10,6 @@ const { client, listeners } = vi.hoisted(() => ({
     deleteConversation: vi.fn(),
     markConversationSeen: vi.fn(),
     events: { subscribe: vi.fn() },
-    tui: { sessions: {} },
     acp: { sessions: {} },
   },
   listeners: new Set<(event: ConversationEvent) => void>(),
@@ -18,15 +17,6 @@ const { client, listeners } = vi.hoisted(() => ({
 
 vi.mock('@core/features/conversations/api/browser/client', () => ({
   getConversationsClient: async () => client,
-}));
-vi.mock('@core/features/editor/api/browser/open-file-in-file-editor', () => ({
-  makeFileLinkHandlers: () => ({ onOpenExternal: vi.fn(), onOpenFile: vi.fn() }),
-}));
-vi.mock('@core/features/terminals/api/browser/pty/pty', () => ({
-  FrontendPty: class {
-    connect = vi.fn();
-    dispose = vi.fn();
-  },
 }));
 // Runtime liveness is independent of the authoritative conversation inventory.
 vi.mock('@ply/wire/state', () => ({
@@ -87,20 +77,15 @@ const deleted = (): Extract<ConversationEvent, { type: 'deleted' }> => ({
 });
 
 describe('conversation membership and task attention', () => {
-  it('removes missing conversations and destroys their frontend sessions on reload', async () => {
+  it('removes missing conversations on reload', async () => {
     const manager = await createManager();
-    const session = manager.sessions.get('conversation-1');
-    if (!session) throw new Error('Missing session');
-    const destroy = vi.spyOn(session, 'destroy');
     expect(manager.taskStatus).toBe('awaiting-input');
 
     client.getConversationsForTask.mockResolvedValue([]);
     await manager.list.load();
 
     expect(manager.conversations.size).toBe(0);
-    expect(manager.sessions.size).toBe(0);
     expect(manager.taskStatus).toBeNull();
-    expect(destroy).toHaveBeenCalledOnce();
   });
 
   it('preserves conversations and their status when a reload fails', async () => {
@@ -152,7 +137,6 @@ describe('conversation membership and task attention', () => {
     expect(manager.conversations.size).toBe(1);
     emit(deleted());
     expect(manager.conversations.size).toBe(0);
-    expect(manager.sessions.size).toBe(0);
     expect(manager.taskStatus).toBeNull();
   });
 
@@ -175,13 +159,11 @@ describe('conversation membership and task attention', () => {
           taskId: created.taskId,
           provider: 'codex',
           title: created.title,
-          type: 'acp',
         });
       }
       pending.resolve([]);
       await loading;
       expect([...manager.conversations.keys()]).toEqual(['conversation-2']);
-      expect(manager.sessions.has('conversation-2')).toBe(true);
 
       client.getConversationsForTask.mockResolvedValue([]);
       await manager.list.load();
@@ -205,10 +187,9 @@ describe('conversation membership and task attention', () => {
     }
   );
 
-  it('keeps optimistic deletion hidden during reload and restores the original stores on failure', async () => {
+  it('keeps optimistic deletion hidden during reload and restores the original store on failure', async () => {
     const manager = await createManager();
     const original = manager.conversations.get('conversation-1');
-    const session = manager.sessions.get('conversation-1');
     const pending = deferred<void>();
     client.deleteConversation.mockReturnValue(pending.promise);
     const deleting = manager.deleteConversation('conversation-1');
@@ -219,7 +200,6 @@ describe('conversation membership and task attention', () => {
     await failed;
     expect(sizeWhileDeleting).toBe(0);
     expect(manager.conversations.get('conversation-1')).toBe(original);
-    expect(manager.sessions.get('conversation-1')).toBe(session);
     expect(manager.taskStatus).toBe('awaiting-input');
   });
 
@@ -245,7 +225,6 @@ describe('conversation membership and task attention', () => {
     pending.resolve([conversation('conversation-2')]);
     await loading;
     expect(manager.conversations.has('conversation-2')).toBe(false);
-    expect(manager.sessions.has('conversation-2')).toBe(false);
   });
 });
 

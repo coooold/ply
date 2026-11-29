@@ -1,4 +1,5 @@
-import { style } from '@vanilla-extract/css';
+import { fallbackVar, style } from '@vanilla-extract/css';
+import { pageTopInset } from './page-layout.css';
 import { vars } from '@theme/core/contract/contract.css';
 
 type CSSExtra = { [key: string]: string };
@@ -15,7 +16,7 @@ export const headerSticky = style({
   top: 0,
   zIndex: 10,
   backgroundColor: vars.background,
-  paddingTop: '2.5rem',
+  paddingTop: fallbackVar(pageTopInset, '2.5rem'),
 });
 
 // ── Title block ───────────────────────────────────────────────────────────────

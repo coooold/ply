@@ -70,7 +70,8 @@ export type TaskDeletionDependencies = {
 
 export async function deleteTask(
   dependencies: TaskDeletionDependencies,
-  input: DeleteTaskInput
+  input: DeleteTaskInput,
+  expectedProjectId?: string
 ): Promise<TaskDeletionResult> {
   const { db } = dependencies;
   const createdAt = Date.now();
@@ -79,7 +80,13 @@ export async function deleteTask(
   const [task] = await db
     .select()
     .from(tasks)
-    .where(and(eq(tasks.id, input.taskId), isNull(tasks.deletedAt)))
+    .where(
+      and(
+        eq(tasks.id, input.taskId),
+        isNull(tasks.deletedAt),
+        expectedProjectId === undefined ? undefined : eq(tasks.projectId, expectedProjectId)
+      )
+    )
     .limit(1);
   if (!task) {
     return err({ type: 'task-not-found', message: `Task ${input.taskId} was not found` });
@@ -151,10 +158,15 @@ export async function deleteTask(
     canDeleteOwnedWorktree &&
     input.deleteWorktree !== false
   ) {
-    await deleteWorkspaceThroughRegistry(db, dependencies.runtimes, task.workspaceId, {
-      deleteBranch: input.deleteBranch ?? false,
-    });
-    if (workspace?.path && workspaceIsUntracked(db, workspace.id)) {
+    const result = await deleteWorkspaceThroughRegistry(
+      db,
+      dependencies.runtimes,
+      task.workspaceId,
+      {
+        deleteBranch: input.deleteBranch ?? false,
+      }
+    );
+    if (result.success && workspace.path && workspaceIsUntracked(db, workspace.id)) {
       const removed = hostFileRefFromNativePath(workspace.path, sshConnectionIdOf(host));
       await dependencies.evictFileSearchRoot(removed.path, removed.host);
     }

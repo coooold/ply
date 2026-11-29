@@ -1,4 +1,4 @@
-import { style } from '@vanilla-extract/css';
+import { createVar, fallbackVar, style } from '@vanilla-extract/css';
 import { recipe } from '@vanilla-extract/recipes';
 import type { RecipeVariants } from '@vanilla-extract/recipes';
 import { vars } from '@theme/core/contract/contract.css';
@@ -17,6 +17,9 @@ export const noDragRegion = style({
   ...({ WebkitAppRegion: 'no-drag' } as CSSExtra),
 });
 
+export const pageTopInset = createVar();
+const contentInlineInset = createVar();
+
 // ── Root outer / scroll container ─────────────────────────────────────────────
 
 export const outer = style({
@@ -27,6 +30,13 @@ export const outer = style({
   flex: '1 1 0%',
   flexDirection: 'column',
   overflow: 'hidden',
+});
+
+export const compact = style({
+  vars: {
+    [pageTopInset]: '1rem',
+    [contentInlineInset]: '0px',
+  },
 });
 
 export const scroll = style({
@@ -49,6 +59,15 @@ export const containerGrid = style({
   display: 'grid',
   gridTemplateColumns: '13rem minmax(0, 1fr)',
   gap: '2rem',
+  selectors: {
+    '&[data-density="compact"]': {
+      maxWidth: 'none',
+      paddingInlineStart: '1rem',
+      // Leave a narrow gutter for the dialog's persistent close control.
+      paddingInlineEnd: '3rem',
+      gap: '1.25rem',
+    },
+  },
 });
 
 /** Single centered column (Automations style). */
@@ -83,8 +102,7 @@ export const content = recipe({
     marginLeft: 'auto',
     marginRight: 'auto',
     width: '100%',
-    paddingLeft: '1rem',
-    paddingRight: '1rem',
+    paddingInline: fallbackVar(contentInlineInset, '1rem'),
   },
   variants: {
     maxWidth: {

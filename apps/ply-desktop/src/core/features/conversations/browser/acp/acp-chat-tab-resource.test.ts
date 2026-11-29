@@ -13,9 +13,6 @@ const markConversationSeen = vi.hoisted(() => vi.fn());
 vi.mock('@core/features/projects/api/browser/stores/project-selectors', () => ({
   getProjectHostAccess: () => undefined,
 }));
-vi.mock('@core/features/editor/api/browser/open-file-in-file-editor', () => ({
-  makeFileLinkHandlers: () => ({ onOpenExternal: vi.fn(), onOpenFile: vi.fn() }),
-}));
 vi.mock('@core/features/terminals/api/browser/pty/pty', () => ({
   FrontendPty: class {
     connect = vi.fn();

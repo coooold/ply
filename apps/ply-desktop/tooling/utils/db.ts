@@ -85,3 +85,15 @@ export async function openFixture(
     },
   };
 }
+
+/** Reconnects to a writable fixture to exercise durable state with a fresh SQLite connection. */
+export function reopenFixture(fixture: FixtureDb): FixtureDb {
+  const sqlite = new Database(fixture.sqlite.name);
+  sqlite.pragma('foreign_keys = ON');
+  sqlite.pragma('busy_timeout = 5000');
+  return {
+    db: drizzle(sqlite, { schema }),
+    sqlite,
+    close: () => sqlite.close(),
+  };
+}

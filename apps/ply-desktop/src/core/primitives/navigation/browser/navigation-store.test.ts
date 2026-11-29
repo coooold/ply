@@ -8,8 +8,9 @@ import {
   type WorkbenchHistoryState,
   type WorkbenchNavigationState,
 } from '../api/mementos';
-import type { NavigationHistoryStore } from './navigation-history-store';
-import type { NavigationStore } from './navigation-store';
+import { NavigationHistoryStore } from './navigation-history-store';
+import { getNavigationHost, resetNavigationHost, seedNavigationHost } from './navigation-host';
+import { NavigationStore } from './navigation-store';
 import {
   createTestNavigation,
   seedTestNavigationHost,
@@ -119,6 +120,25 @@ describe('NavigationStore', () => {
     });
     expect(history.current?.ref.viewId).toBe('project');
     expect(reset).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a dedicated task view pinned without altering global navigation', () => {
+    const mainStore = buildStore();
+    const project = projectViewDef({ projectId: 'p1' });
+    mainStore.navigate(project);
+
+    const host = getNavigationHost();
+    const task = taskViewDef({ projectId: 'p1', taskId: 't1' });
+    resetNavigationHost();
+    seedNavigationHost({ ...host, lockedRef: task });
+    const windowStore = new NavigationStore(new NavigationHistoryStore());
+
+    expect(windowStore.currentRef).toEqual(task);
+    windowStore.navigate(taskViewDef({ projectId: 'p1', taskId: 't2' }));
+    windowStore.navigate(project);
+    windowStore.toggleSettings();
+    expect(windowStore.currentRef).toEqual(task);
+    expect(mainStore.currentRef).toEqual(project);
   });
 
   it('records resolved refs and follows redirects', () => {

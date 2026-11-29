@@ -25,6 +25,12 @@ const runtimeUnavailableErrorSchema = z.object({
   message: z.string(),
 });
 
+const unknownProviderErrorSchema = z.object({
+  type: z.literal('unknown-provider'),
+  providerId: z.string(),
+  message: z.string(),
+});
+
 export const invalidScheduleErrorSchema = z.object({
   type: z.literal('invalid-schedule'),
   reason: z.enum([
@@ -37,6 +43,7 @@ export const invalidScheduleErrorSchema = z.object({
 
 export const deployErrorSchema = z.discriminatedUnion('type', [
   invalidScheduleErrorSchema,
+  unknownProviderErrorSchema,
   runtimeUnavailableErrorSchema,
 ]);
 
@@ -48,6 +55,7 @@ export const removeErrorSchema = z.discriminatedUnion('type', [
 export const startRunErrorSchema = z.discriminatedUnion('type', [
   automationNotFoundErrorSchema,
   automationDisabledErrorSchema,
+  unknownProviderErrorSchema,
   runtimeUnavailableErrorSchema,
 ]);
 
@@ -59,6 +67,7 @@ export const cancelRunErrorSchema = z.discriminatedUnion('type', [
 export const runReadErrorSchema = runtimeUnavailableErrorSchema;
 
 export type InvalidScheduleError = z.infer<typeof invalidScheduleErrorSchema>;
+export type UnknownProviderError = z.infer<typeof unknownProviderErrorSchema>;
 export type DeployError = z.infer<typeof deployErrorSchema>;
 export type RemoveError = z.infer<typeof removeErrorSchema>;
 export type StartRunError = z.infer<typeof startRunErrorSchema>;

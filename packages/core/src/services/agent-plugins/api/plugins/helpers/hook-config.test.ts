@@ -1,12 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PluginFs } from '#primitives/plugin-fs/api';
-import {
-  buildFlatJsonHookConfig,
-  buildFlatTomlHookConfig,
-  buildNestedJsonHookConfig,
-  readJsonConfig,
-  readTomlConfig,
-} from './hook-config';
+import { buildNestedJsonHookConfig, readJsonConfig, readTomlConfig } from './hook-config';
 import { EMDASH_HOOK_VERSION_MARKER, EMDASH_MARKER, makeStdinHookCommand } from './hooks';
 
 function configFs(content: string): PluginFs {
@@ -38,19 +32,11 @@ describe('hook config parsing', () => {
     );
   });
 
-  it('does not overwrite a structurally incompatible TOML hooks field', async () => {
-    const fs = configFs('hooks = "custom-command"\n');
-    const hooks = buildFlatTomlHookConfig('config.toml', [{ command: 'emdash' }]);
-
-    await expect(hooks.writeHooks(fs, [])).rejects.toThrow(
-      'expected "hooks" to be an array of objects'
-    );
-    expect(fs.write).not.toHaveBeenCalled();
-  });
-
   it('does not overwrite a structurally incompatible JSON hooks field', async () => {
     const fs = configFs('{"hooks":[]}');
-    const hooks = buildFlatJsonHookConfig('hooks.json', [{ hookKey: 'Stop', command: 'emdash' }]);
+    const hooks = buildNestedJsonHookConfig('settings.json', [
+      { hookKey: 'Stop', command: 'emdash' },
+    ]);
 
     await expect(hooks.writeHooks(fs, [])).rejects.toThrow('expected "hooks" to be an object');
     expect(fs.write).not.toHaveBeenCalled();

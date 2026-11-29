@@ -31,7 +31,7 @@ export class AcpChatTabResource implements TabResource {
   onActivate(): void {
     // Lazy bootstrap: safe to call repeatedly (idempotent).
     this.store.bootstrap();
-    // Mirror ConversationTabResource: clear the notification indicator when
+    // Clear the notification indicator when
     // the user opens this tab.
     const conversation = conversationRegistry
       .get(this.store.taskId)

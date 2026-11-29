@@ -61,7 +61,7 @@ describe('terminal links and copy through real xterm and usePty', () => {
       document.documentElement.style.setProperty(name, value);
     }
     input = [];
-    pty = new FrontendPty('terminal-links', undefined, undefined, undefined, {
+    pty = new FrontendPty('terminal-links', undefined, undefined, {
       connect: () => () => {},
       sendInput: (data) => input.push(data),
     });

@@ -12,7 +12,7 @@ import {
 } from '@ply/ui/react/patterns';
 import { Button, DropdownMenu, RelativeTime, toast, Tooltip } from '@ply/ui/react/primitives';
 import { useQueryClient } from '@tanstack/react-query';
-import { BrushCleaningIcon, EllipsisIcon, FolderOpenIcon, Trash2Icon } from 'lucide-react';
+import { BrushCleaningIcon, EllipsisIcon, Trash2Icon } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useId, useMemo, useState, type ReactNode } from 'react';
 import type { ProjectHostAccess } from '@core/features/projects/api/browser/stores/project-context';
@@ -25,7 +25,6 @@ import type {
   ProjectWorkspaceRow,
   ProjectWorkspaceUsage,
 } from '@core/primitives/workspaces/api';
-import { projectWorkspaceOpenInTaskDisabledReason } from '@core/primitives/workspaces/api';
 import { getWorkspacesWireClient } from '../../api/browser/client';
 import {
   deleteProjectWorkspaces,
@@ -86,16 +85,24 @@ type WorkspaceDetailListItem = {
 };
 
 type WorkspaceRowActionHandlers = {
-  onOpenInTask: (item: WorkspaceDetailListItem) => void;
   onCleanArtifacts: (item: WorkspaceDetailListItem) => void;
   onDelete: (item: WorkspaceDetailListItem) => void;
 };
+
+type WorkspaceRowActionsProps = {
+  item: WorkspaceDetailListItem;
+  handlers: WorkspaceRowActionHandlers;
+  hostActionDisabledReason?: string;
+};
+
+export type WorktreeInlineDetails = { status: ReactNode; actions: ReactNode };
 
 function buildDetailColumns(
   handlers: WorkspaceRowActionHandlers,
   hostActionDisabledReason?: string
 ): CollectionViewColumn<WorkspaceDetailListItem>[] {
   return [
+    ...IDENTITY_COLUMNS,
     ...DETAIL_COLUMNS,
     {
       id: 'actions',
@@ -117,7 +124,7 @@ const matchWorktree = createTextMatcher<WorkspaceDetailListItem>((item) => [
   item.branch ?? '',
 ]);
 
-const DETAIL_COLUMNS: CollectionViewColumn<WorkspaceDetailListItem>[] = [
+const IDENTITY_COLUMNS: CollectionViewColumn<WorkspaceDetailListItem>[] = [
   {
     id: 'icon',
     width: '2.25rem',
@@ -146,6 +153,8 @@ const DETAIL_COLUMNS: CollectionViewColumn<WorkspaceDetailListItem>[] = [
       />
     ),
   },
+];
+const DETAIL_COLUMNS: CollectionViewColumn<WorkspaceDetailListItem>[] = [
   {
     id: 'git',
     width: '13rem',
@@ -197,6 +206,7 @@ export const WorkspaceDetailPage = observer(function WorkspaceDetailPage({
   machineName,
   projectId,
   onDeletedAll,
+  children,
 }: {
   scope: WorkspacesScope;
   host?: ProjectHostAccess;
@@ -204,9 +214,19 @@ export const WorkspaceDetailPage = observer(function WorkspaceDetailPage({
   projectId: string;
   /** Called after a full successful project-wide delete; settings hosts navigate back, the project tab stays. */
   onDeletedAll?: () => void;
+  /** The project page places the repository header and worktree notices in separate slots. */
+  children?: (
+    repositoryHeader: ReactNode,
+    renderTaskWorktreeDetails: (
+      workspaceId: string,
+      taskId: string
+    ) => WorktreeInlineDetails | null,
+    workspaceNotices: ReactNode
+  ) => ReactNode;
+  /** @deprecated The repository summary is now inline. */
+  defaultSummaryOpen?: boolean;
 }) {
   const openConfirm = useOpenModal('confirmActionModal');
-  const openTask = useOpenModal('taskModal');
   const queryClient = useQueryClient();
   const liveActionsEnabled = host?.liveAction.kind === 'enabled';
   const hostActionDisabledReason = liveActionsEnabled
@@ -233,7 +253,11 @@ export const WorkspaceDetailPage = observer(function WorkspaceDetailPage({
   const visibleWorktreeItems = trimmedWorktreeQuery
     ? worktreeItems.filter((item) => matchWorktree(item, trimmedWorktreeQuery))
     : worktreeItems;
-
+  const itemsById = new Map(
+    worktreeItems.flatMap((item) =>
+      item.row.workspaceId ? [[item.row.workspaceId, item] as const] : []
+    )
+  );
   const handleDelete = useCallback(async () => {
     if (!group) return;
     // Tombstoned rows already fold into `canDelete: false` — no second delete.
@@ -249,10 +273,13 @@ export const WorkspaceDetailPage = observer(function WorkspaceDetailPage({
       return;
     }
 
+    const expectedWorkspaces = deletableRows.map(({ row }) => ({
+      path: row.path,
+      workspaceId: row.workspaceId,
+    }));
     const outcome = await openConfirm({
       title: `Delete ${group.project.name} workspaces?`,
-      description:
-        'This deletes linked task worktrees for this repository where supported. Repository roots are preserved.',
+      description: `将删除本项目 ${deletableRows.length} 个可移除的工作树（包括已发现的外部工作树）和关联任务。仓库根目录不会被删除。`,
       confirmLabel: 'Delete',
       variant: 'destructive',
       // Unchecked default (spec §7.1): removal keeps conversation records.
@@ -264,7 +291,8 @@ export const WorkspaceDetailPage = observer(function WorkspaceDetailPage({
     try {
       const result = await deleteProjectWorkspaces({
         projectId: group.project.id,
-        paths: deletableRows.map((row) => row.row.path),
+        paths: expectedWorkspaces.map((row) => row.path),
+        expectedWorkspaces,
         deleteConversations: outcome.data?.checked ?? false,
       });
       const failed = result.results.filter((row) => !row.success);
@@ -277,7 +305,6 @@ export const WorkspaceDetailPage = observer(function WorkspaceDetailPage({
         toast(`Deleted ${deletableRows.length} workspaces`);
         onDeletedAll?.();
       }
-      // No cache invalidation: the mirror live model streams the deletions.
     } catch (error) {
       toast.error('Could not delete workspaces', {
         description: error instanceof Error ? error.message : String(error),
@@ -290,15 +317,6 @@ export const WorkspaceDetailPage = observer(function WorkspaceDetailPage({
       queryKey: [PROJECT_WORKSPACE_USAGE_QUERY_KEY, projectId],
     });
   }, [projectId, queryClient]);
-
-  const handleOpenInTask = useCallback(
-    (item: WorkspaceDetailListItem) => {
-      const workspaceId = item.row.workspaceId;
-      if (!workspaceId) return;
-      void openTask({ projectId: item.row.projectId, initialWorkspaceId: workspaceId });
-    },
-    [openTask]
-  );
 
   const handleCleanArtifacts = useCallback(
     async (item: WorkspaceDetailListItem) => {
@@ -332,11 +350,12 @@ export const WorkspaceDetailPage = observer(function WorkspaceDetailPage({
   const handleDeleteRow = useCallback(
     async (item: WorkspaceDetailListItem) => {
       const { row } = item;
+      const expected = { path: row.path, workspaceId: row.workspaceId };
       const outcome = await openConfirm({
         title: `Delete ${item.name}?`,
         description: row.hasActiveSessions
-          ? 'This removes the workspace and its linked tasks. Active sessions will be stopped.'
-          : 'This removes the workspace. Linked tasks are deleted with their owned worktrees.',
+          ? '将删除此工作树和关联任务。运行中的会话将停止。'
+          : '将删除此工作树和关联任务。',
         confirmLabel: 'Delete',
         variant: 'destructive',
         // Unchecked default (spec §7.1): removal keeps conversation records.
@@ -347,7 +366,8 @@ export const WorkspaceDetailPage = observer(function WorkspaceDetailPage({
       try {
         const result = await deleteProjectWorkspaces({
           projectId: row.projectId,
-          paths: [row.path],
+          paths: [expected.path],
+          expectedWorkspaces: [expected],
           deleteConversations: outcome.data?.checked ?? false,
         });
         const failure = result.results.find((entry) => !entry.success);
@@ -367,27 +387,29 @@ export const WorkspaceDetailPage = observer(function WorkspaceDetailPage({
     [openConfirm, refreshUsage]
   );
 
+  const handlers = useMemo(
+    () => ({
+      onCleanArtifacts: (item: WorkspaceDetailListItem) => void handleCleanArtifacts(item),
+      onDelete: (item: WorkspaceDetailListItem) => void handleDeleteRow(item),
+    }),
+    [handleCleanArtifacts, handleDeleteRow]
+  );
   const columns = useMemo(
-    () =>
-      buildDetailColumns(
-        {
-          onOpenInTask: handleOpenInTask,
-          onCleanArtifacts: (item) => void handleCleanArtifacts(item),
-          onDelete: (item) => void handleDeleteRow(item),
-        },
-        hostActionDisabledReason
-      ),
-    [handleCleanArtifacts, handleDeleteRow, handleOpenInTask, hostActionDisabledReason]
+    () => buildDetailColumns(handlers, hostActionDisabledReason),
+    [handlers, hostActionDisabledReason]
   );
 
+  let repositoryHeader: ReactNode;
+  let summaryNotice: ReactNode;
+  let removalNotice: ReactNode;
   if (workspaceQuery.isLoading && liveActionsEnabled) {
-    return <WorkspacesLoadingState label="Loading workspace" />;
-  }
-  if (workspaceQuery.isError && observation.kind === 'unavailable') {
-    return <WorkspacesErrorState error={workspaceQuery.error} title="Could not load workspace." />;
-  }
-  if (observation.kind === 'unavailable') {
-    return (
+    summaryNotice = <WorkspacesLoadingState label="Loading workspace" />;
+  } else if (workspaceQuery.isError && observation.kind === 'unavailable') {
+    summaryNotice = (
+      <WorkspacesErrorState error={workspaceQuery.error} title="Could not load workspace." />
+    );
+  } else if (observation.kind === 'unavailable') {
+    summaryNotice = (
       <WorkspacesOfflineState
         title={liveActionsEnabled ? 'Workspace data unavailable' : undefined}
         description={
@@ -401,75 +423,124 @@ export const WorkspaceDetailPage = observer(function WorkspaceDetailPage({
         }
       />
     );
+  } else if (!group || !rootJoined || !rootRow) {
+    summaryNotice = <WorkspacesEmptyState message="Workspace not found." />;
+  } else {
+    const repositoryRows = rows.map((joined) => joined.row);
+    if (observation.kind === 'stale') {
+      summaryNotice = (
+        <div
+          role="status"
+          className="rounded-md border border-border-warning bg-background-warning px-3 py-2 text-xs text-foreground-warning"
+        >
+          Showing the last observed workspace data.{' '}
+          {projectAvailabilityUi.defaultLiveActionDisabledReason}
+        </div>
+      );
+    }
+    repositoryHeader = (
+      <RepositoryHeader
+        compact={Boolean(children)}
+        project={group.project}
+        rootRow={rootRow}
+        rows={repositoryRows}
+        status={aggregateStatus}
+        usage={rootJoined.usage}
+        gitStats={rootJoined.gitStats}
+        loadingUsage={
+          (usageQuery.isLoading || usageQuery.isFetching) && rootRow.pathState === 'measured'
+        }
+        loadingGitStats={false}
+        warnings={group.warnings}
+        onDelete={() => void handleDelete()}
+        actionDisabledReason={hostActionDisabledReason}
+      />
+    );
+    removalNotice = <WorkspaceRemovalAttentionPanel rows={repositoryRows} />;
   }
-  if (!group || !rootJoined || !rootRow) {
-    return <WorkspacesEmptyState message="Workspace not found." />;
+
+  function renderWorktreeActions(item: WorkspaceDetailListItem) {
+    return (
+      <WorktreeActions
+        item={item}
+        handlers={handlers}
+        hostActionDisabledReason={hostActionDisabledReason}
+      />
+    );
+  }
+
+  if (children) {
+    return (
+      <Tooltip.Provider delay={150}>
+        {children(
+          repositoryHeader,
+          (workspaceId, taskId) => {
+            const item = itemsById.get(workspaceId);
+            if (
+              observation.kind === 'unavailable' ||
+              !item ||
+              !item.row.tasks.some((task) => task.taskId === taskId)
+            ) {
+              return null;
+            }
+            return { status: <WorktreeStatus item={item} />, actions: renderWorktreeActions(item) };
+          },
+          <>
+            {summaryNotice}
+            {removalNotice}
+          </>
+        )}
+      </Tooltip.Provider>
+    );
   }
 
   return (
     <Tooltip.Provider delay={150}>
       <div className="flex min-h-0 flex-col gap-6 pb-4">
-        {observation.kind === 'stale' && (
-          <div
-            role="status"
-            className="rounded-md border border-border-warning bg-background-warning px-3 py-2 text-xs text-foreground-warning"
-          >
-            Showing the last observed workspace data.{' '}
-            {projectAvailabilityUi.defaultLiveActionDisabledReason}
+        {repositoryHeader ? (
+          <div className="flex min-h-0 flex-col gap-3">
+            {summaryNotice}
+            {repositoryHeader}
+            {removalNotice}
           </div>
+        ) : (
+          summaryNotice
         )}
-        <RepositoryHeader
-          project={group.project}
-          rootRow={rootRow}
-          rows={rows.map((joined) => joined.row)}
-          status={aggregateStatus}
-          usage={rootJoined.usage}
-          gitStats={rootJoined.gitStats}
-          loadingUsage={
-            (usageQuery.isLoading || usageQuery.isFetching) && rootRow.pathState === 'measured'
-          }
-          loadingGitStats={false}
-          warnings={group.warnings}
-          onDelete={() => void handleDelete()}
-          actionDisabledReason={hostActionDisabledReason}
-        />
-
-        <WorkspaceRemovalAttentionPanel rows={rows.map((joined) => joined.row)} />
-
-        <WorkspaceSection>
-          <CollectionView
-            items={visibleWorktreeItems}
-            columns={columns}
-            getItemKey={(item) => item.id}
-            toolbar={
-              worktreeItems.length > 0 ? (
-                <CollectionToolbar.Root>
-                  <CollectionToolbar.Search
-                    value={worktreeQuery}
-                    onValueChange={setWorktreeQuery}
-                    placeholder="Search worktrees…"
+        {rootRow && group && observation.kind !== 'unavailable' && (
+          <section className="flex min-h-0 min-w-0 flex-col gap-3">
+            {worktreeItems.length > 0 && (
+              <CollectionToolbar.Root>
+                <CollectionToolbar.Search
+                  value={worktreeQuery}
+                  onValueChange={setWorktreeQuery}
+                  placeholder="Search worktrees…"
+                />
+              </CollectionToolbar.Root>
+            )}
+            <div className="w-full overflow-x-auto">
+              <CollectionView
+                className={visibleWorktreeItems.length > 0 ? 'min-w-[54rem]' : undefined}
+                items={visibleWorktreeItems}
+                columns={columns}
+                getItemKey={(item) => item.id}
+                emptySlot={
+                  <WorkspacesEmptyState
+                    message={
+                      trimmedWorktreeQuery
+                        ? 'No worktrees match your search.'
+                        : 'No worktrees found.'
+                    }
+                    className="h-32"
                   />
-                </CollectionToolbar.Root>
-              ) : undefined
-            }
-            emptySlot={
-              <WorkspacesEmptyState
-                message={
-                  trimmedWorktreeQuery ? 'No worktrees match your search.' : 'No worktrees found.'
                 }
-                className="h-32"
               />
-            }
-          />
-        </WorkspaceSection>
+            </div>
+          </section>
+        )}
       </div>
     </Tooltip.Provider>
   );
 });
-
-function WorkspaceSection({ children }: { children: ReactNode }) {
-  return <section className="flex min-h-0 flex-col gap-2">{children}</section>;
-}
 
 function buildWorktreeItem({
   joined,
@@ -501,42 +572,81 @@ function buildWorktreeItem({
   };
 }
 
-function RowActionsMenu({
-  item,
-  handlers,
-  hostActionDisabledReason,
-}: {
-  item: WorkspaceDetailListItem;
-  handlers: WorkspaceRowActionHandlers;
-  hostActionDisabledReason?: string;
-}) {
+function WorktreeStatus({ item }: { item: WorkspaceDetailListItem }) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-foreground-muted">
+      <WorkspaceIcon type="worktree" status={item.status} />
+      <span>
+        磁盘：
+        {item.usage
+          ? formatBytes(item.usage.totalBytes)
+          : item.loadingUsage
+            ? '统计中…'
+            : '暂无数据'}
+      </span>
+      <GitStatsCell stats={item.gitStats} loading={item.loadingGitStats} />
+      {item.pathIssue && <PathIssueChip issue={item.pathIssue} path={item.path} />}
+      <RemovalPill
+        pendingRemoval={item.pendingRemoval}
+        needsAttention={item.removalNeedsAttention}
+        message={item.statusMessage}
+      />
+      {item.scriptIssues.map((issue) => (
+        <ScriptIssueChip key={issue.script} issue={issue} />
+      ))}
+    </div>
+  );
+}
+
+function WorktreeActions({ item, handlers, hostActionDisabledReason }: WorkspaceRowActionsProps) {
+  const { canCleanArtifacts, canDelete } = item.row;
+  return (
+    <>
+      <Button
+        type="button"
+        variant="secondary"
+        size="xs"
+        disabled={!canCleanArtifacts || !!hostActionDisabledReason}
+        title={hostActionDisabledReason}
+        onClick={() => handlers.onCleanArtifacts(item)}
+      >
+        <BrushCleaningIcon aria-hidden />
+        清理产物
+      </Button>
+      <Button
+        type="button"
+        variant="secondary"
+        size="xs"
+        disabled={!canDelete || !!hostActionDisabledReason}
+        title={hostActionDisabledReason}
+        onClick={() => handlers.onDelete(item)}
+      >
+        <Trash2Icon aria-hidden />
+        删除工作树
+      </Button>
+    </>
+  );
+}
+
+function RowActionsMenu({ item, handlers, hostActionDisabledReason }: WorkspaceRowActionsProps) {
   const disabledReasonId = useId();
   const { canCleanArtifacts, canDelete } = item.row;
-  const openInTaskDisabledReason = projectWorkspaceOpenInTaskDisabledReason(item.row);
   return (
     <DropdownMenu.Root>
-      <DropdownMenu.Trigger>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          icon
-          aria-label={`Actions for ${item.name}`}
-        >
-          <EllipsisIcon aria-hidden />
-        </Button>
+      <DropdownMenu.Trigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            icon
+            aria-label={`Actions for ${item.name}`}
+          />
+        }
+      >
+        <EllipsisIcon aria-hidden />
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end">
-        <DropdownMenu.Item
-          disabled={!!openInTaskDisabledReason || !!hostActionDisabledReason}
-          aria-describedby={hostActionDisabledReason ? disabledReasonId : undefined}
-          title={openInTaskDisabledReason}
-          onClick={() => handlers.onOpenInTask(item)}
-        >
-          <FolderOpenIcon aria-hidden />
-          Open in Task
-        </DropdownMenu.Item>
-        <DropdownMenu.Separator />
         <DropdownMenu.Item
           disabled={!canCleanArtifacts || !!hostActionDisabledReason}
           aria-describedby={hostActionDisabledReason ? disabledReasonId : undefined}

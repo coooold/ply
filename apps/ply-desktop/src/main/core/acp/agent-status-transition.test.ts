@@ -20,6 +20,15 @@ function summary(overrides: Partial<SessionSummary> = {}): SessionSummary {
 }
 
 describe('projectAcpStatusSnapshot', () => {
+  it('projects an existing user question separately from a permission request', () => {
+    expect(
+      projectAcpStatusSnapshot(summary({ pendingPermissionCount: 1, pendingInputRequestCount: 1 }))
+    ).toMatchObject({
+      kind: 'event',
+      event: { type: 'notification', payload: { notificationType: 'elicitation_dialog' } },
+    });
+  });
+
   it('projects busy work and pending permissions', () => {
     expect(projectAcpStatusSnapshot(summary({ queuedPromptCount: 1 }))).toBeNull();
     expect(
@@ -51,6 +60,39 @@ describe('projectAcpStatusSnapshot', () => {
 });
 
 describe('deriveAcpAgentStatusActions', () => {
+  it('returns from a question to the same working turn when the answer clears it', () => {
+    const working = summary({ lifecycle: 'working', isGenerating: true });
+    const waiting = { ...working, pendingInputRequestCount: 1 };
+    expect(deriveAcpAgentStatusActions(working, waiting)).toMatchObject([
+      {
+        kind: 'event',
+        event: { type: 'notification', payload: { notificationType: 'elicitation_dialog' } },
+      },
+    ]);
+    expect(
+      deriveAcpAgentStatusActions(waiting, { ...waiting, pendingInputRequestCount: 2 })
+    ).toEqual([]);
+    expect(deriveAcpAgentStatusActions(waiting, working)).toMatchObject([
+      { kind: 'event', event: { type: 'start' } },
+    ]);
+  });
+
+  it('keeps attention when a permission still needs a decision after an answer', () => {
+    const permission = summary({
+      lifecycle: 'working',
+      isGenerating: true,
+      pendingPermissionCount: 1,
+    });
+    expect(
+      deriveAcpAgentStatusActions({ ...permission, pendingInputRequestCount: 1 }, permission)
+    ).toMatchObject([
+      {
+        kind: 'event',
+        event: { type: 'notification', payload: { notificationType: 'permission_prompt' } },
+      },
+    ]);
+  });
+
   it('does not project a newly observed summary on the live path', () => {
     expect(deriveAcpAgentStatusActions(undefined, summary({ lifecycle: 'starting' }))).toEqual([]);
     expect(

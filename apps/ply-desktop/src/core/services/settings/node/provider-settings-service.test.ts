@@ -59,6 +59,15 @@ describe('migrateProviderConfigOverrides', () => {
 });
 
 describe('migrateProviderConfigToHostDependencyStore', () => {
+  it('does not restore an executable override for a removed provider', async () => {
+    const setSelection = vi.fn();
+    const overrides = {
+      opencode: { installSource: 'path', path: '/usr/local/bin/opencode' },
+    };
+    await migrateProviderConfigToHostDependencyStore(overrides, { setSelection });
+    expect(setSelection).not.toHaveBeenCalled();
+  });
+
   it('migrates path+installSource=path to kind:path selection', async () => {
     const mockStore: HostDependencySelectionStore = {
       setSelection: vi.fn().mockResolvedValue(undefined),

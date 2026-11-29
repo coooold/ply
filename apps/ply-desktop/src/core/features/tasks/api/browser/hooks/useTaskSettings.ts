@@ -2,7 +2,6 @@ import { useAppSettingsKey } from '@core/features/settings/api/browser/use-app-s
 
 export interface TaskSettingsModel {
   autoGenerateName: boolean;
-  autoTrustWorktrees: boolean;
   createBranchAndWorktree: boolean;
   deleteBranchByDefault: boolean;
   preserveNameCapitalization: boolean;
@@ -12,20 +11,17 @@ export interface TaskSettingsModel {
   isFieldOverridden: (
     field:
       | 'autoGenerateName'
-      | 'autoTrustWorktrees'
       | 'createBranchAndWorktree'
       | 'deleteBranchByDefault'
       | 'preserveNameCapitalization'
       | 'includeIssueContextByDefault'
   ) => boolean;
   updateAutoGenerateName: (next: boolean) => void;
-  updateAutoTrustWorktrees: (next: boolean) => void;
   updateCreateBranchAndWorktree: (next: boolean) => void;
   updateDeleteBranchByDefault: (next: boolean) => void;
   updatePreserveNameCapitalization: (next: boolean) => void;
   updateIncludeIssueContextByDefault: (next: boolean) => void;
   resetAutoGenerateName: () => void;
-  resetAutoTrustWorktrees: () => void;
   resetCreateBranchAndWorktree: () => void;
   resetDeleteBranchByDefault: () => void;
   resetPreserveNameCapitalization: () => void;
@@ -44,7 +40,6 @@ export function useTaskSettings(): TaskSettingsModel {
 
   return {
     autoGenerateName: tasks?.autoGenerateName ?? false,
-    autoTrustWorktrees: tasks?.autoTrustWorktrees ?? false,
     createBranchAndWorktree: tasks?.createBranchAndWorktree ?? true,
     deleteBranchByDefault: tasks?.deleteBranchByDefault ?? false,
     preserveNameCapitalization: tasks?.preserveNameCapitalization ?? false,
@@ -53,13 +48,11 @@ export function useTaskSettings(): TaskSettingsModel {
     saving,
     isFieldOverridden,
     updateAutoGenerateName: (next) => update({ autoGenerateName: next }),
-    updateAutoTrustWorktrees: (next) => update({ autoTrustWorktrees: next }),
     updateCreateBranchAndWorktree: (next) => update({ createBranchAndWorktree: next }),
     updateDeleteBranchByDefault: (next) => update({ deleteBranchByDefault: next }),
     updatePreserveNameCapitalization: (next) => update({ preserveNameCapitalization: next }),
     updateIncludeIssueContextByDefault: (next) => update({ includeIssueContextByDefault: next }),
     resetAutoGenerateName: () => resetField('autoGenerateName'),
-    resetAutoTrustWorktrees: () => resetField('autoTrustWorktrees'),
     resetCreateBranchAndWorktree: () => resetField('createBranchAndWorktree'),
     resetDeleteBranchByDefault: () => resetField('deleteBranchByDefault'),
     resetPreserveNameCapitalization: () => resetField('preserveNameCapitalization'),

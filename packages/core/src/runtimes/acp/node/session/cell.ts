@@ -1,4 +1,5 @@
 import type {
+  CreateElicitationResponse,
   RequestPermissionRequest,
   RequestPermissionResponse,
   SessionConfigOption,
@@ -6,8 +7,10 @@ import type {
 } from '@agentclientprotocol/sdk';
 import type { Result } from '@ply/shared';
 import { ok, toSerializedError } from '@ply/shared';
+import { systemClock } from '@ply/shared/scheduling';
 import type {
   AcpCancelTurnError,
+  AcpInputDecision,
   AcpPermissionRequest,
   AcpRuntimeError,
   AcpSendPromptError,
@@ -43,6 +46,7 @@ import {
 } from '#runtimes/acp/node/machine/machine';
 import { createMachineEffectDriver, type MachineEffectDriver } from '../machine/primitive';
 import type { PromptAcceptance, SessionCellDeps, SessionPromptResult } from './cell-deps';
+import { formTimeoutMs, InputRequestBroker, type SessionFormRequest } from './input-request-broker';
 import { PermissionBroker } from './permission-broker';
 import { RawAcpLog, type RawAcpEvent } from './raw-log';
 
@@ -65,6 +69,7 @@ export class SessionCell {
   /** Diagnostics belong to this activation, not to transcript history or retained config. */
   readonly mcpStartupFailures = new Map<string, string>();
   private readonly permissions = new PermissionBroker();
+  private readonly inputRequests: InputRequestBroker;
   private _acpSessionId: string;
   private configCatalogState: SessionConfigCatalog['kind'] = 'pending';
   private quiesceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -75,6 +80,7 @@ export class SessionCell {
 
   constructor(private readonly deps: SessionCellDeps) {
     this._acpSessionId = deps.acpSessionId;
+    this.inputRequests = new InputRequestBroker(deps.clock ?? systemClock);
     this.machine = new SessionMachine(deps.conversationId);
     this.transcript = new AcpTranscriptParser({ conversationId: deps.conversationId });
     this.rawLog = new RawAcpLog({
@@ -374,6 +380,36 @@ export class SessionCell {
     return this.permissions.request(request);
   }
 
+  requestInput(params: SessionFormRequest): Promise<CreateElicitationResponse> {
+    const phase = this.machine.phase.kind;
+    if (this.disposed || (phase !== 'working' && phase !== 'ready'))
+      return Promise.resolve({ action: 'cancel' });
+    const timeout = formTimeoutMs(params._meta);
+    if (timeout === 0) return Promise.resolve({ action: 'cancel' });
+    const id = crypto.randomUUID();
+    const pending = this.inputRequests.open(
+      id,
+      params,
+      () => {
+        this.resolveInputRequest(id, { action: 'cancel' });
+      },
+      timeout
+    );
+    if (!pending) return Promise.resolve({ action: 'decline' });
+    this.applyEvent({ type: 'InputRequestOpened', request: pending.request });
+    return pending.response;
+  }
+
+  resolveInputRequest(
+    requestId: string,
+    decision: AcpInputDecision
+  ): Result<void, InvalidStateError> {
+    const error = this.inputRequests.settle(requestId, decision);
+    if (error !== null) return acpErr.invalidState(error);
+    this.applyEvent({ type: 'InputRequestResolved', requestId });
+    return ok();
+  }
+
   async setOption(
     configId: string,
     value: string | boolean
@@ -428,6 +464,7 @@ export class SessionCell {
     this.preparedPromptEffects = null;
     this.effectDriver.dispose();
     this.permissions.drain(this.machine.pendingPermissions);
+    this.inputRequests.drain();
   }
 
   private dispatch(command: Command): Result<Effect[], AcpRuntimeError> {
@@ -462,6 +499,9 @@ export class SessionCell {
         break;
       case 'permissionResolved':
         if (effect.cancelled) this.permissions.cancel(effect.requestId);
+        break;
+      case 'cancelInputRequests':
+        this.inputRequests.drain();
         break;
       case 'closed':
         this.deps.callbacks?.onClosed?.(effect.exitCode);

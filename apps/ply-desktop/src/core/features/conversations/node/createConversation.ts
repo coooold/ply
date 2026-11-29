@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { formatHostRef, type HostRef, type SerializedHostRef } from '@ply/core/primitives/host/api';
-import { log } from '@ply/shared/logger';
 import { eq } from 'drizzle-orm';
+import { toAgentProviderId } from '@core/features/agents/api/node/plugin-registry';
 import { conversationWireEvents } from '@core/features/conversations/api/node';
 import { conversationEvents } from '@core/features/conversations/api/node/conversation-events';
 import {
@@ -16,7 +16,6 @@ import {
 } from '@core/features/conversations/api/node/registry';
 import { mapConversationRowToConversation } from '@core/features/conversations/api/node/utils';
 import type { ConversationsRuntimeBroker } from '@core/features/conversations/api/runtime-adapter';
-import type { TaskSessionManager } from '@core/features/tasks/api/node/task-session-manager';
 import { type ConversationConfig } from '@core/primitives/conversations/api';
 import {
   type Conversation,
@@ -25,15 +24,8 @@ import {
 import type { AppDb } from '@core/services/app-db/node/db';
 import { appDbPokes } from '@core/services/app-db/node/pokes';
 import { tasks } from '@core/services/app-db/node/schema';
-import { launchTuiConversation } from './launch-tui-conversation';
 
 type ConversationCreateDb = Pick<AppDb, 'delete' | 'insert' | 'select' | 'update'>;
-
-export type CompensationRunner = <T>(options: {
-  action: () => Promise<T>;
-  compensate: () => Promise<void>;
-  onCompensationError?: (error: unknown) => void;
-}) => Promise<T>;
 
 export type ConversationWorkspaceIdentityResolver = Readonly<{
   resolve(workspaceId: string): Promise<{ host: HostRef; path: string } | null>;
@@ -43,14 +35,13 @@ export async function createConversation(
   params: CreateConversationParams,
   dependencies: {
     db: ConversationCreateDb;
-    taskSessions: Pick<TaskSessionManager, 'getTask'>;
-    withCompensation: CompensationRunner;
     runtimes: ConversationsRuntimeBroker;
     hostIsReachable: (hostRef: SerializedHostRef) => boolean;
     workspaceIdentity: ConversationWorkspaceIdentityResolver;
   }
 ): Promise<Conversation> {
-  const { db: database, withCompensation, runtimes } = dependencies;
+  const provider = toAgentProviderId(params.provider);
+  const { db: database, runtimes } = dependencies;
   const id = params.id ?? randomUUID();
   const [taskRow] = await database
     .select({ workspaceId: tasks.workspaceId })
@@ -75,25 +66,13 @@ export async function createConversation(
     );
   }
 
-  const conversationType = params.type ?? 'pty';
-
   const initialQueue = params.initialQueue?.filter((prompt) => prompt.text.trim());
-  const configObj: ConversationConfig =
-    conversationType === 'acp'
-      ? {
-          version: '1',
-          type: 'acp',
-          ...(params.options && { options: params.options }),
-          ...(initialQueue?.length && { initialQueue }),
-        }
-      : {
-          version: '1',
-          type: 'pty',
-          ...(params.autoApprove !== undefined && { autoApprove: params.autoApprove }),
-          ...(params.model && { model: params.model }),
-          ...(params.initialPrompt && { initialPrompt: params.initialPrompt }),
-        };
-  const config = configObj;
+  const config: ConversationConfig = {
+    version: '1',
+    type: 'acp',
+    ...(params.options && { options: params.options }),
+    ...(initialQueue?.length && { initialQueue }),
+  };
 
   // Host-first ordering (spec §6.2): the index is authoritative for conversation
   // existence, so the client registry link must never precede the record. Live sync
@@ -103,11 +82,11 @@ export async function createConversation(
     identity.host,
     buildHostConversationCreateInput({
       id,
-      provider: params.provider,
-      type: conversationType,
+      provider,
+      type: 'acp',
       title: params.title,
       workspacePath: identity.path,
-      config: configObj,
+      config,
       createdAt: Date.now(),
     })
   );
@@ -126,17 +105,16 @@ export async function createConversation(
       projectId: params.projectId,
       taskId: params.taskId,
       title: params.title,
-      provider: params.provider,
+      provider,
       config,
-      // Null means this conversation has not successfully spawned yet. PTY placeholder
-      // ids and ACP/native provider ids are written only after their session exists.
+      // Native session IDs are written after the ACP session starts.
       providerSessionId: null,
       isInitialConversation: params.isInitialConversation ?? false,
-      type: conversationType,
+      type: 'acp',
       lastSessionActivityAt: new Date().toISOString(),
       cwd: identity.path,
       workspacePath: identity.path,
-      idRegime: conversationIdRegimeFor(conversationType),
+      idRegime: conversationIdRegimeFor('acp'),
       location: isRemote ? 'remote' : 'local',
       sshConnectionId: isRemote ? identity.host.id : null,
     });
@@ -145,36 +123,9 @@ export async function createConversation(
     throw error;
   }
 
-  let conversation = mapConversationRowToConversation(row);
+  const conversation = mapConversationRowToConversation(row);
   if (conversation === null) {
     throw new Error(`createConversation: inserted row for ${id} is missing its task link`);
-  }
-
-  // ACP sessions start when chat calls startSession — no PTY session here.
-  if (conversationType !== 'acp') {
-    const launched = await withCompensation({
-      action: () =>
-        launchTuiConversation({
-          projectId: params.projectId,
-          taskId: params.taskId,
-          conversationId: id,
-          initialSize: params.initialSize,
-          database,
-          taskSessions: dependencies.taskSessions,
-        }),
-      compensate: async () => {
-        registry.untrack([row.id], new Date().toISOString());
-        registry.purge([row.id]);
-        await compensateHostRecord();
-      },
-      onCompensationError: (error) => {
-        log.error('createConversation: failed to roll back conversation row after spawn failure', {
-          conversationId: id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      },
-    });
-    conversation = launched.conversation;
   }
 
   conversationEvents._emit('conversation:created', conversation);

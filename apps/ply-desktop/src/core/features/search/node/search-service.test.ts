@@ -198,7 +198,12 @@ describe('SearchService palette entity search', () => {
       INSERT INTO search_index VALUES
         ('task', 'task-1', 'project-1', NULL, 'Theme task', 'THEME-123'),
         ('project', 'project-1', NULL, NULL, 'Theme project', '/repo/theme'),
-        ('conversation', 'conversation-1', 'project-1', 'task-1', 'Theme chat', '');
+        ('conversation', 'conversation-1', 'project-1', 'task-1', 'Theme chat', ''),
+        ('conversation', 'conversation-2', 'project-1', 'task-1', 'Theme terminal', '');
+      CREATE TABLE conversations (id TEXT, task_id TEXT, type TEXT, untracked_at TEXT);
+      INSERT INTO conversations VALUES
+        ('conversation-1', 'task-1', 'acp', NULL),
+        ('conversation-2', 'task-1', 'pty', NULL);
     `);
     const service = createSearchService({
       db: {} as never,

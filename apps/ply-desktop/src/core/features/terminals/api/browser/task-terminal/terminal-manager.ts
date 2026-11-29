@@ -3,7 +3,7 @@ import type { Disposable } from '@ply/shared/concurrency';
 import { ReplicaLog } from '@ply/wire/live';
 import type { Terminal as XtermTerminal } from '@xterm/xterm';
 import { computed, makeObservable, observable, reaction, runInAction } from 'mobx';
-import { makeFileLinkHandlers } from '@core/features/editor/api/browser/open-file-in-file-editor';
+import { openFileInTaskEditor } from '@core/features/editor/api/browser/open-file-in-file-editor';
 import {
   classifyLiveRuntimeObservation,
   type LiveRuntimeObservation,
@@ -258,12 +258,10 @@ export class TerminalManagerStore implements Disposable {
   }
 
   private createSession(terminal: Terminal): PtySession {
-    const handlers = makeFileLinkHandlers(terminal.projectId, terminal.taskId);
     return new PtySession(
       makePtySessionId(terminal.projectId, terminal.taskId, terminal.id),
       () => this.hydrateTerminal(terminal.id),
-      handlers.onOpenFile,
-      handlers.onOpenExternal,
+      (filePath) => void openFileInTaskEditor(terminal.projectId, terminal.taskId, filePath),
       createTerminalsConnector(
         () => this.ensureRuntimeKey(terminal.id),
         () => {

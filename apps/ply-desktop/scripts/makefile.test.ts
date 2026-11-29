@@ -37,6 +37,7 @@ describe.skipIf(process.platform === 'win32')('Makefile entry points', () => {
         ...process.env,
         PATH: `${directory}:${process.env.PATH}`,
         MAKE_TEST_LOG: logFile,
+        ELECTRON_EXEC_PATH: '',
         ...env,
       },
     });
@@ -51,11 +52,27 @@ describe.skipIf(process.platform === 'win32')('Makefile entry points', () => {
     const result = run([]);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('make dev');
+    expect(result.stdout).toContain('make fast-build');
     expect(result.commands).toEqual([]);
   });
 
-  it('passes the DevTools switch through the existing dev script to Electron', () => {
+  it('installs Electron before launching dev with the DevTools switch', () => {
     const result = run(['dev']);
+    expect(result.status).toBe(0);
+    expect(result.commands).toEqual([
+      '<--dir><apps/ply-desktop><exec><install-electron>',
+      '<--dir><apps/ply-desktop><run><dev><--><--auto-open-devtools-for-tabs>',
+    ]);
+  });
+
+  it('does not launch dev if Electron installation fails', () => {
+    const result = run(['dev'], { MAKE_TEST_EXIT: '1' });
+    expect(result.status).not.toBe(0);
+    expect(result.commands).toEqual(['<--dir><apps/ply-desktop><exec><install-electron>']);
+  });
+
+  it('skips installation when using a custom Electron executable', () => {
+    const result = run(['dev'], { ELECTRON_EXEC_PATH: '/custom/Electron' });
     expect(result.status).toBe(0);
     expect(result.commands).toEqual([
       '<--dir><apps/ply-desktop><run><dev><--><--auto-open-devtools-for-tabs>',
@@ -78,6 +95,33 @@ describe.skipIf(process.platform === 'win32')('Makefile entry points', () => {
     const result = run(['build', 'ARCH=x64'], { MAKE_TEST_ARCH: 'arm64' });
     expect(result.status).toBe(0);
     expect(result.commands[1]).toContain('<--arch><x64>');
+  });
+
+  it('builds a separate fast local DMG after compiling on Apple Silicon', () => {
+    const result = run(['fast-build']);
+    expect(result.status).toBe(0);
+    expect(result.commands).toEqual([
+      '<exec><nx><build><@ply/ply-desktop>',
+      '<--dir><apps/ply-desktop><exec><node><--experimental-strip-types><scripts/release/build.ts><--platform><mac><--arch><arm64><--targets><dmg><--package-only><--local-fast>',
+    ]);
+    expect(result.stdout).toContain('release-fast/ply-arm64.dmg');
+  });
+
+  it.each([{ MAKE_TEST_ARCH: 'x86_64' }, { MAKE_TEST_OS: 'Linux' }, { ARCH: 'x64' }])(
+    'rejects unsupported fast builds before compiling (%j)',
+    (env) => {
+      const result = run(['fast-build'], env);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('requires an Apple Silicon Mac');
+      expect(result.commands).toEqual([]);
+    }
+  );
+
+  it('does not fast-package when compilation fails', () => {
+    const result = run(['fast-build'], { MAKE_TEST_EXIT: '1' });
+    expect(result.status).not.toBe(0);
+    expect(result.commands).toEqual(['<exec><nx><build><@ply/ply-desktop>']);
+    expect(result.stdout).not.toContain('DMG output:');
   });
 
   it('rejects non-macOS hosts before building', () => {

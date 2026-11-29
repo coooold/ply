@@ -3,11 +3,15 @@ import { RadioGroup as RadioGroupPrimitive } from '@base-ui/react/radio-group';
 import { cx } from '@styles/utilities/cx';
 import * as styles from './radio-group.css';
 
-function RadioGroupRoot({ className, ...props }: RadioGroupPrimitive.Props) {
+interface RadioGroupRootProps extends RadioGroupPrimitive.Props {
+  layout?: 'stack' | 'inline';
+}
+
+function RadioGroupRoot({ className, layout = 'stack', ...props }: RadioGroupRootProps) {
   return (
     <RadioGroupPrimitive
       data-slot="radio-group"
-      className={cx(styles.radioGroup, className)}
+      className={cx(layout === 'inline' ? styles.inlineRadioGroup : styles.radioGroup, className)}
       {...props}
     />
   );

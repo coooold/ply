@@ -1,11 +1,10 @@
-import { sshConnectionIdOf, type HostRef } from '@ply/core/primitives/host/api';
+import type { HostRef } from '@ply/core/primitives/host/api';
 import { PageLayout } from '@ply/ui/react/patterns';
-import { useCallback, useState } from 'react';
+import { useState } from 'react';
 import { SkillsList } from '@core/features/skills/browser/components/SkillsList';
 import { SkillsToolbar } from '@core/features/skills/browser/components/SkillsToolbar';
 import { useSkills } from '@core/features/skills/browser/components/useSkills';
 import { useOpenModal } from '@core/manifests/browser/modal-api';
-import { getHostClient } from '@core/primitives/desktop-host/browser/host-client';
 
 type SkillsPanelProps = {
   host: HostRef;
@@ -16,21 +15,6 @@ export function SkillsPanel({ host, header }: SkillsPanelProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const skills = useSkills({ host, searchQuery });
   const openCreateSkillModal = useOpenModal('createSkillModal');
-  const sshConnectionId = sshConnectionIdOf(host);
-
-  const handleOpenTerminal = useCallback(
-    (skillPath: string) => {
-      void getHostClient().then((client) =>
-        client.openIn({
-          app: 'terminal',
-          path: skillPath,
-          isRemote: sshConnectionId !== undefined,
-          sshConnectionId,
-        })
-      );
-    },
-    [sshConnectionId]
-  );
 
   const toolbar = (
     <SkillsToolbar
@@ -54,7 +38,7 @@ export function SkillsPanel({ host, header }: SkillsPanelProps) {
       ) : (
         toolbar
       )}
-      <SkillsList skills={skills} onOpenTerminal={handleOpenTerminal} />
+      <SkillsList skills={skills} />
     </div>
   );
 }

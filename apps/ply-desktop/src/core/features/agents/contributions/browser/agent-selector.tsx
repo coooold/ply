@@ -1,180 +1,96 @@
-import type { ComboboxRootChangeEventDetails } from '@base-ui/react/combobox';
 import type { AgentProviderId } from '@ply/plugins/agents/types';
-import { Combobox } from '@ply/ui/react/primitives';
-import { ChevronDown } from 'lucide-react';
-import { observer } from 'mobx-react-lite';
-import React, { useMemo, useState } from 'react';
-import {
-  canInstallAgentOption,
-  isComboboxOptionDisabled,
-  type AgentDisableReason,
-  type AgentGroup,
-  type AgentOption,
-} from '@core/features/agents/api/browser/components/agent-selector/agent-selector-options';
+import { RadioGroup } from '@ply/ui/react/primitives';
+import { useId, useState, type ReactNode } from 'react';
+import type { AgentDisableReason } from '@core/features/agents/api/browser/components/agent-selector/agent-selector-options';
 import { useAgentAvailability } from '@core/features/agents/api/browser/components/agent-selector/use-agent-availability';
-import {
-  AgentHoverCard,
-  isEventInsideAgentHoverCard,
-  useAgentHoverCard,
-} from '@core/features/agents/browser/components/agent-selector/agent-hover-card';
-import { AgentCapabilityIcons } from '@core/features/agents/contributions/browser/agent-capability-icons';
 import { AgentIcon } from '@core/features/agents/contributions/browser/agent-icon';
 import { cn } from '@core/primitives/styling/browser/cn';
+import { AgentHoverCard, useAgentHoverCard } from './agent-hover-card';
 
 interface AgentSelectorProps {
   value: AgentProviderId | null;
   onChange: (agent: AgentProviderId) => void;
   disabled?: boolean;
   className?: string;
-  contentClassName?: string;
   connectionId?: string;
   getDisabledReason?: AgentDisableReason;
-  installable?: boolean;
   autoFocus?: boolean;
-  placeholder?: string;
-  trailingControl?: React.ReactNode;
+  'aria-label'?: string;
+  trailingControl?: ReactNode;
 }
 
-export const AgentSelector: React.FC<AgentSelectorProps> = observer(
-  ({
-    value,
-    onChange,
-    disabled = false,
-    className = '',
-    contentClassName,
-    connectionId,
-    getDisabledReason,
-    installable = true,
-    autoFocus = false,
-    placeholder = '尚未安装代理',
-    trailingControl,
-  }) => {
-    const [open, setOpen] = useState(false);
-    const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
-    const hoverCard = useAgentHoverCard();
-    const { groups } = useAgentAvailability({
-      connectionId,
-      getDisabledReason,
-      value,
-    });
-    const allOptions = useMemo(() => groups.flatMap((group) => group.items), [groups]);
+export function AgentSelector({
+  value,
+  onChange,
+  disabled = false,
+  className,
+  connectionId,
+  getDisabledReason,
+  autoFocus = false,
+  'aria-label': ariaLabel = '代理',
+  trailingControl,
+}: AgentSelectorProps) {
+  const baseId = useId();
+  const [anchorEl, setAnchorEl] = useState<HTMLDivElement | null>(null);
+  const hoverCard = useAgentHoverCard();
+  const options = useAgentAvailability({ connectionId, getDisabledReason, value });
+  const enabledOptions = options.filter((item) => !item.disabledReason);
+  const focusId =
+    enabledOptions.find((item) => item.agentId === value)?.agentId ?? enabledOptions[0]?.agentId;
 
-    const selectedOption = value ? allOptions.find((o) => o.value === value) : null;
-
-    function handleOpenChange(next: boolean, eventDetails: ComboboxRootChangeEventDetails) {
-      if (disabled) return;
-      // Clicks/focus inside the hover card register as outside presses on the combobox;
-      // they must not dismiss the agent list (which would unmount the card too).
-      if (!next && hoverCard.open && isEventInsideAgentHoverCard(eventDetails.event, anchorEl)) {
-        eventDetails.cancel();
-        return;
-      }
-      if (!next) hoverCard.close();
-      setOpen(next);
-    }
-
-    function handleValueChange(item: AgentOption | null) {
-      if (!item || disabled || item.disabled) return;
-      hoverCard.close();
-      onChange(item.agentId);
-      setOpen(false);
-    }
-
-    return (
-      <Combobox.Root
-        items={groups}
-        value={selectedOption ?? null}
-        onValueChange={handleValueChange}
-        open={open}
-        onOpenChange={disabled ? undefined : handleOpenChange}
-        isItemEqualToValue={(a: AgentOption, b: AgentOption) => a.value === b.value}
-        filter={(item: AgentOption, query) =>
-          item.label.toLowerCase().includes(query.toLowerCase())
-        }
-        autoHighlight
-      >
-        <div
-          role="group"
-          aria-label={trailingControl ? '代理和界面' : '代理'}
-          className={cn(
-            'flex h-9 w-full min-w-0 items-center rounded-lg border border-border bg-transparent text-sm',
-            disabled && 'cursor-not-allowed opacity-60',
-            className
-          )}
+  return (
+    <div ref={setAnchorEl} className={cn('flex min-w-0 flex-wrap items-center gap-3', className)}>
+      {options.length > 0 ? (
+        <RadioGroup.Root
+          layout="inline"
+          value={value ?? ''}
+          onValueChange={(next) => {
+            const option = enabledOptions.find((item) => item.agentId === next);
+            if (!option || disabled) return;
+            hoverCard.close();
+            onChange(option.agentId);
+          }}
+          disabled={disabled}
+          aria-label={ariaLabel}
         >
-          <Combobox.Trigger
-            data-autofocus={autoFocus || undefined}
-            disabled={disabled}
-            className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-[inherit] bg-transparent px-2.5 py-1 outline-none"
-          >
-            {value ? (
-              <>
-                <AgentIcon id={value} size={16} className="rounded-sm" />
-                <span className="flex-1 truncate text-left">{selectedOption?.label ?? value}</span>
-              </>
-            ) : (
-              <span className="flex-1 truncate text-foreground-muted">{placeholder}</span>
-            )}
-            <ChevronDown className="size-3.5 shrink-0 text-foreground-muted" />
-          </Combobox.Trigger>
-          {trailingControl && (
-            <div className="flex h-full shrink-0 items-center border-l border-border">
-              {trailingControl}
-            </div>
-          )}
-        </div>
-        <Combobox.Content
-          ref={setAnchorEl}
-          className={cn('min-w-(--anchor-width)', contentClassName)}
-        >
-          <Combobox.Input showTrigger={false} placeholder="搜索代理…" />
-          <Combobox.List className="pb-0">
-            {(group: AgentGroup) => (
-              <Combobox.Group key={group.value} items={group.items} className="py-1">
-                <Combobox.Label>{group.value === 'installed' ? '已安装' : '未安装'}</Combobox.Label>
-                <Combobox.Collection>
-                  {(item: AgentOption) => {
-                    const showInstall = canInstallAgentOption(item, installable);
-                    return (
-                      <Combobox.Item
-                        key={item.value}
-                        value={item}
-                        disabled={isComboboxOptionDisabled(item)}
-                        hoverableWhenDisabled={item.disabled}
-                        className={cn(
-                          'group/agent-row',
-                          showInstall && 'data-disabled:opacity-100'
-                        )}
-                        {...hoverCard.getRowHoverProps(item.agentId)}
-                      >
-                        <AgentIcon
-                          id={item.agentId}
-                          size={16}
-                          className={cn('rounded-sm', showInstall && 'opacity-50')}
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span
-                            className={cn('block truncate', showInstall && 'text-foreground-muted')}
-                          >
-                            {item.label}
-                          </span>
-                          {item.disabledReason ? (
-                            <span className="block truncate text-xs text-foreground-muted">
-                              {item.disabledReason}
-                            </span>
-                          ) : null}
-                        </span>
-                        <AgentCapabilityIcons supportsChatUi={item.supportsAcp} />
-                      </Combobox.Item>
-                    );
-                  }}
-                </Combobox.Collection>
-              </Combobox.Group>
-            )}
-          </Combobox.List>
-        </Combobox.Content>
+          {options.map(({ agentId, label, disabledReason }) => {
+            const labelId = `${baseId}-${agentId}-label`;
+            const reasonId = `${baseId}-${agentId}-reason`;
+            const optionDisabled = disabled || Boolean(disabledReason);
+            return (
+              <label
+                key={agentId}
+                className={cn(
+                  'flex items-center gap-2 py-1 text-sm',
+                  optionDisabled ? 'cursor-not-allowed text-foreground-muted' : 'cursor-pointer'
+                )}
+                {...(!disabled ? hoverCard.getRowHoverProps(agentId) : {})}
+              >
+                <RadioGroup.Item
+                  value={agentId}
+                  disabled={optionDisabled}
+                  aria-labelledby={labelId}
+                  aria-describedby={disabledReason ? reasonId : undefined}
+                  data-autofocus={autoFocus && !disabled && agentId === focusId ? true : undefined}
+                />
+                <AgentIcon id={agentId} size={16} className="rounded-sm" />
+                <span id={labelId}>{label}</span>
+                {disabledReason && (
+                  <span id={reasonId} className="text-xs text-foreground-muted">
+                    {disabledReason}
+                  </span>
+                )}
+              </label>
+            );
+          })}
+        </RadioGroup.Root>
+      ) : (
+        <span className="text-sm text-foreground-muted">暂无可选代理</span>
+      )}
+      {trailingControl}
+      {!disabled && (
         <AgentHoverCard anchor={anchorEl} controller={hoverCard} connectionId={connectionId} />
-      </Combobox.Root>
-    );
-  }
-);
+      )}
+    </div>
+  );
+}

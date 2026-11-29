@@ -10,6 +10,8 @@ export interface PageLayoutProps {
    * (Automations style).
    */
   sidebar?: React.ReactNode;
+  /** Use tighter insets for a layout embedded in a dialog. */
+  density?: 'compact';
   /**
    * Adds an Electron window drag region to the scroll container so the
    * titlebar area remains draggable when the cursor is over the layout.
@@ -40,12 +42,18 @@ export interface PageLayoutProps {
  * </PageLayout>
  * ```
  */
-function PageLayoutRoot({ sidebar, draggable = false, className, children }: PageLayoutProps) {
+function PageLayoutRoot({
+  sidebar,
+  density,
+  draggable = false,
+  className,
+  children,
+}: PageLayoutProps) {
   return (
-    <div className={cx(styles.outer, className)}>
+    <div className={cx(styles.outer, density === 'compact' && styles.compact, className)}>
       <div className={cx(styles.scroll, draggable && styles.dragRegion)}>
         {sidebar ? (
-          <div className={styles.containerGrid}>
+          <div className={styles.containerGrid} data-density={density}>
             {sidebar}
             {children}
           </div>

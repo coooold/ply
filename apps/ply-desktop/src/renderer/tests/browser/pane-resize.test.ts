@@ -320,14 +320,14 @@ describe('Controller-driven PTY grid fan-out (FrontendPty.bySession)', () => {
 
   it('registers a FrontendPty in bySession on construction', async () => {
     const { FrontendPty, getFrontendPty } = await getPtyModule();
-    const pty = new FrontendPty('session-a', undefined, undefined, undefined, noopConnector());
+    const pty = new FrontendPty('session-a', undefined, undefined, noopConnector());
     expect(FrontendPty.bySession.get('session-a')).toBe(pty);
     expect(getFrontendPty('session-a')).toBe(pty);
   });
 
   it('removes a FrontendPty from bySession on dispose', async () => {
     const { FrontendPty, getFrontendPty } = await getPtyModule();
-    const pty = new FrontendPty('session-b', undefined, undefined, undefined, noopConnector());
+    const pty = new FrontendPty('session-b', undefined, undefined, noopConnector());
     expect(getFrontendPty('session-b')).toBe(pty);
     await drainXtermRenderFrames();
     pty.dispose();
@@ -347,8 +347,8 @@ describe('Controller-driven PTY grid fan-out (FrontendPty.bySession)', () => {
   it('scheduler flush resizes all registered terminal grids', async () => {
     const { FrontendPty, getFrontendPty } = await getPtyModule();
 
-    const ptyA = new FrontendPty('fan-a', undefined, undefined, undefined, noopConnector());
-    const ptyB = new FrontendPty('fan-b', undefined, undefined, undefined, noopConnector());
+    const ptyA = new FrontendPty('fan-a', undefined, undefined, noopConnector());
+    const ptyB = new FrontendPty('fan-b', undefined, undefined, noopConnector());
 
     // Seeded from Terminal constructor defaults.
     const initialCols = ptyA.terminal.cols;
@@ -385,7 +385,7 @@ describe('Controller-driven PTY grid fan-out (FrontendPty.bySession)', () => {
 
   it('scheduler fan-out no-ops for sessions already at the target size', async () => {
     const { FrontendPty, getFrontendPty } = await getPtyModule();
-    const pty = new FrontendPty('fan-noop', undefined, undefined, undefined, noopConnector());
+    const pty = new FrontendPty('fan-noop', undefined, undefined, noopConnector());
     const targetCols = 80;
     const targetRows = 24;
     pty.terminal.resize(targetCols, targetRows);
@@ -408,20 +408,8 @@ describe('Controller-driven PTY grid fan-out (FrontendPty.bySession)', () => {
 
   it('disposed terminal is absent from registry and skipped in fan-out', async () => {
     const { FrontendPty, getFrontendPty } = await getPtyModule();
-    const ptyA = new FrontendPty(
-      'fan-disposed-a',
-      undefined,
-      undefined,
-      undefined,
-      noopConnector()
-    );
-    const ptyB = new FrontendPty(
-      'fan-disposed-b',
-      undefined,
-      undefined,
-      undefined,
-      noopConnector()
-    );
+    const ptyA = new FrontendPty('fan-disposed-a', undefined, undefined, noopConnector());
+    const ptyB = new FrontendPty('fan-disposed-b', undefined, undefined, noopConnector());
 
     await drainXtermRenderFrames();
     ptyA.dispose();
@@ -455,7 +443,7 @@ describe('Controller-driven PTY grid fan-out (FrontendPty.bySession)', () => {
 
   it('parked terminal has correct grid dims before re-mount', async () => {
     const { FrontendPty, getFrontendPty } = await getPtyModule();
-    const pty = new FrontendPty('fan-parked', undefined, undefined, undefined, noopConnector());
+    const pty = new FrontendPty('fan-parked', undefined, undefined, noopConnector());
 
     // Terminal starts parked in the off-screen host (initial state after construction).
     // Use trailingMs=0 so both schedule calls fire synchronously on the leading

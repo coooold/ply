@@ -18,6 +18,7 @@ import {
   acpExportTranscriptErrorSchema,
   acpLaunchErrorSchema,
   acpLoadHistoryErrorSchema,
+  acpResolveInputRequestErrorSchema,
   acpResolvePermissionErrorSchema,
   acpSendPromptErrorSchema,
   acpSetOptionErrorSchema,
@@ -35,6 +36,7 @@ import {
   exportRawAcpLogCommandSchema,
   historyPageInputSchema,
   historyPageSchema,
+  resolveInputRequestCommandSchema,
   resolvePermissionCommandSchema,
   sendPromptCommandSchema,
   sendPromptResponseSchema,
@@ -98,6 +100,10 @@ export const acpApiContract = defineContract({
   resolvePermission: fallible({
     input: resolvePermissionCommandSchema,
     error: acpResolvePermissionErrorSchema,
+  }),
+  resolveInputRequest: fallible({
+    input: resolveInputRequestCommandSchema,
+    error: acpResolveInputRequestErrorSchema,
   }),
   exportAcpTranscript: fallible({
     input: exportAcpTranscriptCommandSchema,

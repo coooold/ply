@@ -22,8 +22,8 @@ export const newProjectCommand = defineCommand({
 
 export const newTaskCommand = defineCommand({
   id: 'app.newTask',
-  title: '新建任务',
-  description: '在此项目中新建任务',
+  title: '创建任务',
+  description: '在当前项目中创建任务',
   category: 'App',
   icon: 'square-plus',
   // Keybindings invoke without input; contextual callers may supply a project.
@@ -63,14 +63,6 @@ export const commandPaletteCommand = defineCommand({
   description: '打开命令面板以快速搜索和导航',
   category: 'Navigation',
   keybinding: keybinding.settings('commandPalette', 'Mod+K'),
-});
-
-export const openInEditorCommand = defineCommand({
-  id: 'app.openInEditor',
-  title: '在编辑器中打开',
-  description: '在默认编辑器中打开项目',
-  category: 'Navigation',
-  keybinding: keybinding.settings('openInEditor', 'Mod+O'),
 });
 
 export const confirmCommand = defineCommand({
@@ -234,7 +226,6 @@ export const WINDOW_COMMAND_DEFS = [
   navigateBackCommand,
   navigateForwardCommand,
   commandPaletteCommand,
-  openInEditorCommand,
   confirmCommand,
   toggleLeftSidebarCommand,
   zenModeCommand,

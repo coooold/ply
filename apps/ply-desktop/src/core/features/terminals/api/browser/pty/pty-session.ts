@@ -20,7 +20,6 @@ export class PtySession {
     readonly sessionId: string,
     private readonly prepare?: () => Promise<PtySessionPrepareResult>,
     private readonly onOpenFile?: (filePath: string) => void,
-    private readonly onOpenExternal?: (filePath: string) => void,
     private readonly connector: FrontendPtyConnector = noopConnector(),
     private readonly canConnect: () => boolean = () => true
   ) {
@@ -71,22 +70,16 @@ export class PtySession {
             if (prepared === false || !this.canConnect()) return;
             let pty = this.pty;
             if (!pty) {
-              pty = new FrontendPty(
-                this.sessionId,
-                undefined,
-                this.onOpenFile,
-                this.onOpenExternal,
-                {
-                  connect: (terminal) => this.connector.connect(terminal),
-                  sendInput: (data) => {
-                    if (this.status === 'ready' && this.canConnect())
-                      this.connector.sendInput?.(data);
-                  },
-                  resize: (cols, rows) => {
-                    if (this.canConnect()) this.connector.resize?.(cols, rows);
-                  },
-                }
-              );
+              pty = new FrontendPty(this.sessionId, undefined, this.onOpenFile, {
+                connect: (terminal) => this.connector.connect(terminal),
+                sendInput: (data) => {
+                  if (this.status === 'ready' && this.canConnect())
+                    this.connector.sendInput?.(data);
+                },
+                resize: (cols, rows) => {
+                  if (this.canConnect()) this.connector.resize?.(cols, rows);
+                },
+              });
               runInAction(() => {
                 this.pty = pty;
               });

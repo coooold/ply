@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { app } from 'electron';
 import { provisionWorkspaceErrorToWorkspaceError } from '@core/features/workspaces/node/wire-controller';
 import type { DesktopControllerContext } from '@core/manifests/node/controllers';
 import { appOperations } from '@main/core/app/controller';
@@ -7,7 +9,6 @@ import {
   ensureAgentDependenciesProbed,
 } from '@main/core/dependencies/dependency-managers';
 import { getTerminalColorEnv } from '@main/core/terminal-shell/color-env';
-import { withCompensation } from '@main/core/utils/compensation';
 import { legacyPortOperations } from '@main/db/legacy-port/controller';
 import type { DesktopRuntimes } from '@main/gateway/desktop-runtimes';
 import { setBrowserCorsRelaxationSettings } from '@main/host/browser/browser-profile-session';
@@ -15,9 +16,10 @@ import { browserWebContentsRegistry } from '@main/host/browser/browser-webconten
 import { browserOperations } from '@main/host/browser/controller';
 import { createDevPerfOperations } from '@main/host/dev-perf/controller-operations';
 import { writeRendererLogEntry } from '@main/host/file-logger';
+import { createOpenTaskWindowOperation } from '@main/host/task-window-operations';
 import { setTrayVisible } from '@main/host/tray';
 import { updateOperations } from '@main/host/updates/controller-operations';
-import { applyNativeTheme } from '@main/host/window';
+import { applyNativeTheme, openTaskWindow } from '@main/host/window';
 import { log } from '@main/lib/logger';
 import type { DatabaseBundle } from './phases/database';
 import type { ServicesBundle } from './phases/services';
@@ -40,7 +42,6 @@ export function createDesktopWireOptions(
     appSettings: database.appSettings,
     automations: services.automations,
     browserOperations,
-    compensation: withCompensation,
     db: database.db,
     devPerfOperations: createDevPerfOperations(runtimes),
     editorBuffer: database.editorBuffer,
@@ -48,8 +49,6 @@ export function createDesktopWireOptions(
     hostAvailability: runtimes.hostAvailability,
     hostOperations: {
       openExternal: ({ url }) => appOperations.openExternal(url),
-      openPath: ({ ref }) => appOperations.openPath(ref),
-      showWorkspaceItemInFolder: (input) => appOperations.showWorkspaceItemInFolder(input),
       clipboardWriteText: ({ text }) => appOperations.clipboardWriteText(text),
       persistDroppedBlob: (input) => appOperations.persistDroppedBlob(input),
       persistClipboardImage: () => appOperations.persistClipboardImage(),
@@ -59,13 +58,12 @@ export function createDesktopWireOptions(
       resolveQuitConfirmation: (input) => appOperations.resolveQuitConfirmation(input),
       ackShutdownFlush: () => appOperations.ackShutdownFlush(),
       shutdownReady: () => appOperations.shutdownReady(),
-      openIn: (input) => appOperations.openIn(input),
-      checkInstalledApps: () => appOperations.checkInstalledApps(),
       listInstalledFonts: (input) => appOperations.listInstalledFonts(input),
       openSelectDirectoryDialog: (input) => appOperations.openSelectDirectoryDialog(input),
       openSelectAudioFileDialog: (input) => appOperations.openSelectAudioFileDialog(input),
       saveTextFile: (input) => appOperations.saveTextFile(input),
       readAudioFileDataUrl: ({ filePath }) => appOperations.readAudioFileDataUrl(filePath),
+      openTaskWindow: createOpenTaskWindowOperation(database.db, openTaskWindow),
       minimizeWindow: () => appOperations.minimizeWindow(),
       toggleMaximizeWindow: () => appOperations.toggleMaximizeWindow(),
       closeWindow: () => appOperations.closeWindow(),
@@ -85,6 +83,7 @@ export function createDesktopWireOptions(
     projectDeletion: services.projectDeletion,
     promptLibrary: services.promptLibrary,
     projects: services.projects,
+    requirementIntakeDirectory: join(app.getPath('userData'), 'orchestration-intakes'),
     projectSettings: services.projectSettings,
     providerSettings: services.providerSettings,
     reconcileSweep: services.reconcileSweep,

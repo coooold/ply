@@ -4,7 +4,6 @@ import { observable, runInAction } from 'mobx';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ConversationType } from '@core/primitives/conversations/api';
 import { runNotificationOpenHandler } from '@core/primitives/notifications/browser/open-handlers';
 import { createTabRegistry } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider-registry';
 import { PaneLayoutStore } from '@core/primitives/workbench-shell/browser/tabs/pane-layout-store';
@@ -39,11 +38,6 @@ const target = {
   conversationId: 'codex-conversation',
 };
 
-const modes = [
-  { type: 'acp', kind: 'acp-chat' },
-  { type: 'pty', kind: 'conversation' },
-] as const;
-
 function NotificationHandlers() {
   useRegisterNotificationOpenHandlers();
   return null;
@@ -51,9 +45,9 @@ function NotificationHandlers() {
 
 function createLayout() {
   // Use the real pane layout and single-mount lookup, without starting agent processes.
-  const registry = createTabRegistry(
-    modes.map(({ kind }) => ({
-      kind,
+  const registry = createTabRegistry([
+    {
+      kind: 'acp-chat',
       mount: 'single' as const,
       resourceKey: (state: { conversationId: string }) => state.conversationId,
       initialize: () => ({ dispose() {} }),
@@ -61,8 +55,8 @@ function createLayout() {
       TabBarItem: () => null,
       TabBarItemDragPreview: () => null,
       TabContent: () => null,
-    }))
-  );
+    },
+  ]);
   return new PaneLayoutStore(registry, { viewId: 'task' });
 }
 
@@ -73,7 +67,7 @@ describe('notification conversation navigation', () => {
   const composition = observable.box<{ paneLayout: PaneLayoutStore } | undefined>(undefined, {
     deep: false,
   });
-  const conversations = observable.map<string, { data: { type: ConversationType } }>();
+  const conversations = observable.map<string, object>();
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -98,42 +92,39 @@ describe('notification conversation navigation', () => {
     vi.unstubAllGlobals();
   });
 
-  function addConversation(type: ConversationType) {
-    runInAction(() => conversations.set(target.conversationId, { data: { type } }));
+  function addConversation() {
+    runInAction(() => conversations.set(target.conversationId, {}));
   }
 
   function clickNotification() {
     runNotificationOpenHandler(target, 'notification-1');
   }
 
-  it.each(modes)(
-    'focuses the existing $type tab without creating a blank duplicate',
-    ({ type, kind }) => {
-      addConversation(type);
-      layout.open(kind, { conversationId: target.conversationId }, { preview: true });
-      const chatTabId = layout.focusedPane.activeTabId;
-      layout.open('conversation', { conversationId: 'another-conversation' });
+  it('focuses the existing chat tab without creating a blank duplicate', () => {
+    addConversation();
+    layout.open('acp-chat', { conversationId: target.conversationId }, { preview: true });
+    const chatTabId = layout.focusedPane.activeTabId;
+    layout.open('acp-chat', { conversationId: 'another-conversation' });
 
-      clickNotification();
+    clickNotification();
 
-      expect(layout.focusedPane.tabOrder).toHaveLength(2);
-      expect(layout.focusedPane.activeTabId).toBe(chatTabId);
-      expect(layout.focusedPane.activeEntry?.isPreview).toBe(false);
-      expect(mocks.navigate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          viewId: 'task',
-          params: { projectId: target.projectId, taskId: target.taskId },
-        })
-      );
-    }
-  );
+    expect(layout.focusedPane.tabOrder).toHaveLength(2);
+    expect(layout.focusedPane.activeTabId).toBe(chatTabId);
+    expect(layout.focusedPane.activeEntry?.isPreview).toBe(false);
+    expect(mocks.navigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        viewId: 'task',
+        params: { projectId: target.projectId, taskId: target.taskId },
+      })
+    );
+  });
 
-  it.each(modes)('focuses an existing $type tab in another pane', ({ type, kind }) => {
-    addConversation(type);
-    layout.open(kind, { conversationId: target.conversationId });
+  it('focuses an existing chat tab in another pane', () => {
+    addConversation();
+    layout.open('acp-chat', { conversationId: target.conversationId });
     const chatPaneId = layout.activePaneId;
     const chatTabId = layout.focusedPane.activeTabId;
-    layout.open('conversation', { conversationId: 'another-conversation' }, { target: 'right' });
+    layout.open('acp-chat', { conversationId: 'another-conversation' }, { target: 'right' });
     expect(layout.activePaneId).not.toBe(chatPaneId);
 
     clickNotification();
@@ -143,21 +134,18 @@ describe('notification conversation navigation', () => {
     expect(layout.focusedPane.activeTabId).toBe(chatTabId);
   });
 
-  it.each(modes)(
-    'reopens a closed $type conversation using its correct tab type',
-    ({ type, kind }) => {
-      addConversation(type);
+  it('reopens a closed chat as an ACP tab', () => {
+    addConversation();
 
-      clickNotification();
+    clickNotification();
 
-      expect(layout.focusedPane.tabOrder).toHaveLength(1);
-      expect(layout.focusedPane.activeEntry).toMatchObject({
-        kind,
-        state: { conversationId: target.conversationId },
-        isPreview: false,
-      });
-    }
-  );
+    expect(layout.focusedPane.tabOrder).toHaveLength(1);
+    expect(layout.focusedPane.activeEntry).toMatchObject({
+      kind: 'acp-chat',
+      state: { conversationId: target.conversationId },
+      isPreview: false,
+    });
+  });
 
   it('waits for the task and conversation data before opening a chat tab', () => {
     runInAction(() => composition.set(undefined));
@@ -168,7 +156,7 @@ describe('notification conversation navigation', () => {
     runInAction(() => composition.set({ paneLayout: layout }));
     expect(layout.focusedPane.tabOrder).toHaveLength(0);
 
-    addConversation('acp');
+    addConversation();
     expect(layout.focusedPane.activeEntry).toMatchObject({
       kind: 'acp-chat',
       state: { conversationId: target.conversationId },
@@ -187,7 +175,7 @@ describe('notification conversation navigation', () => {
       clickNotification();
 
       expect(() => vi.advanceTimersByTime(10_000)).not.toThrow();
-      addConversation('acp');
+      addConversation();
       expect(layout.focusedPane.tabOrder).toHaveLength(0);
     } finally {
       vi.useRealTimers();
@@ -209,7 +197,7 @@ describe('notification conversation navigation', () => {
     clickNotification();
 
     await act(async () => root.render(null));
-    addConversation('acp');
+    addConversation();
     runInAction(() => composition.set({ paneLayout: layout }));
 
     expect(layout.focusedPane.tabOrder).toHaveLength(0);

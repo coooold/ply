@@ -108,19 +108,13 @@ describe('FileStatusPlaceholder rendering states', () => {
     expect(fake.acquireCount).toBe(before + 2);
   });
 
-  it('offers open-in-default-app for binary and too-large files', async () => {
+  it('explains why binary and too-large files cannot be previewed', async () => {
     await render();
 
     await act(async () => fake.setStatus({ kind: 'error', code: 'binary' }));
     expect(host.textContent).toContain('二进制文件');
-    expect([...host.querySelectorAll('button')].map((b) => b.textContent)).toContain(
-      '用默认应用打开'
-    );
 
     await act(async () => fake.setStatus({ kind: 'error', code: 'too-large' }));
     expect(host.textContent).toContain('文件过大');
-    expect([...host.querySelectorAll('button')].map((b) => b.textContent)).toContain(
-      '用默认应用打开'
-    );
   });
 });

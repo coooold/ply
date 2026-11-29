@@ -25,6 +25,7 @@ export const workspaceRegistryComponentConfigSchema = z.object({
     }),
   attachmentsDir: z.string().min(1).refine(path.isAbsolute),
   watchIgnore: z.array(z.string()).optional(),
+  privateWorktreeRoot: z.string().min(1).refine(path.isAbsolute).optional(),
 });
 
 /**
@@ -64,6 +65,7 @@ export const workspaceRegistryComponent = defineWireComponent({
     const runtime = new WorkspaceRegistryRuntime({
       handle,
       attachments,
+      privateWorktreeRoot: config.privateWorktreeRoot,
       logger,
       killSessions,
       countSessions: createSessionCounter(sessionClients),

@@ -3,8 +3,8 @@ import type * as uiPrimitivesModule from '@ply/ui/react/primitives';
 import { act, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createConversationTerminalAttachments } from '@core/features/conversations/browser/terminal-attachments';
 import { FrontendPty } from '@core/features/terminals/api/browser/pty/pty';
+import { createWorkspaceTerminalAttachments } from '@core/features/terminals/api/browser/terminal-attachments';
 import type { PtyPane as PtyPaneType } from '@core/features/terminals/contributions/browser/pty/pty-pane';
 import type * as hostClientModule from '@core/primitives/desktop-host/browser/host-client';
 import {
@@ -30,8 +30,8 @@ vi.mock('@core/primitives/desktop-host/browser/host-client', async (importOrigin
     persistDroppedBlob: vi.fn(),
   }),
 }));
-vi.mock('@core/features/conversations/api/browser/client', () => ({
-  getConversationsClient: async () => ({
+vi.mock('@core/features/terminals/api/browser/client', () => ({
+  getTerminalsClient: async () => ({
     attachments: {
       upload,
       prepareLocalFiles: async (input: unknown, options: unknown) => {
@@ -69,17 +69,17 @@ const uploaded = {
 function Harness({
   pty,
   workspaceId = 'remote-workspace',
-  conversationId = 'conversation-1',
+  attachmentWorkspaceId = workspaceId,
   readOnly = false,
 }: {
   pty: FrontendPty;
   workspaceId?: string;
-  conversationId?: string;
+  attachmentWorkspaceId?: string;
   readOnly?: boolean;
 }) {
   const attachments = useMemo(
-    () => createConversationTerminalAttachments(conversationId),
-    [conversationId]
+    () => createWorkspaceTerminalAttachments(attachmentWorkspaceId),
+    [attachmentWorkspaceId]
   );
   return (
     <div style={{ width: 800, height: 400 }}>
@@ -183,7 +183,7 @@ describe('terminal attachments through PtyPane and real xterm', () => {
     });
 
     input = [];
-    pty = new FrontendPty('terminal-attachments', undefined, undefined, undefined, {
+    pty = new FrontendPty('terminal-attachments', undefined, undefined, {
       connect: () => () => {},
       sendInput: (data) => input.push(data),
     });
@@ -245,12 +245,14 @@ describe('terminal attachments through PtyPane and real xterm', () => {
         await act(async () => root.unmount());
         rootMounted = false;
       } else if (change === 'replace') {
-        const replacement = new FrontendPty('replacement', undefined, undefined, undefined, {
+        const replacement = new FrontendPty('replacement', undefined, undefined, {
           connect: () => () => {},
           sendInput: (data) => input.push(data),
         });
         ptys.push(replacement);
-        await act(async () => root.render(<Harness pty={replacement} conversationId="other" />));
+        await act(async () =>
+          root.render(<Harness pty={replacement} attachmentWorkspaceId="other" />)
+        );
       } else {
         await act(async () => root.render(<Harness pty={pty} readOnly />));
       }
@@ -294,7 +296,7 @@ describe('terminal attachments through PtyPane and real xterm', () => {
     persistClipboardImage.mockReturnValue(captured.promise);
     dispatchNativePasteShortcut(pty);
     await flushAsyncWork();
-    await act(async () => root.render(<Harness pty={pty} conversationId="other" />));
+    await act(async () => root.render(<Harness pty={pty} attachmentWorkspaceId="other" />));
     captured.resolve({ success: true, path: '/local/image.png' });
     await flushAsyncWork();
     expect(upload).not.toHaveBeenCalled();

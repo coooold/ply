@@ -8,7 +8,7 @@ import {
 import { connectStdioAcp } from '../../helpers/acp-stdio';
 import { resolveAdapterAsset } from '../../helpers/adapter-assets';
 import { authenticatedFromEnv, commandAuthStatus } from '../../helpers/auth';
-import { enrichCodexUpdate } from './acp-enrich';
+import { enrichCodexInputRequest, enrichCodexUpdate } from './acp-enrich';
 import { isCodexSessionNotFound } from './acp-errors';
 import { codexAdapter } from './adapter';
 import { buildCodexHookConfig } from './hooks';
@@ -154,7 +154,15 @@ export const provider = registerPluginBehavior(plugin, {
       },
     }),
     connect: (io, toClient) => {
-      return connectStdioAcp(io, toClient);
+      return connectStdioAcp(io, (agent) => {
+        const client = toClient(agent);
+        const ask = client.unstable_createElicitation;
+        if (!ask) return client;
+        return {
+          ...client,
+          unstable_createElicitation: (params) => ask.call(client, enrichCodexInputRequest(params)),
+        };
+      });
     },
     enrich: enrichCodexUpdate,
     isSessionNotFound: isCodexSessionNotFound,

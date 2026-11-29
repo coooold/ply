@@ -2,9 +2,10 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createBoundExec } from '#services/exec/api';
 import { createRegistryGitContext } from '../git-context';
 import type { DurableWorkspaceRecord } from '../persistence/record-store';
-import { RegistryScanner, type ScanLanding } from './scanner';
+import { createPrivateWorktreeGuard, RegistryScanner, type ScanLanding } from './scanner';
 
 // The scanner in isolation (spec: registry-runtime-carveout, PR 2): everything it
 // learns lands through the ScanLanding port, so a fake landing observes the whole
@@ -78,6 +79,51 @@ describe('RegistryScanner', () => {
     await fs.mkdir(workspacePath, { recursive: true });
     return record({ id, path: workspacePath });
   }
+
+  it('excludes the host-private linked worktree but still discovers ordinary and adjacent trees', async () => {
+    const repository = await standaloneRecord('git-root');
+    repository.kind = 'repository';
+    const git = createBoundExec({ file: 'git', cwd: repository.path });
+    await git.exec(['init', '-b', 'main']);
+    await git.exec([
+      '-c',
+      'user.name=Ply Test',
+      '-c',
+      'user.email=ply@example.test',
+      'commit',
+      '--allow-empty',
+      '-m',
+      'baseline',
+    ]);
+    const reserved = path.join(root, 'host-private');
+    const checkout = path.join(reserved, 'private-checkout');
+    const ordinary = path.join(root, 'ordinary');
+    const adjacent = path.join(root, 'host-private-adjacent', 'still-discover');
+    await fs.mkdir(reserved);
+    for (const [index, target] of [checkout, ordinary, adjacent].entries()) {
+      await git.exec(['worktree', 'add', '-b', 'branch-' + index, '--', target, 'HEAD']);
+    }
+    const alias = path.join(root, 'alias');
+    await fs.symlink(reserved, alias, 'dir');
+    const isPrivate = createPrivateWorktreeGuard(reserved);
+    expect(await isPrivate(path.join(alias, 'not-yet-created'))).toBe(true);
+    expect(await isPrivate(ordinary)).toBe(false);
+    expect(await isPrivate(adjacent)).toBe(false);
+
+    const adopted: string[] = [];
+    const { landing } = fakeLanding([repository]);
+    landing.adoption = async (row) => {
+      adopted.push(row.path);
+      return true;
+    };
+    const scanner = new RegistryScanner(landing, {
+      git: createRegistryGitContext(),
+      isPrivateWorktree: isPrivate,
+      observe: { full: async () => null, refs: async () => null },
+    });
+    await scanner.scanHost();
+    expect(adopted.sort()).toEqual([adjacent, ordinary]);
+  });
 
   it('loads config before publishing a present standalone scan observation', async () => {
     const target = await standaloneRecord('ws-configured');

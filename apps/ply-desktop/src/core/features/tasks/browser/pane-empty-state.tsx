@@ -21,12 +21,7 @@ export function PaneEmptyState() {
       void (async () => {
         const outcome = await openCreateConversationModal({ projectId, taskId });
         if (!outcome.success) return;
-        const { conversationId, type } = outcome.data;
-        if (type === 'acp') {
-          pane.open('acp-chat', { conversationId, preview: false });
-        } else {
-          pane.open('conversation', { conversationId, preview: false });
-        }
+        pane.open('acp-chat', { conversationId: outcome.data.conversationId, preview: false });
       })();
     },
     () => {

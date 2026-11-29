@@ -4,6 +4,20 @@ This guide covers the rules and patterns for authoring styles in `packages/ui`.
 The system uses [vanilla-extract](https://vanilla-extract.style/) (VE) with CSS `@layer`
 ordering, shared recipes, and composition over inheritance.
 
+## 桌面界面设计规范
+
+- 以 [VS Code 工作台](https://code.visualstudio.com/docs/editing/getting-started/userinterface)
+  为参照：主编辑或会话区优先，侧栏负责导航和上下文，面板承载终端等辅助工具。
+  在现有布局与操作路径内借鉴其紧凑的排版、清晰的选中与焦点状态、键盘操作和主题一致性；
+  不为模仿 VS Code 新增区域、层级或操作步骤。复用 ply 现有组件和主题 token。
+- 除非用户明确要求或明确同意，不新增折叠交互（包括默认展开的折叠面板）。
+  默认让内容直接可见，优先用标题、排版和留白组织信息。
+- 除非用户明确要求或明确同意，不新增可见边框线或分隔线（border-line）。
+  优先用留白、对齐和背景层级区分区域；这不是移除现有键盘焦点指示的理由。
+- 通用设计技能只提供参考，不能覆盖以上规则
+  检查布局、可读性和键盘焦点。
+- 不支持移动端，不支持夜间模式
+
 ## Core Principle: One Owner Per Property
 
 Every CSS property on an element should have exactly **one authoritative source** of truth.

@@ -1,6 +1,8 @@
 import type { ChatContext, ChatImageAttachment, ChatState, ChatView } from '@ply/chat-ui';
 import {
   sessionNotFoundErrorSchema,
+  type AcpInputDecision,
+  type AcpInputRequest,
   type AcpSessionStartMode,
   type PromptAttachment,
   type PromptInput,
@@ -166,6 +168,7 @@ export class AcpChatStore {
       commands: computed,
       mcpServers: computed,
       permissionQueue: computed,
+      inputRequestQueue: computed,
       queuedPrompts: computed,
       usage: computed,
       affordances: computed,
@@ -280,6 +283,10 @@ export class AcpChatStore {
     }));
   }
 
+  get inputRequestQueue(): readonly AcpInputRequest[] {
+    return this.session?.sessionState.current().pendingInputRequests ?? [];
+  }
+
   get queuedPrompts(): ComposerQueuedPrompt[] {
     return this._queuedPromptModels().map((prompt) => ({
       id: prompt.id,
@@ -317,7 +324,7 @@ export class AcpChatStore {
   }
 
   get isEmpty(): boolean {
-    return this.historyKnown && this.messageCount === 0;
+    return this.historyKnown && this.messageCount === 0 && this.inputRequestQueue.length === 0;
   }
 
   bootstrap(): void {
@@ -539,6 +546,18 @@ export class AcpChatStore {
     const request = this.permissionQueue[0];
     if (!request) return;
     void this.session?.resolvePermission(request.requestId, optionId);
+  }
+
+  async resolveInputRequest(requestId: string, decision: AcpInputDecision): Promise<void> {
+    const session = this.session;
+    if (!session || !this.liveActionsEnabled) throw new Error('会话暂不可用，请稍后重试。');
+    if (!this.inputRequestQueue.some((request) => request.id === requestId)) {
+      throw new Error('此问询已不再等待回答。');
+    }
+    const result = await session.resolveInputRequest(requestId, decision);
+    if (!result.success) {
+      throw new Error('未能提交回答，请检查输入后重试。');
+    }
   }
 
   editQueuedPrompt(id: string, text: string): void {

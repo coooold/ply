@@ -38,6 +38,7 @@ const INVALID_DEFINITION_MESSAGES: Record<InvalidAutomationDefinitionReason, str
   name_required: 'Give the automation a name',
   automation_not_configured: 'Finish configuring the automation before saving',
   conversation_config_prompt_required: 'Add a prompt before saving',
+  conversation_config_provider_unsupported: '请选择 Codex 或 Claude Code 来运行此自动化',
   cron_invalid: 'Enter a valid schedule',
 };
 

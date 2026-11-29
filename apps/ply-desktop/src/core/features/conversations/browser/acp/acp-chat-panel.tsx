@@ -58,6 +58,7 @@ import {
   toAcpImageAttachmentMimeType,
   uploadDroppedFile,
 } from './acp-dropped-file';
+import { AcpInputRequestCard } from './acp-input-request-card';
 import { appendDraftCommentsContext } from './draft-comments-context';
 import { buildIssueMentionHiddenContext } from './issue-mention-context';
 import { createTranscriptFileCommands } from './transcript-file-commands';
@@ -480,6 +481,8 @@ const ComposerForStore = observer(function ComposerForStore({
 
   const a = store.affordances;
   const permissionRequest = toComposerPermission(store.permissionQueue[0]);
+  const inputRequests = store.inputRequestQueue;
+  const inputRequest = inputRequests[0];
 
   return createPortal(
     <>
@@ -508,13 +511,24 @@ const ComposerForStore = observer(function ComposerForStore({
         </div>
       )}
       <div>
+        {inputRequest && (
+          <AcpInputRequestCard
+            key={inputRequest.id}
+            request={inputRequest}
+            queueCount={inputRequests.length}
+            disabled={!!disabledReason || !store.liveActionsEnabled}
+            onResolve={(decision) => store.resolveInputRequest(inputRequest.id, decision)}
+          />
+        )}
         <ChatComposer
           locale="zh-CN"
           model={store.composerModel}
           isWorking={a.isWorking}
-          canSubmit={a.canSubmit}
+          canSubmit={!inputRequest && a.canSubmit}
           onSubmit={handleSubmit}
-          onSubmitWhileWorking={store.liveActionsEnabled ? handleSubmit : undefined}
+          onSubmitWhileWorking={
+            !inputRequest && store.liveActionsEnabled ? handleSubmit : undefined
+          }
           onStop={a.canCancel ? handleStop : undefined}
           permissionRequest={permissionRequest}
           permissionQueueCount={store.permissionQueue.length}
@@ -714,7 +728,8 @@ export const AcpChatPanel = observer(function AcpChatPanel() {
   const unavailableWithoutTranscript =
     store.loadError?.kind === 'unavailable' && store.messageCount === 0;
   const showComposer =
-    store.loadError?.kind !== 'auth_required' && (store.historyKnown || store.messageCount > 0);
+    store.loadError?.kind !== 'auth_required' &&
+    (store.historyKnown || store.messageCount > 0 || store.inputRequestQueue.length > 0);
   const showBlockingOverlay =
     !showComposer &&
     (store.historyLoading ||

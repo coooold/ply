@@ -98,12 +98,14 @@ export class AgentAuthManager {
     providerId: string,
     options: { refresh?: boolean } = {}
   ): Promise<AgentAuthStatus> {
+    if (!this.hasProvider(providerId)) return { kind: 'unknown' };
     return options.refresh
       ? this.statusCache.refresh(providerId)
       : this.statusCache.get(providerId);
   }
 
   markUnauthenticated(providerId: string, message?: string): AgentAuthStatus {
+    if (!this.hasProvider(providerId)) return { kind: 'unknown' };
     const status: AgentAuthStatus = { kind: 'unauthenticated', message };
     this.nextStatusGeneration(providerId);
     this.updateStatus(providerId, status);

@@ -1,9 +1,10 @@
 import { join } from 'node:path';
-import { app, BrowserWindow, nativeTheme } from 'electron';
+import { app, BrowserWindow, dialog, nativeTheme } from 'electron';
 import devIcon from '@/assets/images/ply/ply-dev.png?asset';
 import { desktopHostEvents } from '@core/features/workbench/node';
 import { PRODUCT_NAME } from '@core/primitives/app-identity/api/app-identity';
 import type { Theme } from '@core/primitives/app-settings/api';
+import { taskWindowUrl } from '@core/primitives/desktop-host/api/task-window';
 import { recordWindowVisible } from '@main/bootstrap/core/boot-report';
 import { reportBootSuccessSignal } from '@main/bootstrap/core/boot-status';
 import {
@@ -20,6 +21,7 @@ import {
 import { registerExternalLinkHandlers } from '@main/host/externalLinks';
 import { log } from '@main/lib/logger';
 import { APP_ORIGIN } from './protocol';
+import { createTaskWindowRegistry } from './task-window-registry';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -28,8 +30,12 @@ export function applyNativeTheme(theme: Theme): void {
   nativeTheme.themeSource = theme === 'emdark' ? 'dark' : theme === 'emlight' ? 'light' : 'system';
 }
 
-export function createMainWindow(): BrowserWindow {
-  mainWindow = new BrowserWindow({
+function getRendererUrl(): string {
+  return import.meta.env.DEV ? process.env.ELECTRON_RENDERER_URL! : `${APP_ORIGIN}/index.html`;
+}
+
+function createWorkbenchWindow(): BrowserWindow {
+  const window = new BrowserWindow({
     width: 1400,
     height: 900,
     minWidth: 700,
@@ -68,6 +74,39 @@ export function createMainWindow(): BrowserWindow {
     ...(process.platform === 'linux' ? { frame: false } : {}),
     show: false,
   });
+  if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
+  registerBrowserWebviewHandlers(window);
+  return window;
+}
+
+const taskWindows = createTaskWindowRegistry({
+  create() {
+    if (isShutdownInProgress()) throw new Error('应用正在退出，无法打开任务窗口。');
+    const window = createWorkbenchWindow();
+    window.webContents.on('will-prevent-unload', (event) => {
+      const choice = dialog.showMessageBoxSync(window, {
+        type: 'warning',
+        message: '此任务窗口还有未保存的更改。',
+        buttons: ['继续编辑', '放弃更改'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      // Electron requires preventDefault here to override the renderer veto.
+      if (choice === 1) event.preventDefault();
+    });
+    return window;
+  },
+  async load(window, target) {
+    const url = taskWindowUrl(getRendererUrl(), target);
+    registerExternalLinkHandlers(window, url, { lockToRenderer: true });
+    await window.loadURL(url);
+  },
+});
+
+export const openTaskWindow = taskWindows.open;
+
+export function createMainWindow(): BrowserWindow {
+  mainWindow = createWorkbenchWindow();
   watchWindow(mainWindow);
   mainWindow.webContents.once('did-finish-load', () => {
     log.info('boot-timeline', {
@@ -79,18 +118,10 @@ export function createMainWindow(): BrowserWindow {
     reportBootSuccessSignal('window-load');
   });
 
-  if (process.platform !== 'darwin') {
-    mainWindow.setMenuBarVisibility(false);
-  }
-
-  const rendererUrl = import.meta.env.DEV
-    ? process.env.ELECTRON_RENDERER_URL!
-    : `${APP_ORIGIN}/index.html`;
-  void mainWindow.loadURL(rendererUrl);
-
-  // Route anything outside the renderer origin through the external-link flow
+  const rendererUrl = getRendererUrl();
+  // Route anything outside the renderer origin through the external-link flow.
   registerExternalLinkHandlers(mainWindow, rendererUrl);
-  registerBrowserWebviewHandlers(mainWindow);
+  void mainWindow.loadURL(rendererUrl);
 
   // Window-first: show immediately with the theme-matching background instead
   // of waiting for ready-to-show. For a module-script page, ready-to-show only

@@ -1,4 +1,44 @@
-import type { EnrichHook } from '@ply/core/runtimes/acp/api';
+import type { CreateElicitationRequest } from '@agentclientprotocol/sdk';
+import {
+  ACP_FORM_SECRET_META_KEY,
+  ACP_FORM_TIMEOUT_META_KEY,
+  type EnrichHook,
+} from '@ply/core/runtimes/acp/api';
+
+/** Adapt the Codex extension without leaking provider metadata into the form model. */
+export function enrichCodexInputRequest(
+  params: CreateElicitationRequest
+): CreateElicitationRequest {
+  if (params.mode !== 'form') return params;
+  const metadata = codexMeta(params._meta);
+  const timeout =
+    metadata && 'autoResolutionMs' in metadata ? metadata.autoResolutionMs : undefined;
+  const fields = Object.entries(params.requestedSchema.properties ?? {});
+  let hasSecrets = false;
+  for (const [index, [id, field]] of fields.entries()) {
+    const hints = codexMeta(field._meta);
+    if (field.type !== 'string' || !hints || !('isSecret' in hints) || hints.isSecret !== true)
+      continue;
+    hasSecrets = true;
+    fields[index] = [id, { ...field, _meta: { ...field._meta, [ACP_FORM_SECRET_META_KEY]: true } }];
+  }
+  const timed = typeof timeout === 'number' && Number.isFinite(timeout);
+  if (!timed && !hasSecrets) return params;
+  return {
+    ...params,
+    ...(timed && {
+      _meta: { ...params._meta, [ACP_FORM_TIMEOUT_META_KEY]: Math.max(0, Math.floor(timeout)) },
+    }),
+    ...(hasSecrets && {
+      requestedSchema: { ...params.requestedSchema, properties: Object.fromEntries(fields) },
+    }),
+  };
+}
+
+function codexMeta(meta: CreateElicitationRequest['_meta']): object | null {
+  const value = meta?.codex;
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : null;
+}
 
 /** codex-acp represents startup diagnostics as synthetic failed tool calls. */
 export const enrichCodexUpdate: EnrichHook = (event, raw) => {

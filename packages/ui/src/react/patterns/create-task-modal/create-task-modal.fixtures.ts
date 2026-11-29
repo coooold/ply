@@ -53,10 +53,16 @@ export const fixturePullRequest: CreateTaskPullRequestOption = {
 };
 
 export const fixtureAgent: CreateTaskAgentOption = {
-  id: 'claude-code',
+  id: 'claude',
   label: 'Claude Code',
   description: 'Anthropic coding agent',
-  group: 'installed',
+  availability: available,
+};
+
+const fixtureCodex: CreateTaskAgentOption = {
+  id: 'codex',
+  label: 'Codex',
+  description: 'OpenAI coding agent',
   availability: available,
 };
 
@@ -143,9 +149,8 @@ export function createReadyCreateTaskState(): CreateTaskModalState {
     run: {
       agent: {
         availability: available,
-        query: '',
         selection: { kind: 'selected', option: fixtureAgent },
-        options: { kind: 'ready', items: [fixtureAgent] },
+        options: { kind: 'ready', items: [fixtureAgent, fixtureCodex] },
       },
       model: {
         availability: available,

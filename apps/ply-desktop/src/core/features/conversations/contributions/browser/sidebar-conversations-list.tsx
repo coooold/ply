@@ -23,7 +23,6 @@ import type {
   ConversationManagerStore,
   ConversationStore,
 } from '@core/features/conversations/api/browser/conversation-manager';
-import { conversationTabKind } from '@core/features/conversations/api/browser/conversation-tab-kind';
 import { formatConversationTitleForDisplay } from '@core/features/conversations/api/browser/conversation-title-utils';
 import { getAcpChatResourceManager } from '@core/features/conversations/browser/acp/acp-chat-resource-manager';
 import { ConversationAgentIcon } from '@core/features/conversations/browser/conversation-agent-icon';
@@ -108,8 +107,7 @@ const ConversationRow = observer(function ConversationRow({
   const conversation = conversations.conversations.get(conversationId);
   const isSessionActive = conversations.isSessionActive(conversationId);
 
-  const tabKind = conversationTabKind(conversation?.data.type);
-  const { isActive, open: openConversation } = useTabSelection(tabKind, conversationId);
+  const { isActive, open: openConversation } = useTabSelection('acp-chat', conversationId);
 
   if (!conversation) return null;
   const displayTitle = formatConversationTitleForDisplay(
@@ -135,7 +133,7 @@ const ConversationRow = observer(function ConversationRow({
 
   const closeConversationTab = () => {
     for (const group of paneLayout.groups) {
-      const entry = group.pane.findSingleMountEntry(tabKind, conversationId);
+      const entry = group.pane.findSingleMountEntry('acp-chat', conversationId);
       if (entry) group.pane.closeTab(entry.tabId);
     }
   };
@@ -203,7 +201,6 @@ const ConversationRow = observer(function ConversationRow({
         >
           <ConversationAgentIcon
             providerId={conversation.data.providerId}
-            isAcp={conversation.data.type === 'acp'}
             size={16}
             className="size-4"
           />
@@ -258,19 +255,15 @@ const ConversationRow = observer(function ConversationRow({
           <Pencil className="size-4" />
           重命名
         </ContextMenu.Item>
-        {conversation.data.type === 'acp' && (
-          <>
-            <ContextMenu.Separator />
-            <ContextMenu.Item onClick={() => handleExport('parsed')}>
-              <Download className="size-4" />
-              导出对话记录
-            </ContextMenu.Item>
-            <ContextMenu.Item onClick={() => handleExport('raw')}>
-              <Download className="size-4" />
-              导出 ACP 原始日志
-            </ContextMenu.Item>
-          </>
-        )}
+        <ContextMenu.Separator />
+        <ContextMenu.Item onClick={() => handleExport('parsed')}>
+          <Download className="size-4" />
+          导出对话记录
+        </ContextMenu.Item>
+        <ContextMenu.Item onClick={() => handleExport('raw')}>
+          <Download className="size-4" />
+          导出 ACP 原始日志
+        </ContextMenu.Item>
         {isSessionActive && (
           <>
             <ContextMenu.Separator />
@@ -410,12 +403,11 @@ const SidebarConversationsListContent = observer(function SidebarConversationsLi
       taskId,
     }).then((outcome) => {
       if (!outcome.success) return;
-      const { conversationId, type } = outcome.data;
-      if (type === 'acp') {
-        paneLayout.open('acp-chat', { conversationId }, { preview: false });
-      } else {
-        paneLayout.open('conversation', { conversationId }, { preview: false });
-      }
+      paneLayout.open(
+        'acp-chat',
+        { conversationId: outcome.data.conversationId },
+        { preview: false }
+      );
     });
   };
 

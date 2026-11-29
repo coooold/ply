@@ -11,6 +11,25 @@ import { AcpRuntime } from './runtime';
 import type { AcpStartInput } from './types';
 
 describe('lazy ACP session restoration', () => {
+  it('leaves an unregistered provider’s intent on disk without exposing a live session', async () => {
+    const intents = createMemorySessionIntentStore();
+    await seedSuspendedIntent(
+      intents,
+      makeStartInput({ conversationId: 'legacy-conv', providerId: 'retired-agent' })
+    );
+    const snapshot = intents.snapshot();
+    const harness = makeAcpHarness({ intents });
+    const runtime = new AcpRuntime(harness.deps);
+
+    await runtime.reconcile();
+
+    expect(intents.snapshot()).toEqual(snapshot);
+    expect(runtime.manager.inspect().indexedSuspended).toEqual([]);
+    expect(peek(runtime.sessionsListLiveModel().states.list)).toEqual({});
+    expect(harness.children).toHaveLength(0);
+    await runtime.dispose();
+  });
+
   it('indexes suspended intents and projects their list rows without creating handles', async () => {
     const intents = createMemorySessionIntentStore();
     await seedSuspendedIntent(intents, makeStartInput({ conversationId: 'conv-one' }));

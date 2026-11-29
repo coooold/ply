@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { acpInputDecisionSchema } from '#runtimes/acp/api/models/input-requests';
 import { permissionDecisionSchema } from '#runtimes/acp/api/models/permissions';
 import { promptInputSchema, queuedPromptSchema } from '#runtimes/acp/api/models/prompt';
 import { transcriptTurnSchema } from '#runtimes/acp/api/models/turns';
@@ -58,6 +59,10 @@ export const setOptionResultSchema = z.object({
 export type AcpSetOptionResult = z.infer<typeof setOptionResultSchema>;
 export const resolvePermissionCommandSchema = permissionDecisionSchema.extend({
   conversationId: z.string(),
+});
+export const resolveInputRequestCommandSchema = acpInputDecisionSchema.extend({
+  conversationId: z.string(),
+  requestId: z.string(),
 });
 export const exportAcpTranscriptCommandSchema = z.object({ conversationId: z.string() });
 export const exportRawAcpLogCommandSchema = exportAcpTranscriptCommandSchema;

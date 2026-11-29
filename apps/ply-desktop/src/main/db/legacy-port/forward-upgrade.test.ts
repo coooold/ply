@@ -9,7 +9,7 @@ import { openFixture } from '@tooling/utils/db';
 import Database from 'better-sqlite3';
 import { eq, inArray } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { launchTuiConversation } from '@core/features/conversations/node/launch-tui-conversation';
+import { getConversationsForTask } from '@core/features/conversations/node/getConversationsForTask';
 import { ConversationBackfillService } from '@core/features/conversations/node/sync/conversation-backfill';
 import { TaskService } from '@core/features/tasks/api/node/task-service';
 import { WorkspaceRegistryBackfillService } from '@core/features/workspaces/node/sync/workspace-registry-backfill';
@@ -110,7 +110,7 @@ describe.each([
     expect(await state.get('status')).toBe('completed');
   }
 
-  it('registers and opens imported worktrees and resumes the original conversation', async () => {
+  it('registers imported worktrees without displaying the old terminal conversation', async () => {
     // Host registration may already have completed before the user starts an import.
     // New rows must still be registered before live observation resumes.
     fixture.db
@@ -142,9 +142,10 @@ describe.each([
       providerSessionId: resumeId,
     });
     await assertUsableImport();
+    expect(await getConversationsForTask(fixture.db, 'old-project', 'old-task')).toEqual([]);
   });
 
-  it('starts a separate conversation when the imported resume id is already taken', async () => {
+  it('does not reuse a conversation ID that already exists', async () => {
     fixture.db
       .insert(conversations)
       .values({
@@ -158,20 +159,9 @@ describe.each([
       .run();
     // The missing beta source preserves destination rows while importing v0 data.
     await importLegacy(['v0', 'v1-beta']);
-    const ensureSession = vi.fn(async () => ({ outcome: 'started' as const }));
-    await launchTuiConversation({
-      projectId: 'old-project',
-      taskId: 'old-task',
-      conversationId: 'old-conversation',
-      database: fixture.db,
-      taskSessions: { getTask: () => ({ conversations: { ensureSession } }) as never },
-    });
-    expect(ensureSession).toHaveBeenCalledWith(
-      expect.objectContaining({
-        mode: 'start',
-        conversation: expect.objectContaining({ id: 'old-conversation', sessionId: undefined }),
-      })
-    );
+    expect(
+      fixture.db.select().from(conversations).where(eq(conversations.id, 'old-conversation')).get()
+    ).toMatchObject({ providerSessionId: null });
     expect(
       fixture.db.select().from(conversations).where(eq(conversations.id, resumeId)).get()
     ).toMatchObject({ providerSessionId: resumeId, title: 'Existing Claude conversation' });
@@ -320,7 +310,6 @@ describe.each([
       providerSessionId: resumeId,
     });
 
-    const ensureSession = vi.fn(async () => ({ outcome: 'started' as const }));
     const registered = vi.fn();
     const service = new TaskService({
       db: fixture.db,
@@ -335,7 +324,7 @@ describe.each([
       creations: { pending: () => undefined },
       workspaceIdentity: createWorkspaceIdentityService({ db: fixture.db }),
       sessionLaunchContexts: { bind: vi.fn() },
-      createConversationProvider: () => ({ ensureSession }),
+      createConversationProvider: () => ({}),
     } as never);
     expect(await service.provisionWorkspace('old-task')).toMatchObject({
       success: true,
@@ -344,18 +333,5 @@ describe.each([
     expect(activateWorkspace).toHaveBeenCalledOnce();
     expect(createWorktree).not.toHaveBeenCalled();
     expect(registered).toHaveBeenCalledOnce();
-    await launchTuiConversation({
-      projectId: 'old-project',
-      taskId: 'old-task',
-      conversationId: resumeId,
-      database: fixture.db,
-      taskSessions: { getTask: () => ({ conversations: { ensureSession } }) as never },
-    });
-    expect(ensureSession).toHaveBeenCalledWith(
-      expect.objectContaining({
-        mode: 'resume',
-        conversation: expect.objectContaining({ sessionId: resumeId }),
-      })
-    );
   }
 });

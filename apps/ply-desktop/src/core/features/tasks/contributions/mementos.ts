@@ -1,8 +1,27 @@
 import { defineVersionedSchema } from '@ply/core/primitives/versioned-schema/api';
 import { gitFilePathSchema } from '@ply/core/runtimes/git/api';
+import { asAgentProviderId } from '@ply/plugins/agents/types';
 import { z } from 'zod';
 import { defineMemento } from '@core/primitives/mementos/api';
+import { appSubject } from '@core/primitives/subjects/api';
 import { taskSubject } from './subject';
+
+const taskCreationSchema = defineVersionedSchema()
+  .initial(
+    '1',
+    z.object({
+      version: z.literal('1'),
+      recentProviderId: z.string().min(1).transform(asAgentProviderId).optional(),
+    })
+  )
+  .build();
+
+export const taskCreationMemento = defineMemento({
+  id: 'tasks.creation',
+  subject: appSubject,
+  schema: taskCreationSchema,
+  default: { version: '1' as const },
+});
 
 export const terminalDrawerActiveItemSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('terminal'), id: z.string() }),
@@ -226,12 +245,6 @@ const browserSessionSchema = z.object({
 });
 
 export const tabDescriptorSchema = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('conversation'),
-    tabId: z.string(),
-    conversationId: z.string(),
-    isPreview: z.boolean(),
-  }),
   z.object({
     kind: z.literal('acp-chat'),
     tabId: z.string(),

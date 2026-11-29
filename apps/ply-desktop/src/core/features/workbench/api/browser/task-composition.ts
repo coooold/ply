@@ -1,6 +1,6 @@
 import { nativePathIdentityKey } from '@ply/core/primitives/path/api';
 import type { TerminalShellId } from '@ply/core/primitives/terminal-shell/api';
-import { computed, makeAutoObservable, observable, reaction, runInAction, when } from 'mobx';
+import { computed, makeAutoObservable, observable, reaction, runInAction } from 'mobx';
 import type { ConversationManagerStore } from '@core/features/conversations/api/browser/conversation-manager';
 import { EditorViewStore } from '@core/features/editor/api/browser/task-editor/stores/editor-view-store';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
@@ -41,7 +41,6 @@ import {
 } from '@core/features/tasks/contributions/mementos';
 import { taskSubject } from '@core/features/tasks/contributions/subject';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
-import { computeSeededGridDimensions } from '@core/features/terminals/api/browser/pty/seeded-grid-dimensions';
 import type { TerminalManagerStore } from '@core/features/terminals/api/browser/task-terminal/terminal-manager';
 import { TerminalTabViewStore } from '@core/features/terminals/api/browser/task-terminal/terminal-tab-view-store';
 import type { TaskTabContext } from '@core/features/workbench/api/browser/tabs/task-tab-context';
@@ -177,11 +176,6 @@ export class TaskComposition {
     this._disposers.push(
       getNavigation().attachParticipant(taskRef, new TaskNavigationParticipant(this.paneLayout))
     );
-    // Feed measured pane dimensions to conversation PTY spawns so the first
-    // spawn starts at the pane's real size instead of the backend default.
-    this._conversations.setInitialSizeResolver((conversationId) =>
-      resolveConversationInitialSize(this.paneLayout, conversationId)
-    );
     this.terminalTabs = new TerminalTabViewStore(
       this._terminalSelectionHandle,
       () => this._terminals
@@ -288,6 +282,10 @@ export class TaskComposition {
     return this._workspace;
   }
 
+  get isPaneHydrated(): boolean {
+    return this._paneHydrated;
+  }
+
   private async hydrateAndSeedPaneLayout(): Promise<void> {
     if (this._paneHydrated) return;
     await this._conversations.list.load();
@@ -303,11 +301,7 @@ export class TaskComposition {
     runInAction(() => {
       for (const [id, store] of this._conversations.conversations) {
         if (!store.isInitialConversation) continue;
-        if (store.data.type === 'acp') {
-          this.paneLayout.open('acp-chat', { conversationId: id }, { preview: false });
-        } else {
-          this.paneLayout.open('conversation', { conversationId: id }, { preview: false });
-        }
+        this.paneLayout.open('acp-chat', { conversationId: id }, { preview: false });
         return;
       }
     });
@@ -451,7 +445,6 @@ export class TaskComposition {
   }
 
   dispose(): void {
-    this._conversations.setInitialSizeResolver(null);
     this.suspend();
     this.releaseWorkspace();
     for (const dispose of this._disposers) dispose();
@@ -459,14 +452,6 @@ export class TaskComposition {
     this.terminalTabs.dispose();
     this.editorView.dispose();
     void this.space.release().catch((error: unknown) => getMementoClient().reportError(error));
-  }
-
-  activateLastTabOfKind(kind: 'conversation' | 'file' | 'diff' | 'browser' | 'terminal'): void {
-    const tabId = [...this.activePane.tabOrder]
-      .reverse()
-      .find((id) => this.activePane.entries.get(id)?.kind === kind);
-    if (!tabId) return;
-    this.activePane.setActiveTab(tabId);
   }
 
   revealWorkspaceFile(path: string): void {
@@ -508,37 +493,6 @@ export class TaskComposition {
   }
 }
 
-const INITIAL_SIZE_MEASUREMENT_TIMEOUT_MS = 150;
-
-/**
- * Waits briefly for the pane hosting the conversation tab (or the focused
- * pane) to report its first pixel measurement, then converts it to cols/rows
- * so the PTY can spawn at the pane's real size. Resolves null — leaving the
- * spawn on the backend's default size — when no measurement lands in time.
- */
-async function resolveConversationInitialSize(
-  paneLayout: TaskComposition['paneLayout'],
-  conversationId?: string
-): Promise<{ cols: number; rows: number } | null> {
-  // Yield one microtask: hydrate fires from inside the tab's initialize(),
-  // before the entry is registered on its pane, so an immediate scan would
-  // miss the tab and fall back to the focused pane.
-  await Promise.resolve();
-  const pane =
-    (conversationId
-      ? paneLayout.groups.find((group) => group.pane.hasOpenKey('conversation', conversationId))
-          ?.pane
-      : undefined) ?? paneLayout.focusedPane;
-  try {
-    await when(() => pane.dimensions !== null, { timeout: INITIAL_SIZE_MEASUREMENT_TIMEOUT_MS });
-  } catch {
-    return null;
-  }
-  const dimensions = pane.dimensions;
-  if (!dimensions) return null;
-  return computeSeededGridDimensions(dimensions.width, dimensions.height);
-}
-
 function sanitizeTerminalSelection(
   value: TaskTerminalSelectionState,
   terminalIds: ReadonlySet<string>
@@ -559,9 +513,7 @@ function sanitizePaneLayoutConversations(
 ): TaskPaneLayoutState {
   const groups = value.groups.map((group) => {
     const tabs = group.tabManager.tabs.filter(
-      (tab) =>
-        (tab.kind !== 'conversation' && tab.kind !== 'acp-chat') ||
-        conversationIds.has(tab.conversationId)
+      (tab) => tab.kind !== 'acp-chat' || conversationIds.has(tab.conversationId)
     );
     const activeTabId =
       group.tabManager.activeTabId && tabs.some((tab) => tab.tabId === group.tabManager.activeTabId)

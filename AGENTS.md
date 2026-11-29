@@ -5,6 +5,8 @@ agents in parallel. Each task is isolated in its own Git worktree and can run lo
 or over SSH, while the desktop app coordinates provider CLIs, ACP chat sessions,
 terminal sessions, issue and PR integrations, diff review, and release packaging.
 
+仅支持Mac M系列芯片
+
 ## Repository Structure
 
 This is a pnpm workspace monorepo. The Electron app lives in
@@ -255,6 +257,37 @@ pnpm run test
   packages. When adding a dependency, document why the existing stack is insufficient
   and check license/security posture before committing the lockfile change.
 
+## Parallel Development With Subagents
+
+Use the existing Codex subagent profiles with their configured models and reasoning
+efforts; do not override them per task. These profiles do not govern the ACP provider
+or model chosen inside the ply app.
+
+| Role | Model / reasoning | Assignment |
+| --- | --- | --- |
+| `evidence_explorer` | `gpt-6-luna` / high | Read-only investigation. Follow the CodeGraph rules above, trace calls, and report evidence or gaps with file references. |
+| `implementation_worker` | `gpt-6.2-sol` / medium | Implement the lead's agreed plan and add regression tests within an assigned write scope. |
+| `independent_reviewer` | `gpt-6.2-sol` / medium | Prepare acceptance checks early, then independently compare the original request, actual diff, and test results. |
+| `visual_operator` | `gpt-6.1-terra` / medium | Verify Electron UI flows and capture screenshots when the change warrants visual verification. |
+| `deep_reviewer` | `gpt-6.2-astra` / medium | Review high-stakes design decisions, conflicting evidence, or changes that alter key invariants. Do not substitute this for final acceptance. |
+
+- Plan for 2–10 subagents on development tasks, with at most 10 active at once,
+  excluding the lead. Pure consultations and changes without independently useful
+  assignments can use zero or one. Do not duplicate work or create filler tasks.
+- **Routine development (usually 2–3):** Pair an implementer with an independent
+  reviewer. Add an explorer when the affected boundaries are unclear. Run
+  investigation and acceptance-check preparation in parallel where practical;
+  confirm unclear boundaries before implementation and review the diff afterward.
+- **High-risk cross-layer work (usually 4–5):** Add a deep reviewer before
+  implementation if the change alters an ACP, PTY, SSH, database, or updater
+  invariant, the evidence conflicts, or a wrong decision would be costly to undo.
+  Working in a sensitive directory alone is not a reason to add one. Split
+  implementation only where write scopes do not overlap; give each shared Wire
+  contract a single write owner.
+- The lead owns task boundaries, dependencies, integration, and final verification.
+  If tools or independent work are limited, report the constraint and proceed with
+  the available parallelism.
+
 ## Agent Guardrails
 
 - Start with this file for repo-wide context and required commands.
@@ -262,6 +295,17 @@ pnpm run test
 - Prefer updating the smallest applicable `agents/` page over expanding this file.
 - If nested `AGENTS.md` files are added later, the closest file to the edited path wins.
 - Explicit user or maintainer instructions override this file.
+- **界面设计参照 VS Code 工作台。** 设计、实现或打磨 UI 前，先读
+  [UI 样式规范](agents/conventions/ui-styling.md)。项目规范优先于任何通用设计技能的建议。
+- **未经用户明确同意，不得增加产品功能层级。** 默认在现有页面、导航和操作流程内完成需求，
+  不得擅自把功能放进更深的子页面、子菜单或设置分类，也不得添加中转页面或额外操作步骤。
+- 如果确实需要增加层级，先说明为什么现有层级无法满足需求、哪条用户路径会变长，以及不增加层级的
+  备选方案；只有用户明确同意此次层级变更后才能实现。一般性的“优化”“重构”或“实现功能”不视为同意。
+  不改变用户可见层级或操作路径的内部代码重构不受此限制。
+- **未经用户明确同意，不得在 UI 中新增折叠交互或可见的边框线、分隔线（border-line）。**
+  默认保持内容直接可见，优先用留白、对齐和现有排版区分区域。默认展开的折叠面板也属于新增折叠；
+  用 CSS 边框、`<hr>` 或其他方式绘制的可见线条同样受限。确需新增时，先说明位置、用途和不新增的
+  备选方案，获得用户对该项变更的明确同意后再实现；一般性的“优化 UI”不视为同意。
 - Do not hand-edit numbered Drizzle migrations or `drizzle/meta/`.
 - Use `pnpm run db:generate` for new migrations, then update fixtures and migration tests.
 - Avoid editing `dist/`, `release/`, `out/`, `build/`, and generated package artifacts
@@ -318,6 +362,10 @@ pnpm run test
   when the change scope justifies it.
 
 ## Extensibility Hooks
+
+- **新增、修改、升级或禁用工作台插件，或改动插件协议、宿主能力和注册清单前，先读
+  [流程节点插件开发指引](agents/integrations/workflow-node-plugins.md)。** 节点实现只能调用
+  获准的宿主能力，不得直接操作数据库、工作树或进程；这套协议不同于 ACP Agent provider。
 
 - Agent provider plugins live in `packages/plugins/src/agents/impl/` and are registered
   in `packages/plugins/src/agents/registry.ts`.

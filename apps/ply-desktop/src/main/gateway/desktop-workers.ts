@@ -430,6 +430,11 @@ function startDesktopWorkersWithHost(
             userEnv: userShellEnv,
           },
           databasePath: join(app.getPath('userData'), 'workspace-registry.db'),
+          privateWorktreeRoot: join(
+            app.getPath('userData'),
+            'orchestration-intakes',
+            'private-integration'
+          ),
           attachmentsDir: join(app.getPath('userData'), 'acp-attachments'),
           watchIgnore: filesSettings.watcherExclude,
         })
@@ -449,6 +454,7 @@ function startDesktopWorkersWithHost(
           ...automationsWorkerSpec({
             executable: desktopWorkerPath('automations'),
             env: process.env,
+            providerIds: pluginRegistry.getAll().map(({ metadata }) => metadata.id),
             dependencies: {
               workspaceRegistry,
               // Creation admission is a desktop-mirror data check (ADR 0006): tombstones

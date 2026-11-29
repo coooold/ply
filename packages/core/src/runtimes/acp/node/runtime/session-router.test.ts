@@ -73,6 +73,7 @@ function targetSpy() {
   return {
     onSessionUpdate: vi.fn<SessionRouteTarget['onSessionUpdate']>(),
     onPermissionRequest: vi.fn<SessionRouteTarget['onPermissionRequest']>(),
+    onInputRequest: vi.fn<SessionRouteTarget['onInputRequest']>(),
     onCreateTerminal: vi.fn<SessionRouteTarget['onCreateTerminal']>(),
   };
 }

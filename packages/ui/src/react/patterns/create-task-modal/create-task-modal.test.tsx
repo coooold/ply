@@ -25,6 +25,20 @@ describe('CreateTaskModal', () => {
     });
   });
 
+  it('shows both agents inline and emits only a selection intent', () => {
+    const onIntent = vi.fn();
+    render(<CreateTaskModal state={createReadyCreateTaskState()} onIntent={onIntent} />);
+
+    expect(screen.queryByRole('combobox', { name: /Agent/i })).toBeNull();
+    expect(screen.getByRole('radio', { name: 'Claude Code' }).getAttribute('aria-checked')).toBe(
+      'true'
+    );
+    fireEvent.click(screen.getByText('Codex', { exact: true }));
+
+    expect(onIntent).toHaveBeenCalledWith({ type: 'run.agent-selected', agentId: 'codex' });
+    expect(onIntent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'overlay.changed' }));
+  });
+
   it('keeps the controlled Project combobox open', async () => {
     function Harness() {
       const [state, setState] = useState(createReadyCreateTaskState);

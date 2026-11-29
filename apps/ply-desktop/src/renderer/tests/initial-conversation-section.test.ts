@@ -1,4 +1,5 @@
 import { formatHostRef, hostRef, LOCAL_HOST_REF } from '@ply/core/primitives/host/api';
+import type { AgentProviderId } from '@ply/plugins/agents/types';
 import type { ChatComposerProps, PromptEditorRef } from '@ply/ui/react/components';
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
@@ -43,13 +44,13 @@ const mocks = vi.hoisted(() => ({
     setMentionPending: vi.fn(),
   },
   lastChatComposerProps: null as unknown,
+  agentSelector: vi.fn(() => null),
   updateAutomation: vi.fn(async () => {}),
   missingBranch: false,
   branchConflict: false,
   autoApproveKind: 'supported',
   providerId: 'claude',
   acpKind: 'supported',
-  preferredConversationType: 'pty' as 'acp' | 'pty',
   preferencesReady: true,
   preferences: { version: '1', entries: {} } as {
     version: string;
@@ -131,30 +132,6 @@ vi.mock('@core/features/conversations/api/browser/provider-preferences', async (
   };
 });
 
-vi.mock('@core/features/settings/api/browser/use-app-settings-key', async () => {
-  const { useSyncExternalStore } = await import('react');
-  const listeners = new Set<() => void>();
-  return {
-    useAppSettingsKey: () => ({
-      value: useSyncExternalStore(
-        (listener) => {
-          listeners.add(listener);
-          return () => {
-            listeners.delete(listener);
-          };
-        },
-        () => mocks.preferredConversationType
-      ),
-      isLoading: false,
-      isSaving: false,
-      updateAsync: async (value: 'acp' | 'pty') => {
-        mocks.preferredConversationType = value;
-        for (const listener of listeners) listener();
-      },
-    }),
-  };
-});
-
 vi.mock('@ply/ui/react/components', () => ({
   ChatComposer: (props: unknown) => {
     mocks.lastChatComposerProps = props;
@@ -186,7 +163,7 @@ vi.mock('@core/features/library/api/browser/prompts/use-prompt-library', () => (
 }));
 
 vi.mock('@core/features/agents/contributions/browser/agent-selector', () => ({
-  AgentSelector: () => null,
+  AgentSelector: mocks.agentSelector,
 }));
 
 vi.mock('@core/features/tasks/browser/create-task-modal/use-prompt-file-drop', () => ({
@@ -216,13 +193,26 @@ vi.mock('@core/primitives/logging/browser/logger', () => ({
   log: { warn: vi.fn() },
 }));
 
-vi.mock('@core/features/conversations/api/browser/use-effective-provider', () => ({
-  useEffectiveProvider: () => ({
-    providerId: mocks.providerId,
-    setProviderOverride: mocks.setProviderOverride,
-    createDisabled: false,
-  }),
-}));
+vi.mock('@core/features/conversations/api/browser/use-effective-provider', async () => {
+  const { useState } = await import('react');
+  return {
+    useEffectiveProvider: (
+      _connectionId: string | undefined,
+      _initialOverride: string | undefined,
+      options?: { requireExplicitProvider?: boolean }
+    ) => {
+      const [chosen, setChosen] = useState<AgentProviderId | null>(null);
+      return {
+        providerId: options?.requireExplicitProvider ? chosen : mocks.providerId,
+        setProviderOverride: (id: AgentProviderId | null) => {
+          mocks.setProviderOverride(id);
+          setChosen(id);
+        },
+        createDisabled: options?.requireExplicitProvider && chosen === null,
+      };
+    },
+  };
+});
 
 type InitialConversationOptions = Parameters<typeof useInitialConversationState>[2];
 
@@ -286,7 +276,6 @@ describe('useInitialConversationState', () => {
     mocks.preferences = { version: '1', entries: {} };
     mocks.providerId = 'claude';
     mocks.acpKind = 'supported';
-    mocks.preferredConversationType = 'pty';
     mocks.preferencesReady = true;
     mocks.missingBranch = false;
     mocks.branchConflict = false;
@@ -352,22 +341,7 @@ describe('useInitialConversationState', () => {
     expect(latestState?.prompt).toBe('Keep this automation prompt');
   });
 
-  it('persists the auto-approve preference', async () => {
-    await renderProbe('project-1');
-
-    await act(async () => {
-      latestState?.setAutoApprove(true);
-    });
-
-    await act(async () => root.unmount());
-    root = createRoot(container);
-    await renderProbe('project-2');
-
-    expect(latestState?.autoApprove).toBe(true);
-  });
-
   it('retains explicit chat settings when switching projects on the same host', async () => {
-    mocks.preferredConversationType = 'acp';
     await renderProbe('project-1');
     await act(async () => {
       latestState?.setOption('model', 'sonnet');
@@ -379,76 +353,6 @@ describe('useInitialConversationState', () => {
     mocks.getProjectSshConnectionId.mockReturnValue('remote-1');
     await renderProbe('project-3');
     expect(latestState?.options).toEqual({});
-  });
-
-  it('reflects active-chat preference changes immediately in an already-open creation form', async () => {
-    await renderProbe('project-1');
-    await act(async () => {
-      await patchProviderSettings(
-        { host: formatHostRef(LOCAL_HOST_REF), providerId: 'claude' },
-        {
-          transport: 'pty',
-          autoApprove: true,
-        }
-      );
-    });
-    expect(latestState?.autoApprove).toBe(true);
-    await act(async () => latestState?.setAutoApprove(false));
-    expect(latestState?.autoApprove).toBe(false);
-    await act(async () => {
-      await patchProviderSettings(
-        { host: formatHostRef(LOCAL_HOST_REF), providerId: 'claude' },
-        {
-          transport: 'acp',
-          options: { model: 'sonnet' },
-        }
-      );
-    });
-    expect(latestState?.autoApprove).toBe(false);
-    expect(Object.values(mocks.preferences.entries)[0]?.acp.options).toEqual({ model: 'sonnet' });
-  });
-
-  it('starts new scopes off and isolates hosts and transports', async () => {
-    await renderProbe('project-1');
-    expect(latestState?.autoApprove).toBe(false);
-    await act(async () => latestState?.setAutoApprove(true));
-    await act(async () => latestState?.setUseChatUi(true));
-    expect(latestState?.autoApprove).toBe(false);
-    await act(async () => latestState?.setAutoApprove(true));
-
-    mocks.getProjectSshConnectionId.mockReturnValue('remote-1');
-    await renderProbe('project-2');
-    expect(latestState?.autoApprove).toBe(false);
-    mocks.getProjectSshConnectionId.mockReturnValue(undefined);
-    await renderProbe('project-1');
-    expect(latestState?.autoApprove).toBe(false);
-    await act(async () => latestState?.setUseChatUi(false));
-    expect(latestState?.autoApprove).toBe(true);
-  });
-
-  it('ignores the retired global localStorage auto-approve preference', async () => {
-    dom.window.localStorage.setItem('initial-conversation:auto-approve-enabled', 'true');
-    await renderProbe('project-1');
-    expect(latestState?.autoApprove).toBe(false);
-  });
-
-  it('keeps new automation drafts independent and requires opt-in for each', async () => {
-    await renderProbe('project-1');
-    await act(async () => latestState?.setAutoApprove(true));
-    const preferences = mocks.preferences;
-    await act(async () => root.unmount());
-    root = createRoot(container);
-    const options = { launchSettings: { autoApprove: false, useChatUi: false } };
-    await renderProbe('project-1', options);
-    expect(latestState?.autoApprove).toBe(false);
-    await act(async () => latestState?.setAutoApprove(true));
-    expect(latestState?.autoApprove).toBe(true);
-    expect(mocks.preferences).toBe(preferences);
-    expect(dom.window.localStorage.getItem('initial-conversation:chat-ui-enabled')).toBeNull();
-    await act(async () => root.unmount());
-    root = createRoot(container);
-    await renderProbe('project-1', options);
-    expect(latestState?.autoApprove).toBe(false);
   });
 
   it('edits saved automation policy without changing interactive preferences', async () => {
@@ -703,6 +607,42 @@ describe('useInitialConversationState', () => {
     },
   };
 
+  it('does not autosave an automation with a removed agent until a replacement is picked', async () => {
+    const automation: Automation = {
+      ...scheduledAutomation,
+      conversationConfig: {
+        ...scheduledAutomation.conversationConfig!,
+        provider: 'qwen',
+        autoApprove: true,
+        model: 'old-model',
+        options: { model: 'old-model' },
+      },
+    };
+    mocks.updateAutomation.mockClear();
+    await act(async () => root.render(React.createElement(AutomationEditProbe, { automation })));
+
+    expect(latestAutomation?.provider).toBeNull();
+    expect(latestAutomation?.buildConversationConfig()).toBeNull();
+    expect(latestAutoSave?.saveError).toContain('qwen');
+    await act(async () => latestAutoSave?.handlePromptBlur());
+    expect(mocks.updateAutomation).not.toHaveBeenCalled();
+
+    await act(async () => latestAutomation?.initialConversation.setProvider('claude'));
+    expect(mocks.updateAutomation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        patch: expect.objectContaining({
+          conversationConfig: {
+            provider: 'claude',
+            prompt: 'Review changes',
+            type: 'acp',
+            options: {},
+            autoApprove: false,
+          },
+        }),
+      })
+    );
+  });
+
   it('saves only the schedule while the base branch is missing and says why', async () => {
     mocks.missingBranch = true;
     await act(async () =>
@@ -746,83 +686,23 @@ describe('useInitialConversationState', () => {
     );
   });
 
-  it('defaults chat UI off when the provider supports ACP', async () => {
+  it('locks interactive tasks to chat without inheriting terminal auto-approval', async () => {
+    await patchProviderSettings(
+      { host: formatHostRef(LOCAL_HOST_REF), providerId: 'claude' },
+      { transport: 'pty', autoApprove: true }
+    );
     await renderProbe('project-1');
-
-    expect(latestState?.useChatUi).toBe(false);
-  });
-
-  it('never exposes auto-approval for chat UI', async () => {
-    mocks.autoApproveKind = 'unsupported';
-    try {
-      await renderProbe('project-1');
-      await act(async () => latestState?.setAutoApprove(true));
-      expect(latestState?.autoApprove).toBe(false);
-
-      await act(async () => latestState?.setUseChatUi(true));
-      expect(latestState?.autoApprove).toBe(false);
-      await act(async () => latestState?.setAutoApprove(true));
-      expect(latestState?.autoApprove).toBe(false);
-
-      await act(async () => latestState?.setUseChatUi(false));
-      expect(latestState?.autoApprove).toBe(false);
-    } finally {
-      mocks.autoApproveKind = 'supported';
-    }
-  });
-
-  it('persists after the user enables chat UI', async () => {
-    await renderProbe('project-1');
-
-    await act(async () => {
-      latestState?.setUseChatUi(true);
-    });
-
-    expect(mocks.preferredConversationType).toBe('acp');
-
-    await act(async () => root.unmount());
-    root = createRoot(container);
-    await renderProbe('project-2');
-
-    expect(latestState?.useChatUi).toBe(true);
-  });
-
-  it('keeps the interface choice across providers and remote hosts without carrying provider settings', async () => {
-    await renderProbe('project-1');
-    await act(async () => latestState?.setAutoApprove(true));
-    await act(async () => latestState?.setUseChatUi(true));
-    mocks.providerId = 'codex';
-    mocks.getProjectSshConnectionId.mockReturnValue('remote-1');
-    await renderProbe('project-2');
-    expect(latestState?.useChatUi).toBe(true);
-    expect(latestState?.autoApprove).toBe(false);
-    expect(latestState?.options).toEqual({});
     await act(async () => latestState?.setUseChatUi(false));
-    mocks.providerId = 'claude';
-    mocks.getProjectSshConnectionId.mockReturnValue(undefined);
-    await renderProbe('project-1');
-    expect(latestState?.useChatUi).toBe(false);
-    expect(latestState?.autoApprove).toBe(true);
+
+    expect(latestState?.useChatUi).toBe(true);
+    expect(latestState?.initialPromptSupported).toBe(true);
+    expect(latestState?.autoApprove).toBe(false);
   });
 
-  it('falls back to TUI for unsupported providers without changing the remembered interface', async () => {
-    mocks.preferredConversationType = 'acp';
+  it('does not enable terminal prompt delivery when a provider does not support chat', async () => {
     mocks.acpKind = 'unsupported';
     await renderProbe('project-1');
-    expect(latestState?.useChatUi).toBe(false);
-    expect(mocks.preferredConversationType).toBe('acp');
-    mocks.acpKind = 'supported';
-    await renderProbe('project-2');
-    expect(latestState?.useChatUi).toBe(true);
-  });
-
-  it('keeps automation interface choices independent from the global preference', async () => {
-    mocks.preferredConversationType = 'acp';
-    await renderProbe('project-1', { launchSettings: { autoApprove: false, useChatUi: false } });
-    expect(latestState?.useChatUi).toBe(false);
-    await act(async () => latestState?.setUseChatUi(true));
-    await act(async () => latestState?.setUseChatUi(false));
-    expect(mocks.preferredConversationType).toBe('acp');
+    expect(latestState?.initialPromptSupported).toBe(false);
   });
 });
 
@@ -836,7 +716,6 @@ describe('InitialConversationField', () => {
     mocks.preferences = { version: '1', entries: {} };
     mocks.providerId = 'claude';
     mocks.acpKind = 'supported';
-    mocks.preferredConversationType = 'pty';
     mocks.editorText = '';
     mocks.lastChatComposerProps = null;
     mocks.getProjectSshConnectionId.mockReturnValue(undefined);
@@ -871,6 +750,16 @@ describe('InitialConversationField', () => {
     });
     await act(async () => {});
   }
+
+  it('does not render an interface switch in the task composer', async () => {
+    await renderField();
+
+    expect(mocks.agentSelector).toHaveBeenCalledWith(
+      expect.objectContaining({ trailingControl: null }),
+      undefined
+    );
+    expect(chatComposerProps().disabled).toBe(false);
+  });
 
   it('disables @ mention search while preserving slash commands and placeholder override', async () => {
     await renderField();

@@ -3,9 +3,10 @@ import { type TaskNameState } from '@core/features/tasks/api/browser/create-task
 
 interface TaskNameFieldProps {
   state: TaskNameState;
+  autoFocus?: boolean;
 }
 
-export function TaskNameField({ state }: TaskNameFieldProps) {
+export function TaskNameField({ state, autoFocus = true }: TaskNameFieldProps) {
   const { taskName, placeholder, handleTaskNameChange, showSlugHint } = state;
 
   return (
@@ -13,7 +14,7 @@ export function TaskNameField({ state }: TaskNameFieldProps) {
       <Input
         aria-label="任务名称"
         bare
-        autoFocus
+        autoFocus={autoFocus}
         value={taskName}
         placeholder={placeholder || '任务名称…'}
         className="px-0 text-lg!"

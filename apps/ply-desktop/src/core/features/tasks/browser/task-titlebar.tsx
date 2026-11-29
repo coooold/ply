@@ -25,7 +25,6 @@ import {
   projectDisplayName,
 } from '@core/features/projects/api/browser/stores/project-selectors';
 import { projectViewDef } from '@core/features/projects/contributions/views';
-import { OpenInMenu } from '@core/features/settings/contributions/browser/open-in-menu';
 import { useGitActions } from '@core/features/source-control/api/browser/use-git-actions';
 import { gitCheckoutStoreToken } from '@core/features/source-control/contributions/browser/workspace-store-tokens';
 import {
@@ -46,6 +45,7 @@ import { formatDiffLineCount } from '@core/primitives/formatting/browser/format-
 import { BoundShortcut } from '@core/primitives/keybindings/browser/shortcut';
 import { linkedIssueDisplayIdentifier, type LinkedIssue } from '@core/primitives/linked-issues/api';
 import { useNavigate } from '@core/primitives/navigation/browser/navigation-hooks';
+import { getNavigation } from '@core/primitives/navigation/browser/navigation-selectors';
 import { cn } from '@core/primitives/styling/browser/cn';
 import { ActivityBadge } from './components/activity-badge';
 import { AutomationRunPill } from './components/automation-run-pill';
@@ -64,6 +64,22 @@ export const TaskTitlebar = observer(function TaskTitlebar() {
   return <ActiveTaskTitlebar taskId={taskId} projectId={projectId} />;
 });
 
+function TaskProjectBreadcrumb({ projectId, name }: { projectId: string; name: string }) {
+  const { navigate } = useNavigate();
+  if (getNavigation().isViewLocked) {
+    return <span className="text-sm text-foreground-passive">{name}</span>;
+  }
+  return (
+    <button
+      type="button"
+      className="text-sm text-foreground-passive hover:text-foreground"
+      onClick={() => navigate(projectViewDef({ projectId }))}
+    >
+      {name}
+    </button>
+  );
+}
+
 const PendingTaskTitlebar = observer(function PendingTaskTitlebar({
   taskId,
   projectId,
@@ -72,22 +88,15 @@ const PendingTaskTitlebar = observer(function PendingTaskTitlebar({
   projectId: string;
 }) {
   const taskStore = getTaskStore(projectId, taskId);
-  const projectName = projectDisplayName(getProjectStore(projectId));
+  const projectName = projectDisplayName(getProjectStore(projectId)) ?? '项目';
   const name = taskDisplayName(taskStore);
-  const { navigate } = useNavigate();
 
   return (
     <Titlebar
       leftSlot={
         <div className="flex items-center gap-1 px-2 text-sm text-foreground-muted">
           <span className="flex items-center gap-1">
-            <button
-              type="button"
-              className="text-sm text-foreground-passive hover:text-foreground"
-              onClick={() => navigate(projectViewDef({ projectId }))}
-            >
-              {projectName}
-            </button>
+            <TaskProjectBreadcrumb projectId={projectId} name={projectName} />
             <span className="text-sm text-foreground-passive">/</span>
             {name}
           </span>
@@ -128,8 +137,7 @@ const ActiveTaskTitlebar = observer(function ActiveTaskTitlebar({
   const linesDeleted = gitCheckout.totalLinesDeleted;
   const hasDiffStats = linesAdded > 0 || linesDeleted > 0;
 
-  const projectName = projectDisplayName(getProjectStore(projectId));
-  const { navigate } = useNavigate();
+  const projectName = projectDisplayName(getProjectStore(projectId)) ?? '项目';
 
   if (!taskStore || !taskPayload) return null;
 
@@ -137,13 +145,7 @@ const ActiveTaskTitlebar = observer(function ActiveTaskTitlebar({
     <Titlebar
       leftSlot={
         <div className="flex items-center gap-1 px-2">
-          <button
-            type="button"
-            className="text-sm text-foreground-passive hover:text-foreground"
-            onClick={() => navigate(projectViewDef({ projectId }))}
-          >
-            {projectName}
-          </button>
+          <TaskProjectBreadcrumb projectId={projectId} name={projectName} />
           <span className="text-sm text-foreground-passive">/</span>
           <Popover.Root>
             <Tooltip.Root>
@@ -295,8 +297,6 @@ const ActiveTaskTitlebar = observer(function ActiveTaskTitlebar({
         <div className="flex items-center gap-2">
           <ActivityBadge projectId={projectId} taskId={taskId} />
           <PreviewServerPills />
-          <OpenInMenu path={workspace.path} className="h-7 bg-transparent" borderless />
-          <Separator orientation="vertical" className="h-5 self-center!" />
           <Tooltip.Root>
             <Tooltip.Trigger>
               <Toggle

@@ -40,3 +40,15 @@ export function createGitHubPackageConfig(
     win,
   };
 }
+
+export const FAST_BUILD_OUTPUT = 'release-fast';
+
+export function createLocalFastPackageConfig(baseConfig: Configuration): Configuration {
+  return {
+    ...baseConfig,
+    compression: 'normal',
+    directories: { ...baseConfig.directories, output: FAST_BUILD_OUTPUT },
+    // This DMG is for local installs, not an update asset.
+    dmg: { ...baseConfig.dmg, format: 'UDZO', writeUpdateInfo: false },
+  };
+}

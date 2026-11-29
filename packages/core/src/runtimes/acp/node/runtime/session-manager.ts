@@ -1,4 +1,5 @@
 import type {
+  CreateElicitationResponse,
   CreateTerminalRequest,
   CreateTerminalResponse,
   RequestPermissionRequest,
@@ -18,7 +19,9 @@ import type {
   AcpEditQueuedPromptError,
   AcpExportRawLogError,
   AcpExportTranscriptError,
+  AcpInputDecision,
   AcpTerminateError,
+  AcpResolveInputRequestError,
   AcpResolvePermissionError,
   AcpSendPromptError,
   AcpSetOptionError,
@@ -40,6 +43,7 @@ import type {
   AcpConnectionSource,
 } from '#runtimes/acp/node/connection/source';
 import type { AcpChatHistory, SessionCell } from '#runtimes/acp/node/session/cell';
+import type { SessionFormRequest } from '#runtimes/acp/node/session/input-request-broker';
 import {
   closedSessionState,
   createAcpSessionLiveHost,
@@ -125,6 +129,8 @@ export class SessionManager {
           this.handleSessionUpdate(conversationId, connection, params, event),
         onPermissionRequest: (conversationId, connection, params) =>
           this.handlePermissionRequest(conversationId, connection, params),
+        onInputRequest: (conversationId, connection, params) =>
+          this.handleInputRequest(conversationId, connection, params),
         onCreateTerminal: (conversationId, connection, params) =>
           this.handleCreateTerminal(conversationId, connection, params),
       },
@@ -185,6 +191,9 @@ export class SessionManager {
   }
 
   async attach(input: AcpStartInput): Promise<Result<{ sessionId: string | null }, AcpStartError>> {
+    if (!this.deps.agentHost.resolveAcp(input.providerId)) {
+      return acpErr.providerUnsupported(input.providerId);
+    }
     await this.retained.get(input.conversationId)?.waitForEviction();
     const existing = this.getOrRestoreHandle(input.conversationId);
     const entry =
@@ -210,6 +219,9 @@ export class SessionManager {
       AcpStartError
     >
   > {
+    if (!this.deps.agentHost.resolveAcp(input.providerId)) {
+      return acpErr.providerUnsupported(input.providerId);
+    }
     await this.retained.get(input.conversationId)?.waitForEviction();
     const existing = this.retained.get(input.conversationId);
     const restored = existing ? null : this.getOrRestoreHandle(input.conversationId);
@@ -502,6 +514,20 @@ export class SessionManager {
     return record ? record.cell.resolvePermission(requestId, optionId) : ok();
   }
 
+  resolveInputRequest(
+    conversationId: string,
+    requestId: string,
+    decision: AcpInputDecision
+  ): Result<void, AcpResolveInputRequestError> {
+    if (!this.retained.has(conversationId) && !this.suspendedIntents.has(conversationId))
+      return acpErr.conversationNotFound(conversationId);
+    const record = this.readyRecord(conversationId);
+    if (!record) return acpErr.invalidState('This input request is no longer pending.');
+    const result = record.cell.resolveInputRequest(requestId, decision);
+    if (result.success) this.lifecycle.recordInput(conversationId);
+    return result;
+  }
+
   async setOption(
     conversationId: string,
     configId: string,
@@ -643,6 +669,24 @@ export class SessionManager {
     return response;
   }
 
+  private handleInputRequest(
+    conversationId: string,
+    connection: AcpConnectionContext,
+    params: SessionFormRequest
+  ): Promise<CreateElicitationResponse> {
+    const record = this.readyRecord(conversationId);
+    if (
+      !record ||
+      record.processKey !== connection.key ||
+      record.processGeneration !== connection.generation ||
+      record.cell.acpSessionId !== params.sessionId
+    ) {
+      return Promise.resolve({ action: 'cancel' });
+    }
+    this.lifecycle.recordOutput(conversationId);
+    return record.cell.requestInput(params);
+  }
+
   private handleCreateTerminal(
     conversationId: string,
     connection: AcpConnectionContext,
@@ -753,6 +797,7 @@ export class SessionManager {
       busy:
         state.isGenerating ||
         state.pendingPermissions.length > 0 ||
+        Boolean(state.pendingInputRequests?.length) ||
         state.queuedPrompts.length > 0 ||
         state.backgroundAgentCount > 0,
     };
@@ -829,6 +874,7 @@ export class SessionManager {
     const parsed = persistedIntentV1Schema.safeParse(intent.payload);
     if (!parsed.success) return null;
     const { configured, presentation, providerId, cwd, sessionId } = parsed.data;
+    if (!this.deps.agentHost.resolveAcp(providerId)) return null;
     const descriptor: AcpStartInput = {
       conversationId: intent.conversationId,
       providerId,

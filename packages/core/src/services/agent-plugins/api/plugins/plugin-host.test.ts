@@ -258,7 +258,7 @@ describe('AgentPluginHost', () => {
     ]);
   });
 
-  it('passes the OrcaRouter API key from the host environment to spawned agents', async () => {
+  it('passes the OpenAI API key from the host environment to spawned agents', async () => {
     const buildSpawn = vi.fn(() => ({ command: 'test', args: [], cwd: '/work' }));
     const host = createHost(
       [
@@ -270,7 +270,7 @@ describe('AgentPluginHost', () => {
       async () => ({
         HOME: '/home/test',
         PATH: '/bin',
-        ORCAROUTER_API_KEY: 'sk-orca-test',
+        OPENAI_API_KEY: 'sk-openai-test',
       })
     );
 
@@ -282,7 +282,7 @@ describe('AgentPluginHost', () => {
       success: true,
       data: {
         env: expect.objectContaining({
-          ORCAROUTER_API_KEY: 'sk-orca-test',
+          OPENAI_API_KEY: 'sk-openai-test',
         }),
       },
     });

@@ -1,36 +1,6 @@
+import { Tooltip } from '@ply/ui/react/primitives';
 import * as React from 'react';
 import { cn } from '@core/primitives/styling/browser/cn';
-
-export const SidebarContainer = React.forwardRef<
-  HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
-  <div
-    ref={ref}
-    className={cn('group/sidebar relative z-50 flex flex-col text-sm text-foreground', className)}
-    {...props}
-  />
-));
-SidebarContainer.displayName = 'SidebarContainer';
-
-export const SidebarHeader = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
-  ({ className, ...props }, ref) => (
-    <div ref={ref} className={cn('flex flex-col gap-1 border-b-0', className)} {...props} />
-  )
-);
-SidebarHeader.displayName = 'SidebarHeader';
-
-export const SidebarContent = React.forwardRef<
-  HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
-  <div
-    ref={ref}
-    className={cn('flex flex-1 flex-col overflow-hidden text-sm text-muted-foreground', className)}
-    {...props}
-  />
-));
-SidebarContent.displayName = 'SidebarContent';
 
 export const SidebarGroup = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => (
@@ -38,25 +8,6 @@ export const SidebarGroup = React.forwardRef<HTMLDivElement, React.HTMLAttribute
   )
 );
 SidebarGroup.displayName = 'SidebarGroup';
-
-export const SidebarGroupContent = React.forwardRef<
-  HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn('grid gap-1', className)} {...props} />
-));
-SidebarGroupContent.displayName = 'SidebarGroupContent';
-
-export const SidebarFooter = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
-  ({ className, ...props }, ref) => (
-    <div
-      ref={ref}
-      className={cn('mt-auto flex flex-col border-t px-3 py-3', className)}
-      {...props}
-    />
-  )
-);
-SidebarFooter.displayName = 'SidebarFooter';
 
 export const SidebarMenu = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => <div ref={ref} className={cn('', className)} {...props} />
@@ -98,6 +49,52 @@ export const SidebarMenuButton = React.forwardRef<HTMLButtonElement, SidebarMenu
     />
   )
 );
+
+export function SidebarFooterButton({
+  children,
+  controls,
+  isActive,
+  label,
+  onClick,
+  opensDialog,
+  pressed,
+  shortcut,
+}: {
+  children: React.ReactNode;
+  controls?: string;
+  isActive?: boolean;
+  label: string;
+  onClick: () => void;
+  opensDialog?: boolean;
+  pressed?: boolean;
+  shortcut?: React.ReactNode;
+}) {
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger
+        render={
+          <SidebarMenuButton
+            type="button"
+            aria-label={label}
+            aria-controls={controls}
+            aria-haspopup={opensDialog ? 'dialog' : undefined}
+            aria-current={isActive ? 'page' : undefined}
+            aria-pressed={pressed}
+            isActive={pressed ?? isActive}
+            onClick={onClick}
+            className="size-8 shrink-0 justify-center p-0"
+          >
+            {children}
+          </SidebarMenuButton>
+        }
+      />
+      <Tooltip.Content>
+        {label}
+        {shortcut}
+      </Tooltip.Content>
+    </Tooltip.Root>
+  );
+}
 
 // Sidebar row labels use this as the named voice-control target. Primary
 // activation is handled by the parent row's click handler via bubbling.

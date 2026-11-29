@@ -97,7 +97,12 @@ import {
   type ProjectConfigHostDefaults,
 } from './project-config';
 import { listRepositoryWorktrees, observeWorkspaceGit } from './scan/observe-git';
-import { RegistryScanner, type RegistryScannerDeps, type ScanLanding } from './scan/scanner';
+import {
+  createPrivateWorktreeGuard,
+  RegistryScanner,
+  type RegistryScannerDeps,
+  type ScanLanding,
+} from './scan/scanner';
 import type { ScanRequest, ScanTarget } from './scan/scheduler';
 import {
   createScriptsPlaneRunner,
@@ -120,6 +125,7 @@ export type WorkspaceRegistryRuntimeOptions = {
   /** Owning-host filesystem identity semantics. Defaults from this worker's platform. */
   pathProfile?: PathProfile;
   env?: EnvSource;
+  privateWorktreeRoot?: string;
   clock?: Clock;
   logger?: Logger;
   /** Test seam for hosts without git; production always inspects the real filesystem. */
@@ -235,10 +241,12 @@ export class WorkspaceRegistryRuntime {
    * runtime's re-validated {@link ScanLanding} implementation.
    */
   readonly scanner: RegistryScanner;
+  private readonly isPrivateWorktree: (path: string) => Promise<boolean>;
 
   constructor(options: WorkspaceRegistryRuntimeOptions) {
     const env = options.env ?? (async () => process.env);
     this.clock = options.clock ?? systemClock;
+    this.isPrivateWorktree = createPrivateWorktreeGuard(options.privateWorktreeRoot);
     this.logger = options.logger ?? noopLogger;
     this.usage = new WorkspaceUsageCache({ clock: this.clock });
     this.inspector = options.inspector ?? ((path) => inspectWorkspacePath(path, env));
@@ -451,6 +459,7 @@ export class WorkspaceRegistryRuntime {
       git: this.gitContext,
       clock: this.clock,
       logger: this.logger,
+      isPrivateWorktree: this.isPrivateWorktree,
     };
     this.scanner =
       options.createScanner?.(landing, scannerDeps) ?? new RegistryScanner(landing, scannerDeps);
@@ -746,6 +755,13 @@ export class WorkspaceRegistryRuntime {
   async createWorktree(
     input: CreateWorktreeInput
   ): Promise<Result<WorkspaceRecord, CreateWorktreeError>> {
+    if (await this.isPrivateWorktree(path.resolve(input.path))) {
+      return err({
+        type: 'stage-failed',
+        stage: 'inspect',
+        message: 'Path is reserved by the host.',
+      });
+    }
     for (;;) {
       const admission = await this.enqueue(() => this.admitWorktreeCreation(input));
       if ('run' in admission) return await admission.run;
@@ -1148,6 +1164,13 @@ export class WorkspaceRegistryRuntime {
       return err({ type: 'path-not-found', path: input.path });
     }
 
+    if (await this.isPrivateWorktree(canonical)) {
+      return err({
+        type: 'inspect-failed',
+        path: canonical,
+        message: 'Path is reserved by the host.',
+      });
+    }
     const existing = this.store.get(input.workspaceId);
     if (existing) {
       if (this.store.pathsEqual(existing.path, canonical)) {
@@ -1698,6 +1721,7 @@ export class WorkspaceRegistryRuntime {
 
   /** Adoption landing; false when the id or path got claimed while the scan observed. */
   private async applyAdoption(adopted: DurableWorkspaceRecord): Promise<boolean> {
+    if (await this.isPrivateWorktree(adopted.path)) return false;
     if (this.store.get(adopted.id) || this.store.getByPath(adopted.path)) return false;
     await this.refreshConfig(adopted.id, adopted.path);
     const accepted = await this.enqueue(() => {

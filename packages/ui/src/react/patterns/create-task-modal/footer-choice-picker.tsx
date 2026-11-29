@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react';
-import type { ReactNode, RefObject } from 'react';
+import type { RefObject } from 'react';
 import { Select } from '../../primitives/select';
 import type {
   CreateTaskChoice,
@@ -18,7 +18,6 @@ import * as styles from './create-task-modal.css';
 
 export function FooterChoicePicker<T extends CreateTaskOptionLike>({
   label,
-  icon,
   overlay,
   open,
   state,
@@ -32,8 +31,7 @@ export function FooterChoicePicker<T extends CreateTaskOptionLike>({
   onIntent,
 }: {
   label: string;
-  icon?: ReactNode;
-  overlay: 'agent' | 'model' | 'effort';
+  overlay: 'model' | 'effort';
   open: boolean;
   state: CreateTaskSearchChoice<T> | CreateTaskChoice<T>;
   triggerRef: RefObject<HTMLButtonElement | null>;
@@ -108,7 +106,6 @@ export function FooterChoicePicker<T extends CreateTaskOptionLike>({
       getDescription={getDescription}
       renderTrigger={(current) => (
         <>
-          {icon}
           <span className={styles.selectorText}>{current ? getLabel(current) : label}</span>
           <ChevronDown />
         </>

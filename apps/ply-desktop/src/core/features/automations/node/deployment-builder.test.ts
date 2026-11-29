@@ -83,6 +83,17 @@ beforeEach(() => {
   mocks.resolveWorkspace.mockResolvedValue(null);
 });
 describe('buildAutomationDeployment', () => {
+  it('requires an explicit replacement before deploying a definition with a removed agent', async () => {
+    const automation = automationFixture();
+    automation.conversationConfig!.provider = 'opencode';
+    await expect(buildAutomationDeployment(dependencies, automation)).resolves.toMatchObject({
+      success: false,
+      error: { type: 'invalid-definition', reason: 'conversation_config_provider_unsupported' },
+    });
+    expect(mocks.getProjectById).not.toHaveBeenCalled();
+    expect(automation.conversationConfig!.provider).toBe('opencode');
+  });
+
   it('captures worktree, project, schedule, and ACP session settings', async () => {
     mocks.rows.push([
       {

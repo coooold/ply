@@ -67,17 +67,32 @@ describe('TaskViewStore selection', () => {
 });
 
 describe('ProjectViewStore memento state', () => {
+  it('keeps opened files project-local and ignores a close for a previously opened file', () => {
+    const first = new ProjectViewStore(createHandle());
+    const second = new ProjectViewStore(createHandle());
+    first.openFile('/first/README.md');
+    second.openFile('/second/README.md');
+    first.openFile('/first/CHANGELOG.md');
+    first.closeFile('/first/README.md');
+
+    expect(first.openedFilePath).toBe('/first/CHANGELOG.md');
+    expect(second.openedFilePath).toBe('/second/README.md');
+
+    first.closeFile('/first/CHANGELOG.md');
+    expect(first.openedFilePath).toBeNull();
+    expect(second.openedFilePath).toBe('/second/README.md');
+  });
+
   it('writes project view fields through the handle', () => {
     const handle = createHandle();
     const store = new ProjectViewStore(handle);
 
-    store.setProjectView('settings');
     store.taskView.setTab('archived');
     store.taskView.setSortBy('unread');
     store.setSelectedIssueProvider('github');
 
     expect(handle.value).toMatchObject({
-      activeView: 'settings',
+      activeView: 'tasks',
       taskViewTab: 'archived',
       taskSortBy: 'unread',
       selectedIssueProvider: 'github',

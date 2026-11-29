@@ -53,7 +53,7 @@ function ConversationPaletteProviderRow({
   const conversation = conversationRegistry.get(item.taskId)?.conversations.get(item.id);
   const handleSelect = () => {
     getTaskComposition(item.projectId, item.taskId)?.paneLayout.open(
-      'conversation',
+      'acp-chat',
       { conversationId: item.id },
       { preview: false }
     );

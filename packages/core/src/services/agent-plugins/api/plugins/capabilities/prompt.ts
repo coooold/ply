@@ -7,11 +7,10 @@ export type CommandContext = {
   autoApprove: boolean;
   initialPrompt?: string;
   /** ply conversation UUID — used as the session token for providers that track their
-   * own session across the emdash lifetime (e.g. claude --session-id, opencode --session). */
+   * own session across the emdash lifetime (e.g. Claude --session-id). */
   sessionId?: string;
   /** Provider-native session identifier stored by the agent classifier. When present, used
-   * for resume on providers that generate their own session IDs (e.g. grok, copilot, kimi,
-   * codex, droid). Undefined means the provider has not yet emitted a session ID. */
+   * for resume on providers that generate their own session IDs (e.g. Codex). Undefined means the provider has not yet emitted a session ID. */
   providerSessionId?: string;
   isResuming?: boolean;
   model: string;

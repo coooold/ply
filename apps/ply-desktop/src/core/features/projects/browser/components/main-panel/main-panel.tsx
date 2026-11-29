@@ -2,19 +2,24 @@ import { Button } from '@ply/ui/react/primitives';
 import { Loader2, TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import type { ReactNode } from 'react';
+import { DirectoryFileEditor } from '@core/features/editor/contributions/browser/directory-file-editor';
 import { isUnregisteredProject } from '@core/features/projects/api/browser/stores/project';
 import type { ProjectContextError } from '@core/features/projects/api/browser/stores/project-context';
 import {
+  asAvailableProject,
   getProjectManagerStore,
   getProjectStore,
   projectDisplayName,
   projectViewKind,
 } from '@core/features/projects/api/browser/stores/project-selectors';
+import { projectLiveActionDisabledReason } from '@core/features/projects/browser/project-availability-presentation';
 import { ProjectAvailabilityBoundary } from '@core/features/projects/contributions/browser/project-availability-boundary';
 import { useConfirmDeleteProject } from '@core/features/projects/contributions/browser/use-confirm-delete-project';
+import { projectViewStoreToken } from '@core/features/projects/contributions/project-stores';
 import { projectViewDef } from '@core/features/projects/contributions/views';
 import { BorderlessTitlebar } from '@core/features/workbench/contributions/browser/BorderlessTitlebar';
 import { useCurrentViewParams } from '@core/primitives/navigation/browser/navigation-hooks';
+import { cn } from '@core/primitives/styling/browser/cn';
 import { ProjectErrorDetails } from '../project-error-details';
 import { ActiveProject } from './active-project';
 import { PendingProjectStatus } from './pending-project';
@@ -23,7 +28,6 @@ import { ProjectHeader } from './project-header';
 export function ProjectMainPanel() {
   return (
     <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-      <BorderlessTitlebar />
       <ProjectMainPanelContent />
     </div>
   );
@@ -38,71 +42,118 @@ const ProjectMainPanelContent = observer(function ProjectMainPanelContent() {
   const displayName = projectDisplayName(store) ?? '此项目';
   const confirmDeleteProject = useConfirmDeleteProject();
 
-  if (kind === 'creating' && store && isUnregisteredProject(store)) {
-    return <PendingProjectStatus project={store} />;
-  }
-
-  if (kind === 'legacy-ssh') {
-    return (
-      <ProjectPageShell projectId={projectId}>
-        <ProjectAvailabilityBoundary projectId={projectId} layout="inline" />
-      </ProjectPageShell>
-    );
-  }
-
-  if (kind === 'hydrating') {
-    return (
-      <ProjectPageShell projectId={projectId}>
-        <ProjectContextHydratingPanel />
-      </ProjectPageShell>
-    );
-  }
-
-  if (kind === 'context_error' && store?.context?.kind === 'failed') {
-    return (
-      <ProjectPageShell projectId={projectId}>
-        <ProjectContextErrorPanel
-          error={store.context.error}
-          onRemove={() => {
-            void confirmDeleteProject({ projectId, projectLabel: displayName });
-          }}
-          onRetry={() => {
-            void getProjectManagerStore().hydrateProjectContext(projectId);
-          }}
-        />
-      </ProjectPageShell>
-    );
-  }
-
   if (kind !== 'ready') {
-    return <div className="flex flex-1 items-center justify-center text-foreground-muted" />;
+    let fallback: ReactNode;
+    if (kind === 'creating' && store && isUnregisteredProject(store)) {
+      fallback = <PendingProjectStatus project={store} />;
+    } else if (kind === 'legacy-ssh') {
+      fallback = (
+        <ProjectPageShell projectId={projectId}>
+          <ProjectAvailabilityBoundary projectId={projectId} layout="inline" />
+        </ProjectPageShell>
+      );
+    } else if (kind === 'hydrating') {
+      fallback = (
+        <ProjectPageShell projectId={projectId}>
+          <ProjectContextHydratingPanel />
+        </ProjectPageShell>
+      );
+    } else if (kind === 'context_error' && store?.context?.kind === 'failed') {
+      fallback = (
+        <ProjectPageShell projectId={projectId}>
+          <ProjectContextErrorPanel
+            error={store.context.error}
+            onRemove={() => {
+              void confirmDeleteProject({ projectId, projectLabel: displayName });
+            }}
+            onRetry={() => {
+              void getProjectManagerStore().hydrateProjectContext(projectId);
+            }}
+          />
+        </ProjectPageShell>
+      );
+    } else {
+      fallback = <div className="flex flex-1 items-center justify-center text-foreground-muted" />;
+    }
+    return (
+      <>
+        <BorderlessTitlebar />
+        {fallback}
+      </>
+    );
+  }
+
+  const context = asAvailableProject(store);
+  if (context?.project.type === 'local') {
+    const view = context.get(projectViewStoreToken);
+    const filePath = view.openedFilePath;
+    if (filePath) {
+      return (
+        <>
+          <BorderlessTitlebar inFlow />
+          <DirectoryFileEditor
+            key={JSON.stringify([projectId, context.project.path, filePath])}
+            rootPath={context.project.path}
+            path={filePath}
+            unavailableReason={projectLiveActionDisabledReason({
+              host: { kind: 'local' },
+              state: context.host.state,
+            })}
+            onClose={() => view.closeFile(filePath)}
+          />
+        </>
+      );
+    }
   }
 
   return (
-    <ProjectPageShell projectId={projectId}>
-      <ProjectAvailabilityBoundary projectId={projectId} layout="inline">
-        <ActiveProject />
-      </ProjectAvailabilityBoundary>
-    </ProjectPageShell>
+    <ActiveProject
+      renderPage={(content, repositoryHeader) => (
+        <>
+          <BorderlessTitlebar inFlow>
+            {repositoryHeader && (
+              <section aria-label="仓库概览" className="min-w-0 flex-1">
+                {repositoryHeader}
+              </section>
+            )}
+          </BorderlessTitlebar>
+          <ProjectPageShell projectId={projectId} titlebarInFlow>
+            <ProjectAvailabilityBoundary projectId={projectId} layout="inline">
+              {content}
+            </ProjectAvailabilityBoundary>
+          </ProjectPageShell>
+        </>
+      )}
+    />
   );
 });
 
 export function ProjectPageShell({
   children,
   projectId,
+  titlebarInFlow = false,
 }: {
   children: ReactNode;
   projectId: string;
+  titlebarInFlow?: boolean;
 }) {
   return (
     <div
       data-project-page-scroll
-      className="flex h-full min-h-0 w-full flex-1 flex-col overflow-x-hidden overflow-y-auto"
+      className={cn(
+        '@container/project flex min-h-0 w-full flex-1 flex-col overflow-x-hidden overflow-y-auto',
+        !titlebarInFlow && 'h-full'
+      )}
     >
-      <div className="flex min-h-full w-full px-8 py-10">
+      <div
+        className={cn(
+          'flex min-h-full w-full px-4 pb-4 @xl/project:px-6 @3xl/project:px-8',
+          titlebarInFlow ? 'pt-4' : 'pt-10'
+        )}
+      >
         <div
           data-project-page-content
-          className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col gap-6"
+          className="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-4"
         >
           <ProjectHeader projectId={projectId} />
           {children}

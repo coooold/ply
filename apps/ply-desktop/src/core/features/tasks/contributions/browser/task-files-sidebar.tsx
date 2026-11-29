@@ -17,10 +17,7 @@ const ReadyTaskFilesSidebar = observer(function ReadyTaskFilesSidebar() {
   const taskView = useTaskComposition();
   const workspace = useWorkspace();
   return (
-    <section
-      aria-label="任务文件"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-border"
-    >
+    <section aria-label="任务文件" className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <taskTabView.TabLayoutProvider layout={taskView.paneLayout}>
         {/* Reset transient search, selection and clipboard when the active worktree changes. */}
         <EditorFileTree key={`${taskView.taskId}:${workspace.workspaceId}:${workspace.path}`} />

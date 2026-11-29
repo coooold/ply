@@ -4,6 +4,7 @@ import type {
   McpProvidersResponse,
   McpServer,
 } from '@ply/core/primitives/mcp/api';
+import { isSupportedAgentProviderId } from '@ply/plugins/agents/types';
 import { Button, Field, Input, MicroLabel, Select, Sheet } from '@ply/ui/react/primitives';
 import { useForm } from '@tanstack/react-form';
 import { Trash2 } from 'lucide-react';
@@ -106,6 +107,7 @@ const McpDrawerContent: React.FC<McpDrawerContentProps> = ({
 
   const initial = getInitialState(mode);
   const [saving, setSaving] = useState(false);
+  const selectedProviders: string[] = initial.providers.filter(isSupportedAgentProviderId);
 
   const form = useForm({
     defaultValues: {
@@ -116,7 +118,7 @@ const McpDrawerContent: React.FC<McpDrawerContentProps> = ({
       url: initial.url,
       envEntries: toKV(initial.env),
       headerEntries: toKV(initial.headers),
-      selectedProviders: initial.providers,
+      selectedProviders,
       enabled: initial.enabled,
       cwd: initial.cwd,
       timeout: initial.timeout,

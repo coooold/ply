@@ -48,8 +48,8 @@ export class EditorViewStore {
    */
   pendingConflictPath: string | null = null;
 
-  /** Monotonic signal used by the task-level search command to focus the sidebar input. */
-  fileSearchFocusRequest = 0;
+  /** One-shot focus intent, retained while the Files tool window is hidden. */
+  fileSearchFocusRequest = false;
 
   /** One-shot presentation request consumed by the file tree after Runtime reveal settles. */
   revealFileRequest: RevealFileRequest | null = null;
@@ -90,6 +90,7 @@ export class EditorViewStore {
       files: observable.ref,
       expandedPaths: computed.struct,
       requestFileSearchFocus: action,
+      consumeFileSearchFocus: action,
       consumeRevealFileRequest: action,
       treeHandle: false,
     });
@@ -100,7 +101,11 @@ export class EditorViewStore {
   }
 
   requestFileSearchFocus(): void {
-    this.fileSearchFocusRequest += 1;
+    this.fileSearchFocusRequest = true;
+  }
+
+  consumeFileSearchFocus(): void {
+    this.fileSearchFocusRequest = false;
   }
 
   async revealFile(path: string): Promise<void> {

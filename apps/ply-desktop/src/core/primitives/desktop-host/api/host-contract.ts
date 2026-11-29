@@ -1,9 +1,7 @@
-import { hostFileRefSchema } from '@ply/core/primitives/path/api';
 import { defineContract, eventStream, procedure } from '@ply/wire/rpc';
 import { z } from 'zod';
 import type { TabNavigationDirection } from '@core/primitives/keybindings/api';
-import { appDetectionStatusSchema } from '@core/primitives/open-in-apps/api/app-detection';
-import type { OpenInAppId } from '@core/primitives/open-in-apps/api/open-in-apps';
+import { taskWindowTargetSchema } from './task-window';
 
 /**
  * The members of node's `process.platform` union, spelled out so this
@@ -79,14 +77,6 @@ export const desktopHostContract = defineContract({
     input: z.object({ url: z.string() }),
     output: z.custom<ActionResult>(),
   }),
-  openPath: procedure({
-    input: z.object({ ref: hostFileRefSchema }),
-    output: z.custom<ActionResult>(),
-  }),
-  showWorkspaceItemInFolder: procedure({
-    input: z.object({ workspaceId: z.string(), relativePath: z.string() }),
-    output: z.custom<ActionResult>(),
-  }),
   clipboardWriteText: procedure({
     input: z.object({ text: z.string() }),
     output: z.custom<ActionResult>(),
@@ -130,19 +120,6 @@ export const desktopHostContract = defineContract({
   }),
   ackShutdownFlush: procedure({ input: z.void(), output: z.void() }),
   shutdownReady: procedure({ input: z.void(), output: z.void() }),
-  openIn: procedure({
-    input: z.object({
-      app: z.custom<OpenInAppId>(),
-      path: z.string(),
-      isRemote: z.boolean().optional(),
-      sshConnectionId: z.string().nullable().optional(),
-    }),
-    output: z.custom<ActionResult>(),
-  }),
-  checkInstalledApps: procedure({
-    input: z.void(),
-    output: z.record(z.string(), appDetectionStatusSchema),
-  }),
   listInstalledFonts: procedure({
     input: z.object({ refresh: z.boolean().optional() }),
     output: z.custom<{ success: boolean; fonts: string[]; cached: boolean; error?: string }>(),
@@ -163,6 +140,7 @@ export const desktopHostContract = defineContract({
     input: z.object({ filePath: z.string() }),
     output: z.custom<ActionResult & { dataUrl?: string }>(),
   }),
+  openTaskWindow: procedure({ input: taskWindowTargetSchema, output: z.custom<ActionResult>() }),
   minimizeWindow: procedure({ input: z.void(), output: z.custom<ActionResult>() }),
   toggleMaximizeWindow: procedure({ input: z.void(), output: z.custom<ActionResult>() }),
   closeWindow: procedure({ input: z.void(), output: z.custom<ActionResult>() }),

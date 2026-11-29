@@ -47,6 +47,8 @@ export interface PageSidebarMenuProps {
    * Default: false.
    */
   draggable?: boolean;
+  /** Match the height of the nearest size query container instead of the viewport. */
+  fitContainer?: boolean;
   className?: string;
   header?: React.ReactNode;
   footer?: React.ReactNode;
@@ -79,6 +81,7 @@ function PageSidebarMenu({
   activeId,
   onSelect,
   draggable = false,
+  fitContainer = false,
   className,
   header,
   footer,
@@ -89,7 +92,11 @@ function PageSidebarMenu({
   const wrapperStyle: React.CSSProperties & CSSExtra = draggable ? { WebkitAppRegion: 'drag' } : {};
 
   return (
-    <div className={cx(styles.wrapper, className)} style={wrapperStyle}>
+    <div
+      className={cx(styles.wrapper, className)}
+      data-fit-container={fitContainer ? '' : undefined}
+      style={wrapperStyle}
+    >
       {header && <div className={styles.header}>{header}</div>}
       <nav className={styles.nav}>
         {items.length === 0 && emptyMessage && (

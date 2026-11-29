@@ -1,5 +1,6 @@
 import { toast } from '@ply/ui/react/primitives';
-import { useLayoutEffect, type ReactNode } from 'react';
+import { reaction } from 'mobx';
+import { useEffectEvent, useLayoutEffect, type ReactNode } from 'react';
 import { browserControlsRegistry } from '@core/features/browser/api/browser/browser-controls-registry';
 import type { BrowserTabResource } from '@core/features/browser/api/browser/browser-tab-resource';
 import {
@@ -19,6 +20,7 @@ import { taskViewScope } from '@core/features/tasks/contributions/scopes';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
 import { getTaskComposition } from '@core/features/workbench/api/browser/task-composition-selectors';
 import { getSidebarStore } from '@core/features/workbench/contributions/browser/app-stores';
+import { useWorkspaceLayoutContext } from '@core/features/workbench/contributions/browser/layout-provider';
 import { openModal } from '@core/manifests/browser/modal-api';
 import { normalizeBrowserUrl } from '@core/primitives/browser/api';
 import { openExternal } from '@core/primitives/desktop-host/browser/host-client';
@@ -61,9 +63,9 @@ async function createConversation(params: TaskScopeParams, target?: 'right'): Pr
   const outcome = await openModal('createConversationModal', params);
   if (!outcome.success) return;
   const taskView = getTaskComposition(params.projectId, params.taskId);
-  const { conversationId, type } = outcome.data;
+  const { conversationId } = outcome.data;
   taskView?.paneLayout.open(
-    type === 'acp' ? 'acp-chat' : 'conversation',
+    'acp-chat',
     { conversationId },
     target ? { preview: false, target } : { preview: false }
   );
@@ -391,5 +393,32 @@ export function TaskScope({
   }, [instance]);
 
   if (!instance) return null;
-  return <ViewScopeInstanceProvider instance={instance}>{children}</ViewScopeInstanceProvider>;
+  return (
+    <ViewScopeInstanceProvider instance={instance}>
+      <FileToolWindowRequests projectId={projectId} taskId={taskId} />
+      {children}
+    </ViewScopeInstanceProvider>
+  );
+}
+
+// The file tree can be unmounted while another tool is active. Route pending
+// search/reveal requests from the active task before the tree consumes them.
+function FileToolWindowRequests({ projectId, taskId }: TaskScopeParams) {
+  const { showLeftToolWindow } = useWorkspaceLayoutContext();
+  const showFiles = useEffectEvent(() => showLeftToolWindow('files'));
+  useLayoutEffect(
+    () =>
+      reaction(
+        () => {
+          const editor = getTaskComposition(projectId, taskId)?.editorView;
+          return !!editor && (editor.fileSearchFocusRequest || editor.revealFileRequest !== null);
+        },
+        (pending) => {
+          if (pending) showFiles();
+        },
+        { fireImmediately: true }
+      ),
+    [projectId, taskId]
+  );
+  return null;
 }

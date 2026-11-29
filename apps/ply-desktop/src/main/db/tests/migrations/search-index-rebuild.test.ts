@@ -94,6 +94,7 @@ describe('palette search index rebuild', () => {
       .insert(conversations)
       .values({
         id: 'conversation-1',
+        type: 'acp',
         projectId: 'project-1',
         taskId: 'task-1',
         title: 'Triage Gamma',

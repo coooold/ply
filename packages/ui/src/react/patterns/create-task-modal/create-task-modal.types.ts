@@ -61,7 +61,6 @@ export type CreateTaskOverlay =
       nested: 'none' | 'source-branch' | 'existing-workspace';
     }
   | { kind: 'saved-prompts' }
-  | { kind: 'agent' }
   | { kind: 'model' }
   | { kind: 'effort' };
 
@@ -390,7 +389,6 @@ export interface CreateTaskAgentOption {
   id: string;
   label: string;
   description: string | null;
-  group: 'installed' | 'not-installed';
   artwork?: ReactNode;
   availability: CreateTaskOptionAvailability;
 }
@@ -422,7 +420,7 @@ export interface CreateTaskInterfaceState {
 }
 
 export interface CreateTaskRunState {
-  agent: CreateTaskSearchChoice<CreateTaskAgentOption>;
+  agent: CreateTaskChoice<CreateTaskAgentOption>;
   model: CreateTaskSearchChoice<CreateTaskModelOption>;
   effort: CreateTaskChoice<CreateTaskEffortOption>;
   autoApprove: CreateTaskCapabilityToggle;
@@ -555,7 +553,6 @@ export type CreateTaskModalIntent =
       wasTruncated: boolean;
     }
   | { type: 'task-name.generation-retry-requested' }
-  | { type: 'run.agent-query-changed'; query: string }
   | { type: 'run.agent-selected'; agentId: string }
   | { type: 'run.agent-retry-requested' }
   | { type: 'run.model-query-changed'; query: string }

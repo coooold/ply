@@ -32,9 +32,9 @@ const db = {
   select: vi.fn(() => ({
     from: vi.fn(() => ({
       where: vi.fn((predicate: { value: string }) => ({
-        execute: vi.fn(async () => {
+        get: vi.fn(() => {
           const value = rows.get(predicate.value);
-          return value === undefined ? [] : [{ key: predicate.value, value }];
+          return value === undefined ? undefined : { key: predicate.value, value };
         }),
       })),
     })),
@@ -67,19 +67,6 @@ async function roundTripDefault<K extends AppSettingsKey>(key: K): Promise<void>
 }
 
 describe('SettingsStore contributions', () => {
-  it('remembers the last conversation interface globally across restarts', async () => {
-    rows.clear();
-    const settings = new SettingsStore(db, appSettingsContributions);
-    expect(await settings.get('preferredConversationType')).toBe('pty');
-    await settings.update('preferredConversationType', 'acp');
-    const restarted = new SettingsStore(db, appSettingsContributions);
-    expect(await restarted.get('preferredConversationType')).toBe('acp');
-    await restarted.update('preferredConversationType', 'pty');
-    expect(
-      await new SettingsStore(db, appSettingsContributions).get('preferredConversationType')
-    ).toBe('pty');
-  });
-
   it('applies tray visibility immediately through Wire updates and resets', async () => {
     rows.clear();
     const service = new AppSettingsService(new SettingsStore(db, appSettingsContributions));
@@ -107,13 +94,12 @@ describe('SettingsStore contributions', () => {
     }
   });
 
-  it('preserves old interface preferences and remembers a disabled tray across restarts', async () => {
+  it('starts with a visible tray and remembers a disabled tray across restarts', async () => {
     rows.clear();
-    rows.set('interface', JSON.stringify({ hideContextBar: true }));
+    rows.set('interface', JSON.stringify({}));
     const settings = new SettingsStore(db, appSettingsContributions);
     const value = await settings.get('interface');
     expect(value.showTrayIcon).toBe(true);
-    expect(value.hideContextBar).toBe(true);
 
     await settings.update('interface', { ...value, showTrayIcon: false });
     const restarted = new SettingsStore(db, appSettingsContributions);
@@ -121,6 +107,41 @@ describe('SettingsStore contributions', () => {
 
     await restarted.resetField('interface', 'showTrayIcon');
     expect(await restarted.get('interface')).toEqual(value);
+  });
+
+  it('persists plugin preferences through Wire by stable ID and defaults to enabled', async () => {
+    rows.clear();
+    const service = new AppSettingsService(new SettingsStore(db, appSettingsContributions));
+    const wire = createTestWire(
+      appSettingsContract,
+      createAppSettingsWireController(service, {
+        setTrayVisible: vi.fn(),
+        setTheme: vi.fn(),
+        setKeyboardSettings: vi.fn(),
+        setBrowserSettings: vi.fn(),
+      })
+    );
+    try {
+      await expect(wire.client.get({ key: 'plugins' })).resolves.toEqual({
+        disabledPluginIds: [],
+      });
+      const value = { disabledPluginIds: ['ply.repo-task', 'ply.previously-installed'] };
+      await wire.client.update({ key: 'plugins', value });
+      const restarted = new SettingsStore(db, appSettingsContributions);
+      await expect(restarted.get('plugins')).resolves.toEqual(value);
+
+      await wire.client.update({
+        key: 'plugins',
+        value: { disabledPluginIds: ['ply.previously-installed'] },
+      });
+      await expect(new SettingsStore(db, appSettingsContributions).get('plugins')).resolves.toEqual(
+        {
+          disabledPluginIds: ['ply.previously-installed'],
+        }
+      );
+    } finally {
+      await wire.dispose();
+    }
   });
 
   for (const key of AppSettingsKeys) {
@@ -141,10 +162,10 @@ describe('SettingsStore contributions', () => {
 
     const value: AppSettings['tasks'] = {
       ...getDefaultForKey('tasks'),
-      autoTrustWorktrees: false,
+      createBranchAndWorktree: false,
     };
     await settings.update('tasks', value);
-    expect(JSON.parse(rows.get('tasks')!)).toEqual({ autoTrustWorktrees: false });
+    expect(JSON.parse(rows.get('tasks')!)).toEqual({ createBranchAndWorktree: false });
   });
 
   it('adopts legacy scalar values', async () => {

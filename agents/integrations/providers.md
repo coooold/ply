@@ -1,19 +1,14 @@
 # Providers
 
-## Source Of Truth
+## Supported Agents
 
-- `packages/plugins/src/agents/registry.ts`
-- `packages/plugins/src/agents/impl/`
-- `src/main/core/dependencies/dependency-managers.ts`
-- `src/main/core/pty/`
+Only Codex (`codex`) and Claude Code (`claude`) ship, and both support ACP.
+`packages/plugins/src/agents/types.ts` defines the supported IDs for shared
+consumers; `packages/plugins/src/agents/registry.ts` registers their implementations.
 
-## Current Providers (38)
-
-codex, claude, grok, devin, qwen, qoder, droid, antigravity, cursor, copilot, amp, commandcode, opencode, hermes, charm, auggie, goose, kimi, kilocode, kiro, rovo, cline, codebuddy, continue, codebuff, freebuff, mistral, muse, jules, junie, oh-my-pi, pi, prime-agent, autohand, letta, mimocode, zero, bob
-
-## Current ACP-Capable Providers (24)
-
-codex, claude, opencode, grok, devin, qwen, qoder, droid, cursor, copilot, hermes, auggie, goose, kimi, kilocode, kiro, cline, mistral, junie, mimocode, oh-my-pi, prime-agent, codebuddy, bob
+Old provider IDs remain readable in stored history. Do not translate an old
+conversation, automation, or plan into a different Agent at launch. An obsolete
+default Agent preference alone falls back to Claude Code for new conversations.
 
 ## Provider Metadata Includes
 
@@ -30,9 +25,18 @@ does not infer agent status from terminal output. If a provider has no hook/plug
 for an event, the renderer should not show or notify an inferred status for that event.
 
 ACP conversations project agent status from runtime session summaries. Pending permission
-requests set `awaiting-input`, including requests already present on first observation.
-Resolving the final request restores `working` if generation continues and the session is
-not cancelling. The task and conversation indicators consume this projected status.
+requests and form elicitations set `awaiting-input`, including requests already present on first
+observation. Resolving the final request restores `working` if generation continues and the
+session is not cancelling. The task and conversation indicators consume this projected status.
+
+Agents that use ACP form elicitation can ask structured questions during an active turn. The
+requirement workflow marks the node bound to that conversation as awaiting an answer and opens
+that chat directly. The user answers or declines in the composer area; the original ACP call
+receives the response, so the same turn can continue without sending a second prompt. Tool
+permissions remain a separate interaction. Pending questions belong to the active session and
+are cleared when it is stopped or when a provider-declared deadline expires. Plain chat text and
+providers that do not send ACP form elicitation do not produce question cards. The non-interactive
+requirement intake stops with a clear error instead of waiting for an answer it cannot collect.
 
 Provider-injected transcript notifications are normalized by the provider plugin, not by the
 Markdown renderer. Claude monitor envelopes become passive `notification` items; they do not open
@@ -57,34 +61,15 @@ run hooks through Git Bash, cmd.exe or PowerShell. Do not wrap it in `cmd.exe /c
 `/`-style switches, redirects, or quotes: Git Bash rewrites `/c` into a path, and cmd.exe then
 reads the hook payload from stdin as commands.
 
-The global roots used by the built-in integrations are:
-
-| Providers | Root behavior |
-| --- | --- |
-| Auggie, CodeBuddy, Command Code, Qoder, Grok, Amp, Kilo, Droid, Goose | Fixed home roots (`~/.augment`, `~/.codebuddy`, `~/.commandcode`, `~/.qoder`, `~/.grok`, `~/.amp`, `~/.kilo`, `~/.factory`, `~/.agents`) |
-| Claude, Codex, Copilot, Qwen, Kimi, Kiro, Mistral Vibe | Provider home env override with a home fallback |
-| OpenCode, MiMoCode, Devin | Provider override where supported, then XDG config on POSIX or APPDATA on Windows |
-| Pi | `$PI_CODING_AGENT_DIR` with `~/.pi/agent` fallback |
-| Oh My Pi | `$PI_CODING_AGENT_DIR`, then `$PI_CONFIG_DIR`, with `~/.omp/agent` fallback |
-| Prime Agent | `$PRIME_AGENT_CODING_AGENT_DIR` with `~/.prime/agent` fallback |
-| Antigravity CLI | `~/.gemini/config` |
-| Muse Code | `$XDG_CONFIG_HOME/muse`, falling back to `~/.config/muse` on macOS and Linux |
-
-Kimi also keeps the legacy `~/.kimi/config.toml` root synchronized. Kiro maintains both the classic
-`agents/emdash.json` format and the standalone `hooks/emdash.json` v1 schema so classic and `--v3`
-sessions are covered. The agent details UI obtains read-only installed/pending status through the
-host's `agent-config` runtime for both local and remote hosts.
+Claude Code resolves its config root from `CLAUDE_CONFIG_DIR` or `~/.claude`;
+Codex uses `CODEX_HOME` or `~/.codex`. The agent details UI gets read-only
+installed/pending status through the host's `agent-config` runtime.
 
 ## Provider API Keys
 
 ply passes provider API keys through to the agent CLIs it spawns. The allowlisted agent
 environment in `packages/core/src/primitives/agent-env/api/index.ts` is the single source of truth
 for which variables reach a spawned agent.
-
-[OrcaRouter](https://www.orcarouter.ai) is an OpenAI-compatible gateway that routes to models from
-OpenAI, Anthropic, Google, DeepSeek, Qwen, and more through one API key (`sk-orca-…`). OpenCode
-resolves `orcarouter/*` models through its models.dev catalog, so setting `ORCAROUTER_API_KEY` lets
-you select an OrcaRouter model from the OpenCode model picker.
 
 ## Provider Runtime Notes
 
@@ -125,30 +110,10 @@ you select an OrcaRouter model from the OpenCode model picker.
   prompt delivery. Their TUI opens without an initial prompt, and automation flows exclude them
   unless they also support ACP.
 - `packages/core/src/runtimes/tui-agents/` owns hook ingestion, hook config/plugin installation, and the agent state LiveModel. `src/main/core/agent-status/` projects those runtime states into the conversation SQLite/cache state, while `src/services/notifications/` turns deliverable agent events into the persisted notification feed, batched sound delivery, and Electron OS notifications over the desktop Wire contract.
-- OpenCode's TUI plugin remembers terminal events per provider session until work starts again.
-  Errors remain errors and interruptions return to idle; subsequent `session.status` idle,
-  `session.idle`, or execution completion events do not emit another completion notification.
-- Qwen Code hooks use the documented Qwen settings schema in `$QWEN_HOME/settings.json` (falling back to `~/.qwen/settings.json`). ply installs command hooks for permission requests and session end/stop events while preserving unrelated user hooks.
-- Antigravity CLI installs lifecycle hooks in `~/.gemini/config/plugins/emdash/` to report
-  working and completion status while preserving existing user hooks.
-- Muse Code installs managed hooks through `managed_hooks_path` in `settings.json`.
-  `SessionStart`, `UserPromptSubmit`, and `Stop` report session, working, and completion events.
-  `managed_hooks_env_vars` forwards the ply hook routing variables.
-  Existing hooks are preserved; paths outside the config root are rejected.
-- Prime Agent uses its native ACP stdio mode (`prime-agent --mode acp`). Its TUI extension reports
-  session file paths, turn starts, and turn completion for resume and notification support. ply
-  synchronizes standard stdio and HTTP MCP definitions in `~/.prime/agent/settings.json`. ACP
-  sessions receive those definitions through `session/new`, and Prime exposes them to the model
-  through its pre-imported `mcp` Python program.
-- IBM Bob runs `bob chat` in terminal mode and its native ACP server (`bob acp`) in chat mode.
-  The initial prompt follows `--` because Bob rejects a positional that looks like an option.
-  ply never passes `--accept-license` or `--trust`; auto-trusted worktrees are recorded in
-  `~/.bob/trustedFolders.json`, and MCP servers sync to `~/.bob/settings/mcp.json`.
 
-## Adding Or Changing A Provider
+## Changing A Supported Provider
 
-1. add or update the plugin in `packages/plugins/src/agents/impl/` and register it in
-   `packages/plugins/src/agents/registry.ts`
+1. update its implementation in `packages/plugins/src/agents/impl/`
 2. update allowlisted agent env vars in `packages/core/src/primitives/agent-env/api/index.ts` if needed
 3. add or update hook/plugin installation and parsing in the provider plugin if the provider
    supports explicit events; `tui-agents` installs and hosts those hooks at runtime

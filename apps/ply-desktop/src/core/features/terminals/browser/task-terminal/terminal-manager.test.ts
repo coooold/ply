@@ -16,7 +16,7 @@ const frontendDispose = vi.hoisted(() => vi.fn());
 const getAppSettingValueSnapshot = vi.hoisted(() => vi.fn());
 
 vi.mock('@core/features/editor/api/browser/open-file-in-file-editor', () => ({
-  makeFileLinkHandlers: () => ({}),
+  openFileInTaskEditor: vi.fn(),
 }));
 
 vi.mock('@core/features/settings/api/browser/app-settings-client', () => ({

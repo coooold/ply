@@ -27,6 +27,22 @@ async function launchHarness(conversationId = 'conv-1') {
   return { h, rt, client: h.client(), sessionId: 'session-1', conversationId };
 }
 describe('AcpRuntime session manager', () => {
+  it('rejects unregistered agents before retaining or materializing a session', async () => {
+    const h = makeAcpHarness();
+    const rt = new AcpRuntime(h.deps);
+    const input = makeStartInput({ providerId: 'retired-agent', sessionId: 'legacy-session' });
+    const rejection = {
+      success: false,
+      error: { type: 'provider_unsupported', message: expect.stringContaining('retired-agent') },
+    };
+
+    await expect(rt.attachSession(input)).resolves.toMatchObject(rejection);
+    await expect(rt.startSession(input, 'resume')).resolves.toMatchObject(rejection);
+    expect(await h.deps.intents.list()).toEqual(ok([]));
+    expect(h.children).toHaveLength(0);
+    await rt.dispose();
+  });
+
   it('publishes adapter startup diagnostics through MCP live state without starting a turn', async () => {
     const agent = new FakeAcpAgent();
     const h = makeAcpHarness({

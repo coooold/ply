@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { acpInputRequestSchema } from './input-requests';
 import { acpPermissionRequestSchema } from './permissions';
 import { queuedPromptSchema } from './prompt';
 import { stopReasonSchema } from './stop-reason';
@@ -33,6 +34,8 @@ export const sessionStateSchema = z.object({
   /** Coherent transcript position and live turn; null before activation and during replay. */
   transcript: transcriptSnapshotSchema.nullable(),
   pendingPermissions: z.array(acpPermissionRequestSchema),
+  /** Live, session-scoped form requests. Older hosts omit this field. */
+  pendingInputRequests: z.array(acpInputRequestSchema).optional(),
   /** Last ACP prompt stop reason observed by the machine; separate from transcript outcomes. */
   lastStopReason: stopReasonSchema.nullable(),
   /** True when the last turn failed without producing an ACP stop reason. */
@@ -63,6 +66,7 @@ export const sessionSummarySchema = z.object({
   lastStopReason: stopReasonSchema.nullable(),
   lastTurnErrored: z.boolean(),
   pendingPermissionCount: z.number().int(),
+  pendingInputRequestCount: z.number().int().nonnegative().optional(),
   backgroundAgentCount: z.number().int(),
   queuedPromptCount: z.number().int(),
   title: z.string().nullable(),

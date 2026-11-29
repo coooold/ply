@@ -86,6 +86,7 @@ export type AcpEditQueuedPromptError = AcpQueueMutationError;
 export type AcpDeleteQueuedPromptError = AcpQueueMutationError;
 export type AcpChangeQueuePromptOrderError = AcpQueueMutationError;
 export type AcpResolvePermissionError = AcpQueueMutationError;
+export type AcpResolveInputRequestError = ConversationNotFoundError | InvalidStateError;
 export type AcpCancelTurnError = InvalidStateError | CancelFailedError;
 export type AcpSetOptionError =
   | ConversationNotFoundError
@@ -189,6 +190,10 @@ export const acpEditQueuedPromptErrorSchema = acpQueueMutationErrorSchema;
 export const acpDeleteQueuedPromptErrorSchema = acpQueueMutationErrorSchema;
 export const acpChangeQueuePromptOrderErrorSchema = acpQueueMutationErrorSchema;
 export const acpResolvePermissionErrorSchema = acpQueueMutationErrorSchema;
+export const acpResolveInputRequestErrorSchema = z.discriminatedUnion('type', [
+  conversationNotFoundErrorSchema,
+  invalidStateErrorSchema,
+]);
 export const acpCancelTurnErrorSchema = z.discriminatedUnion('type', [
   invalidStateErrorSchema,
   cancelFailedErrorSchema,

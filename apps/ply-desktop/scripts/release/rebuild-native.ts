@@ -9,13 +9,14 @@ const { values } = parseArgs({
   options: {
     arch: { type: 'string' },
     'deploy-dir': { type: 'string' },
+    'sqlite-only': { type: 'boolean' },
   },
   strict: true,
 });
 
 const arch = values.arch;
 if (!arch || !['arm64', 'x64'].includes(arch)) {
-  fail('Usage: rebuild-native.ts --arch arm64|x64 [--deploy-dir <path>]');
+  fail('Usage: rebuild-native.ts --arch arm64|x64 [--deploy-dir <path>] [--sqlite-only]');
 }
 
 const deployDir = values['deploy-dir'];
@@ -28,7 +29,7 @@ await rebuild({
   buildPath,
   electronVersion,
   arch,
-  onlyModules: NATIVE_MODULES,
+  onlyModules: values['sqlite-only'] ? ['better-sqlite3'] : NATIVE_MODULES,
   force: true,
   buildFromSource: true,
 });

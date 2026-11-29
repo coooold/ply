@@ -17,12 +17,8 @@ const v1Schema = z.object({
       id: z.string(),
       provider: z.string(),
       title: z.string().optional(),
-      autoApprove: z.boolean().optional(),
-      initialPrompt: z.string().optional(),
       initialQueue: z.array(initialQueuePromptSchema).optional(),
       options: z.record(z.string(), z.union([z.string(), z.boolean()])).optional(),
-      model: z.string().optional(),
-      type: z.enum(['pty', 'acp']).optional(),
     })
     .optional(),
   initialStatus: taskLifecycleStatuses.optional(),

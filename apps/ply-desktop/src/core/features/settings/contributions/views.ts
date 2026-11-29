@@ -8,6 +8,7 @@ export const settingsPageTabSchema = z.enum([
   'browser',
   'repository',
   'prompts',
+  'plugins',
   'system',
   'workspaces-local',
   'conversations',

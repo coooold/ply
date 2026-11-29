@@ -67,7 +67,7 @@ describe('macOS Option arrows through PtyPane and real xterm', () => {
     }))
       document.documentElement.style.setProperty(name, value);
     input = [];
-    pty = new FrontendPty('option-arrows', undefined, undefined, undefined, {
+    pty = new FrontendPty('option-arrows', undefined, undefined, {
       connect: () => () => {},
       sendInput: (data) => input.push(data),
     });

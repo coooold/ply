@@ -2,6 +2,7 @@ import type { GitRemote } from '@ply/core/runtimes/git/api';
 import type { Result } from '@ply/shared';
 import { Field } from '@ply/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
+import { useEffect } from 'react';
 import { getGitRepositoryStore } from '@core/features/source-control/api/browser/stores/source-control-selectors';
 import type {
   MigrateProjectConfigRequest,
@@ -28,6 +29,8 @@ export interface ProjectSettingsFormProps {
   hostActionReason: string | null;
   hostObservationKind: ProjectHostObservation<unknown>['kind'];
   onSuccess: () => void;
+  active?: boolean;
+  onEditStateChange?: (state: 'clean' | 'dirty' | 'saving') => void;
   save: (
     patch: ProjectSettingsDomainPatch
   ) => Promise<Result<ProjectSettingsPage, ProjectSettingsError>>;
@@ -48,6 +51,8 @@ export const ProjectSettingsForm = observer(function ProjectSettingsForm({
   hostActionReason,
   hostObservationKind,
   onSuccess,
+  active = true,
+  onEditStateChange,
   save,
   writeConfigToRepo,
   migrateProjectConfig,
@@ -63,6 +68,13 @@ export const ProjectSettingsForm = observer(function ProjectSettingsForm({
     writeConfigToRepo,
     migrateProjectConfig,
   });
+
+  const editState =
+    formModel.saveStatus === 'saving' ? 'saving' : formModel.dirty ? 'dirty' : 'clean';
+  useEffect(() => {
+    onEditStateChange?.(editState);
+    return () => onEditStateChange?.('clean');
+  }, [editState, onEditStateChange]);
 
   return (
     <div className="flex w-full flex-col">
@@ -111,16 +123,18 @@ export const ProjectSettingsForm = observer(function ProjectSettingsForm({
           )}
         </Field.Group>
       </div>
-      <ProjectSettingsFooter
-        dirty={formModel.dirty}
-        saveStatus={formModel.saveStatus}
-        canShareConfig={formModel.canShareConfig}
-        shareDisabled={formModel.shareDisabled}
-        hostActionReason={hostActionReason}
-        onShare={formModel.openShareConfigModal}
-        onUndo={formModel.handleUndo}
-        onSave={() => void formModel.handleSave()}
-      />
+      {active && (
+        <ProjectSettingsFooter
+          dirty={formModel.dirty}
+          saveStatus={formModel.saveStatus}
+          canShareConfig={formModel.canShareConfig}
+          shareDisabled={formModel.shareDisabled}
+          hostActionReason={hostActionReason}
+          onShare={formModel.openShareConfigModal}
+          onUndo={formModel.handleUndo}
+          onSave={() => void formModel.handleSave()}
+        />
+      )}
     </div>
   );
 });

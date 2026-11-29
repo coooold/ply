@@ -6,15 +6,14 @@ import {
   type SerializedHostRef,
 } from '@ply/core/primitives/host/api';
 import { acpErr, providerOptionValuesSchema } from '@ply/core/runtimes/acp/api/client';
+import { isSupportedAgentProviderId } from '@ply/plugins/agents/types';
 import { err, ok, type Result } from '@ply/shared';
 import { createKeyedLanes } from '@ply/shared/concurrency';
-import type { Logger } from '@ply/shared/logger';
 import type { LiveSource } from '@ply/wire/rpc';
 import { createController, type CallMeta, type Controller } from '@ply/wire/rpc';
 import { and, eq } from 'drizzle-orm';
 import { conversationRegistryTable as conversations } from '@core/features/conversations/api/node/registry';
 import { createConversationOperations } from '@core/features/conversations/node/controller';
-import type { CompensationRunner } from '@core/features/conversations/node/createConversation';
 import type { ProjectAttachmentError } from '@core/features/projects/api';
 import {
   requireAttachedProjectOrThrow,
@@ -22,13 +21,8 @@ import {
 } from '@core/features/projects/api/node/attached-project';
 import type { ProjectAttachmentManager } from '@core/features/projects/api/node/project-attachment-manager';
 import type { TaskSessionLaunchContextResolver } from '@core/features/tasks/api/node/task-session-launch-context';
-import type { TaskSessionManager } from '@core/features/tasks/api/node/task-session-manager';
 import type { AppDb } from '@core/services/app-db/node/db';
 import { tasks } from '@core/services/app-db/node/schema';
-import {
-  prepareTerminalFiles,
-  type TerminalFileSources,
-} from '@core/services/attachments/node/prepare-terminal-files';
 import { forwardLiveModel } from '@core/services/runtime-clients/node/forward-live-model';
 import { conversationsContract } from '../api';
 import {
@@ -59,16 +53,12 @@ type WorkspaceIdentityResolver = Readonly<{
 
 export type CreateConversationsWireControllerOptions = Readonly<{
   db: AppDb;
-  terminalFileSources: TerminalFileSources;
   runtimes: ConversationsRuntimeBroker;
   workspaceIdentity: WorkspaceIdentityResolver;
   resolveTarget?: (conversationId: string) => Promise<ConversationRuntimeTarget>;
   getProviderEnv?: (providerId: string) => Promise<Record<string, string> | undefined>;
   sessionLaunchContexts: Pick<TaskSessionLaunchContextResolver, 'resolve'>;
-  logger: Logger;
   projects: Pick<ProjectAttachmentManager, 'requireAttached'>;
-  taskSessions: Pick<TaskSessionManager, 'getTask'>;
-  withCompensation: CompensationRunner;
   hostIsReachable: (hostRef: SerializedHostRef) => boolean;
 }>;
 
@@ -88,8 +78,6 @@ export function createConversationsWireController(
   const configurationChanges = createKeyedLanes();
   const conversationOperations = createConversationOperations({
     db: options.db,
-    taskSessions: options.taskSessions,
-    withCompensation: options.withCompensation,
     runtimes: options.runtimes,
     hostIsReachable: options.hostIsReachable,
     workspaceIdentity: options.workspaceIdentity,
@@ -116,15 +104,6 @@ export function createConversationsWireController(
       client.acp.session.state(key, name).asLiveSource()
     )
   );
-  const tuiSessions = forwardLiveModel(conversationsContract.tui.sessions, (key, name) =>
-    resolveProjectRuntimeSource(
-      options,
-      key.projectId,
-      Promise.resolve(parseHostRef(key.host)),
-      (client) => client.tuiAgents.sessions.state(undefined, name).asLiveSource()
-    )
-  );
-
   const settings = getProviderSettingsService(options.db);
   return createController(conversationsContract, {
     providerSettings: {
@@ -132,20 +111,6 @@ export function createConversationsWireController(
       patch: ({ patch, ...key }) => settings.patch(key, patch),
     },
     attachments: {
-      prepareLocalFiles: ({ conversationId, sources }, meta) =>
-        run(conversationId, (client, target) =>
-          prepareTerminalFiles({
-            host: target.host,
-            sources,
-            localFiles: options.terminalFileSources,
-            upload: (file) =>
-              client.conversations.attachments.upload({ conversationId }, file, callOptions(meta)),
-            remove: (attachmentId) =>
-              client.conversations.attachments.delete({ conversationId, attachmentId }),
-            signal: meta.signal,
-            logger: options.logger,
-          })
-        ),
       upload: ({ conversationId }, file, meta) =>
         run(conversationId, (client) =>
           client.conversations.attachments.upload({ conversationId }, file, callOptions(meta))
@@ -167,21 +132,6 @@ export function createConversationsWireController(
       ),
     deleteConversation: ({ projectId, taskId, conversationId }) =>
       conversationOperations.deleteConversation(projectId, taskId, conversationId),
-    hydrateConversation: ({ projectId, taskId, conversationId, initialSize }) =>
-      withAttachedProject(options.projects, projectId, async () => {
-        await conversationOperations.hydrateConversation(
-          projectId,
-          taskId,
-          conversationId,
-          initialSize
-        );
-        return ok<void>();
-      }),
-    dehydrateConversation: ({ projectId, taskId, conversationId }) =>
-      withAttachedProject(options.projects, projectId, async () => {
-        await conversationOperations.dehydrateConversation(projectId, taskId, conversationId);
-        return ok<void>();
-      }),
     renameConversation: ({ conversationId, name }) =>
       conversationOperations.renameConversation(conversationId, name),
     getConversationsForTask: ({ projectId, taskId }) =>
@@ -327,6 +277,10 @@ export function createConversationsWireController(
         run(input.conversationId, (client) =>
           client.acp.resolvePermission(input, callOptions(meta))
         ),
+      resolveInputRequest: (input, meta) =>
+        run(input.conversationId, (client) =>
+          client.acp.resolveInputRequest(input, callOptions(meta))
+        ),
       exportAcpTranscript: (input, meta) =>
         run(input.conversationId, (client) =>
           client.acp.exportAcpTranscript(input, callOptions(meta))
@@ -340,33 +294,13 @@ export function createConversationsWireController(
           client.acp.terminalOutput.handle({ terminalId }).asLiveSource()
         ),
     },
-    tui: {
-      startSession: (input, meta) =>
-        run(input.conversationId, (client) =>
-          client.tuiAgents.startSession(input, callOptions(meta))
-        ),
-      resume: (input, meta) =>
-        run(input.conversationId, (client) => client.tuiAgents.resume(input, callOptions(meta))),
-      stop: (input, meta) =>
-        run(input.conversationId, (client) => client.tuiAgents.stop(input, callOptions(meta))),
-      delete: (input, meta) =>
-        run(input.conversationId, (client) => client.tuiAgents.delete(input, callOptions(meta))),
-      kill: (input, meta) =>
-        run(input.conversationId, (client) => client.tuiAgents.kill(input, callOptions(meta))),
-      sendInput: (input, meta) =>
-        run(input.conversationId, (client) => client.tuiAgents.sendInput(input, callOptions(meta))),
-      resize: (input, meta) =>
-        run(input.conversationId, (client) => client.tuiAgents.resize(input, callOptions(meta))),
-      output: async ({ conversationId }) =>
-        resolveConversationRuntimeSource(options, target(conversationId), (client) =>
-          client.tuiAgents.output.handle({ conversationId }).asLiveSource()
-        ),
-      sessions: tuiSessions,
-    },
   });
 }
 
 function missingAcpInputError(target: ConversationRuntimeTarget): Error {
+  if (target.conversationType === 'acp' && !isSupportedAgentProviderId(target.providerId)) {
+    return new Error('此会话使用的 Agent 已不再受支持。请新建 Codex 或 Claude Code 会话。');
+  }
   if (target.conversationType === 'acp' && !target.workspacePath) {
     return new Error(
       `Workspace for conversation '${target.conversationId}' is not provisioned yet`
@@ -410,11 +344,13 @@ async function resolveConversationRuntimeTarget(
   // The runtime owns consumption. A provider pointer alone does not prove dispatch.
   const initialQueue = acpConfig?.initialQueue?.length ? acpConfig.initialQueue : undefined;
   const workspacePath = identity?.path;
+  const providerId = row.providerId;
+  const supportedProvider = isSupportedAgentProviderId(providerId);
   // Resolve the ACP agent environment in main from provider and project/task settings. The
   // renderer supplies only a conversation id and cannot inject spawn variables.
   const [providerEnv, launchContext] = await Promise.all([
-    row.providerId && getProviderEnv ? getProviderEnv(row.providerId) : undefined,
-    row.type === 'acp' && workspacePath
+    supportedProvider && getProviderEnv ? getProviderEnv(providerId) : undefined,
+    row.type === 'acp' && workspacePath && supportedProvider
       ? sessionLaunchContexts.resolve({
           projectId: row.projectId,
           taskId: row.taskId,
@@ -430,10 +366,10 @@ async function resolveConversationRuntimeTarget(
     ...(launchContext?.success ? launchContext.data.env : {}),
   };
   const acpInput =
-    row.type === 'acp' && workspacePath && row.providerId
+    row.type === 'acp' && workspacePath && supportedProvider
       ? {
           conversationId,
-          providerId: row.providerId,
+          providerId,
           cwd: workspacePath,
           sessionId: row.sessionId,
           options: acpConfig?.options,

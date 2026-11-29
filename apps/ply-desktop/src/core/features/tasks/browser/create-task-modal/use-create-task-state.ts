@@ -23,7 +23,8 @@ export function useCreateTaskState(
   repositoryWorkspaceId: string | null | undefined,
   initialPR?: PullRequest,
   initialLinkedType: LinkedType = null,
-  initialWorkspaceId?: string
+  initialWorkspaceId?: string,
+  requireNewWorktree = false
 ) {
   const { autoGenerateName, createBranchAndWorktree, includeIssueContextByDefault } =
     useTaskSettings();
@@ -127,7 +128,7 @@ export function useCreateTaskState(
     pr: linkedType === 'pr' ? linkedPR : null,
     taskName: taskName.effectiveTaskName,
     linkedIssue: linkedType === 'issue' ? linkedIssue : null,
-    createBranchAndWorktreeDefault: createBranchAndWorktree,
+    createBranchAndWorktreeDefault: requireNewWorktree || createBranchAndWorktree,
     resetKey: projectId,
     initial: initialWorkspaceId
       ? {

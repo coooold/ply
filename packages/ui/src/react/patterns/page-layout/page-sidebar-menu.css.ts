@@ -1,6 +1,7 @@
-import { style } from '@vanilla-extract/css';
+import { fallbackVar, style } from '@vanilla-extract/css';
 import { recipe } from '@vanilla-extract/recipes';
 import type { RecipeVariants } from '@vanilla-extract/recipes';
+import { pageTopInset } from './page-layout.css';
 import { vars } from '@theme/core/contract/contract.css';
 import { tokenVars } from '@theme/tokens.css';
 
@@ -12,11 +13,13 @@ export const wrapper = style({
   alignSelf: 'start',
   boxSizing: 'border-box',
   display: 'flex',
-  minHeight: '100vh',
-  maxHeight: '100vh',
+  height: '100vh',
   flexDirection: 'column',
-  paddingTop: '2.5rem',
+  paddingTop: fallbackVar(pageTopInset, '2.5rem'),
   paddingBottom: '0.75rem',
+  selectors: {
+    '&[data-fit-container]': { height: '100cqh' },
+  },
 });
 
 export const header = style({
@@ -34,7 +37,7 @@ export const nav = style({
   gap: '0.0625rem',
   minHeight: 0,
   overflowY: 'auto',
-  paddingBottom: '2.5rem',
+  paddingBottom: fallbackVar(pageTopInset, '2.5rem'),
   ...({ WebkitAppRegion: 'no-drag' } as CSSExtra),
 });
 

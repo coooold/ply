@@ -1,4 +1,6 @@
+import { join } from 'node:path';
 import { hostRefEquals, LOCAL_HOST_REF } from '@ply/core/primitives/host/api';
+import { toBranchRef } from '@ply/core/runtimes/git/api';
 import type { RuntimeBroker } from '@ply/core/services/runtime-broker/api';
 import type { Scope } from '@ply/shared/concurrency';
 import type { Logger } from '@ply/shared/logger';
@@ -19,7 +21,7 @@ import {
   type BrowserOperations,
 } from '@core/features/browser/node/wire-controller';
 import { createCatalogWireController } from '@core/features/catalog/node/wire-controller';
-import type { CompensationRunner } from '@core/features/conversations/node/createConversation';
+import { createConversation } from '@core/features/conversations/node/createConversation';
 import { createConversationsWireController } from '@core/features/conversations/node/wire-controller';
 import {
   createDevPerfWireController,
@@ -37,6 +39,17 @@ import type { PromptLibraryService } from '@core/features/library/node/prompt-li
 import { createPromptLibraryWireController } from '@core/features/library/node/wire-controller';
 import { createMachinesWireController } from '@core/features/machines/node/wire-controller';
 import { createMcpWireController } from '@core/features/mcp/node/wire-controller';
+import { notifyRequirementsChanged } from '@core/features/orchestration/api/node/requirement-events';
+import { createWorkbenchDeliveryService } from '@core/features/orchestration/node/delivery/workbench-delivery-service';
+import { createWorkbenchRollbackService } from '@core/features/orchestration/node/delivery/workbench-rollback-service';
+import { createPrivateIntegrationWorkspaces } from '@core/features/orchestration/node/engine/workspace-retirement';
+import { createReadonlyWorkbenchAuthoring } from '@core/features/orchestration/node/host/authoring';
+import { createDesktopWorkbenchHost } from '@core/features/orchestration/node/host/desktop-host';
+import { createWorkflowPluginPolicy } from '@core/features/orchestration/node/plugin-policy';
+import { createRequirementAnalysisAgent } from '@core/features/orchestration/node/requirement-analysis-agent';
+import { createOrchestrationWireController } from '@core/features/orchestration/node/wire-controller';
+import { createWorkbenchRepository } from '@core/features/orchestration/node/workbench-repository';
+import { createWorkbenchService } from '@core/features/orchestration/node/workbench-service';
 import type { PreviewServerAccessOperations } from '@core/features/preview-servers/node/preview-server-access-service';
 import { createPreviewServersWireController } from '@core/features/preview-servers/node/wire-controller';
 import type { ProjectAttachmentManager } from '@core/features/projects/api/node/project-attachment-manager';
@@ -110,7 +123,6 @@ export type DesktopControllerContext = {
   readonly appSettings: AppSettingsService;
   readonly automations: AutomationsService;
   readonly browserOperations: BrowserOperations;
-  readonly compensation: CompensationRunner;
   readonly db: AppDb;
   readonly devPerfOperations: DevPerfOperations;
   readonly editorBuffer: EditorBufferService;
@@ -125,6 +137,7 @@ export type DesktopControllerContext = {
   readonly previewServerAccess: PreviewServerAccessOperations;
   readonly projectDeletion: ProjectDeletionDependencies;
   readonly promptLibrary: PromptLibraryService;
+  readonly requirementIntakeDirectory: string;
   readonly projects: ProjectAttachmentManager;
   readonly projectSettings: ProjectSettingsService;
   readonly providerSettings: ProviderOverrideSettings;
@@ -163,6 +176,139 @@ function controllerFromImpl<Defs extends ContractDefinitions>(
 }
 
 export const desktopNodeControllers = {
+  orchestration: {
+    create: ({
+      db,
+      appSettings,
+      runtimes,
+      hostIsReachable,
+      workspaceIdentity,
+      projects,
+      taskService,
+      requirementIntakeDirectory,
+      scope,
+      sessionLaunchContexts,
+      providerSettings,
+      logger,
+    }) => {
+      const loadProject = (id: string) => getProjectById(db, id);
+      const repo = createWorkbenchRepository(db);
+      const delivery = createWorkbenchDeliveryService(db, loadProject);
+      let closing = false;
+      const recovering = new Map<string, Promise<void>>();
+      const changed = new Set<string>();
+      function wake(id: string) {
+        if (closing) return;
+        changed.add(id);
+        if (recovering.has(id)) return;
+        const task = Promise.resolve()
+          .then(async () => {
+            while (!closing && changed.delete(id)) {
+              try {
+                await workbench.recover(id);
+              } catch {
+                logger.warn('Workbench recovery requires attention', { requirementId: id });
+              }
+            }
+          })
+          .finally(() => recovering.delete(id));
+        recovering.set(id, task);
+      }
+      const resolveRepository = async (requirementId: string, repositoryId: string) => {
+        const record = repo.get(requirementId);
+        const binding =
+          record?.kind === 'workflow' &&
+          record.projects.find((p) => p.repositoryId === repositoryId);
+        if (!binding) throw new Error('仓库不属于该需求。');
+        const project = await loadProject(binding.projectId);
+        if (project?.type !== 'local' || project.repositoryWorkspaceId !== binding.repositoryId)
+          throw new Error('绑定的本地仓库不可用。');
+        return { ...binding, path: project.path };
+      };
+      const privateTrees = createPrivateIntegrationWorkspaces(
+        join(requirementIntakeDirectory, 'private-integration')
+      );
+      const host = createDesktopWorkbenchHost({
+        allocateIntegration: privateTrees.allocate,
+        db,
+        projects,
+        runtimes,
+        createConversation: (params) =>
+          createConversation(params, { db, runtimes, hostIsReachable, workspaceIdentity }),
+        workspaceIdentity,
+        taskService,
+        sessionLaunchContexts,
+        directory: join(requirementIntakeDirectory, 'workbench-jobs'),
+        getProviderEnv: async (id) => (await providerSettings.getItem(id))?.env,
+        resolveRepository,
+        authorDraft: createReadonlyWorkbenchAuthoring({ runtimes, resolveRepository }),
+        inspectDelivery: delivery.inspect,
+        onJobSettled: wake,
+        onWorkspaceChanged: (id) => {
+          const record = repo.get(id);
+          for (const binding of record?.projects ?? [])
+            notifyRequirementsChanged(binding.projectId);
+        },
+      });
+      const rollback = createWorkbenchRollbackService({
+        directory: join(requirementIntakeDirectory, 'workbench-recovery'),
+        db,
+        loadProject,
+        readAttemptWorkspaces: host.readAttemptWorkspaces,
+        withStoppedWorkspace: (workspace, operation) =>
+          privateTrees.withStoppedWorkspace(workspace, operation, host.canRetireWorkspace),
+      });
+      const pluginPolicy = createWorkflowPluginPolicy(appSettings);
+      const workbench = createWorkbenchService(
+        db,
+        loadProject,
+        host,
+        delivery.reconcileMilestones,
+        async (id) => delivery.exportArchive(id, await rollback.read(id)),
+        rollback,
+        pluginPolicy.isEnabled
+      );
+      const stopWatchingPlugins = pluginPolicy.subscribe((previous, next) => {
+        try {
+          workbench.pluginsChanged(previous, next, wake);
+        } catch {
+          // The preference is already saved and enforced; don't report a failed settings write.
+          logger.warn('Workbench plugin availability refresh failed');
+        }
+      });
+      scope.add(async () => {
+        stopWatchingPlugins();
+        closing = true;
+        workbench.dispose();
+        await host.dispose();
+        await Promise.allSettled(recovering.values());
+      });
+      for (const id of workbench.recoverableIds()) wake(id);
+      return createOrchestrationWireController(
+        db,
+        (id) => getProjectById(db, id),
+        (params) =>
+          createConversation(params, { db, runtimes, hostIsReachable, workspaceIdentity }),
+        {
+          directory: requirementIntakeDirectory,
+          analyze: createRequirementAnalysisAgent(runtimes),
+          createTask: (params) => taskService.createTask(params),
+          provisionWorkspace: (taskId) => taskService.provisionWorkspace(taskId),
+          async listRepositoryBranches(projectId) {
+            const attached = projects.requireAttached(projectId);
+            if (!attached.success) throw new Error('项目暂时不可用，请打开项目后重试。');
+            const project = attached.data;
+            const { data } = await project.git.repository.model
+              .state(project.repository, 'refs')
+              .snapshot();
+            if (!data) throw new Error('暂时无法读取项目分支，请重试。');
+            return data.branches.map(toBranchRef);
+          },
+        },
+        workbench
+      );
+    },
+  },
   agents: {
     create: ({ agentDependencies, providerSettings, runtimes }) =>
       createAgentsWireController({
@@ -352,29 +498,21 @@ export const desktopNodeControllers = {
   },
   conversations: {
     create: ({
-      compensation,
       db,
-      terminalFileSources,
       hostIsReachable,
-      logger,
       projects,
       providerSettings,
       runtimes,
       sessionLaunchContexts,
-      taskSessions,
       workspaceIdentity,
     }) =>
       createConversationsWireController({
-        terminalFileSources,
         db,
-        logger,
         projects,
         getProviderEnv: async (providerId) => (await providerSettings.getItem(providerId))?.env,
         sessionLaunchContexts,
         runtimes,
-        taskSessions,
         workspaceIdentity,
-        withCompensation: compensation,
         hostIsReachable,
       }),
   },

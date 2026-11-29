@@ -1,3 +1,4 @@
+import { isSupportedAgentProviderId } from '@ply/plugins/agents/types';
 import { Button, DropdownMenu, Input, Switch, Tabs, Tooltip } from '@ply/ui/react/primitives';
 import { Ellipsis, Play, Trash2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
@@ -41,6 +42,9 @@ export const AutomationDetailView = observer(function AutomationDetailView({
     reason: 'Checking automation runtime…',
   };
   const canEdit = runtimeAvailability.available;
+  const provider = automation.conversationConfig?.provider;
+  const unsupportedAgent = Boolean(provider && !isSupportedAgentProviderId(provider));
+  const enabled = automation.enabled && !unsupportedAgent;
 
   const { formState, setCronExpr, handlePromptBlur, handleNameBlur, saveError } =
     useAutomationSettingsAutoSave(automation, canEdit);
@@ -50,7 +54,7 @@ export const AutomationDetailView = observer(function AutomationDetailView({
 
   const canRunNow =
     canEdit &&
-    automation.enabled &&
+    enabled &&
     !!automation.projectId &&
     !!automation.conversationConfig &&
     !!automation.triggerConfig &&
@@ -86,10 +90,10 @@ export const AutomationDetailView = observer(function AutomationDetailView({
               </DropdownMenu.Content>
             </DropdownMenu.Root>
             <Switch
-              checked={automation.enabled}
-              disabled={!canEdit}
+              checked={enabled}
+              disabled={!canEdit || unsupportedAgent}
               onCheckedChange={(checked) => onToggleEnabled?.(automation, checked)}
-              aria-label={automation.enabled ? 'Pause automation' : 'Enable automation'}
+              aria-label={enabled ? 'Pause automation' : 'Enable automation'}
             />
           </div>
         </div>
@@ -98,11 +102,17 @@ export const AutomationDetailView = observer(function AutomationDetailView({
             {runtimeAvailability.reason}
           </p>
         )}
-        <NextRunBanner
-          automationId={automation.id}
-          projectId={automation.projectId}
-          runtimeAvailable={canEdit}
-        />
+        {unsupportedAgent ? (
+          <p className="text-xs text-foreground-warning">
+            原 Agent 已不受支持。请在设置中重新选择 Codex 或 Claude Code。
+          </p>
+        ) : (
+          <NextRunBanner
+            automationId={automation.id}
+            projectId={automation.projectId}
+            runtimeAvailable={canEdit}
+          />
+        )}
         <div className="flex items-center gap-2 py-2">
           <Tabs.Root
             value={activeTab}
@@ -141,13 +151,15 @@ export const AutomationDetailView = observer(function AutomationDetailView({
                     ? 'Assign a project before running'
                     : !canEdit
                       ? runtimeAvailability.reason
-                      : !automation.enabled
-                        ? 'Enable the automation before running'
-                        : !automation.conversationConfig ||
-                            !automation.triggerConfig ||
-                            !automation.taskConfig
-                          ? 'Configure the automation before running'
-                          : 'Run now'}
+                      : unsupportedAgent
+                        ? '请先选择受支持的 Agent'
+                        : !enabled
+                          ? 'Enable the automation before running'
+                          : !automation.conversationConfig ||
+                              !automation.triggerConfig ||
+                              !automation.taskConfig
+                            ? 'Configure the automation before running'
+                            : 'Run now'}
                 </Tooltip.Content>
               </Tooltip.Root>
             </div>

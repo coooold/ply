@@ -15,6 +15,7 @@ import {
 import { agentAuthStatusSchema } from '@ply/core/services/agent-plugins/api/plugins/capabilities/auth';
 import { hostDependencyOperationProgressSchema } from '@ply/core/services/host-dependencies/api';
 import { runtimeResolveErrorSchema } from '@ply/core/services/runtime-broker/api';
+import { isSupportedAgentProviderId } from '@ply/plugins/agents/types';
 import type { Result } from '@ply/shared';
 import { defineContract, fallible, liveJob, liveModel, liveState, procedure } from '@ply/wire/rpc';
 import { z } from 'zod';
@@ -31,8 +32,11 @@ import type {
 import type { ProviderCustomConfig } from '@core/primitives/app-settings/api';
 
 const hostInputSchema = z.object({ host: hostRefSchema });
-const agentInputSchema = hostInputSchema.extend({ id: z.string() });
-const providerInputSchema = hostInputSchema.extend({ providerId: z.string() });
+const supportedAgentIdSchema = z
+  .string()
+  .refine((id): boolean => isSupportedAgentProviderId(id), 'Unsupported Agent');
+const agentInputSchema = hostInputSchema.extend({ id: supportedAgentIdSchema });
+const providerInputSchema = hostInputSchema.extend({ providerId: supportedAgentIdSchema });
 const agentsAuthErrorSchema = z.union([agentConfigAuthErrorSchema, runtimeResolveErrorSchema]);
 
 export const agentsDomain = 'agents' as const;
@@ -46,7 +50,7 @@ export const agentsContract = defineContract({
     error: runtimeResolveErrorSchema,
   }),
   get: fallible({
-    input: agentInputSchema,
+    input: hostInputSchema.extend({ id: z.string() }),
     data: z.custom<AgentPayload | null>(),
     error: runtimeResolveErrorSchema,
   }),
@@ -121,7 +125,7 @@ export const agentsContract = defineContract({
     },
   }),
   hooksStatus: fallible({
-    input: agentConfigContract.hooksStatus.input.extend(hostInputSchema.shape),
+    input: agentConfigContract.hooksStatus.input.extend(providerInputSchema.shape),
     data: hooksStatusSchema,
     error: runtimeResolveErrorSchema,
   }),

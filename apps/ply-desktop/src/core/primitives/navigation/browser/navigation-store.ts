@@ -57,7 +57,7 @@ export class NavigationStore implements NavigationParticipantHost {
 
   constructor(private readonly _history: NavigationHistoryStore) {
     this._host = getNavigationHost();
-    this._currentRef = this._host.homeRef();
+    this._currentRef = this._host.lockedRef ?? this._host.homeRef();
     makeAutoObservable<
       NavigationStore,
       | '_host'
@@ -81,6 +81,10 @@ export class NavigationStore implements NavigationParticipantHost {
       _rehydrating: false,
       onDidNavigate: false,
     });
+  }
+
+  get isViewLocked(): boolean {
+    return this._host.lockedRef !== undefined;
   }
 
   get currentRef(): ViewRef {
@@ -144,6 +148,7 @@ export class NavigationStore implements NavigationParticipantHost {
   }
 
   navigate(requested: ViewRef): void {
+    if (this._host.lockedRef && this._host.lockedRef.key !== requested.key) return;
     this.captureCurrentLocation();
     this._pendingLocation = undefined;
     const resolved = this.resolveChain(requested);
@@ -260,6 +265,7 @@ export class NavigationStore implements NavigationParticipantHost {
   }
 
   private resolveChain(initial: ViewRef): ViewRef {
+    if (this._host.lockedRef) return this._host.lockedRef;
     let ref = initial;
     const visited = new Set<string>();
 

@@ -1,7 +1,5 @@
 import { PageLayout, SettingsSection } from '@ply/ui/react/patterns';
 import FilesSettingsCard from '../components/FilesSettingsCard';
-import HiddenToolsSettingsCard from '../components/HiddenToolsSettingsCard';
-import InterfaceSettingsCard from '../components/InterfaceSettingsCard';
 import KeyboardSettingsCard from '../components/KeyboardSettingsCard';
 import SidebarMetadataSettingsCard from '../components/SidebarMetadataSettingsCard';
 import TerminalSettingsCard from '../components/TerminalSettingsCard';
@@ -27,14 +25,8 @@ export function InterfaceSettingsPage() {
       <SettingsSection title="侧边栏" bare>
         <SidebarMetadataSettingsCard />
       </SettingsSection>
-      <SettingsSection bare>
-        <InterfaceSettingsCard />
-      </SettingsSection>
       <SettingsSection title="键盘快捷键" bare>
         <KeyboardSettingsCard />
-      </SettingsSection>
-      <SettingsSection title="工具" bare>
-        <HiddenToolsSettingsCard />
       </SettingsSection>
     </div>
   );

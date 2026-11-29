@@ -60,25 +60,15 @@ function AgentDot({ color }: { color: string }) {
 const MOCK_AGENTS: ComposerAgentOption[] = [
   {
     id: 'claude',
-    name: 'Claude',
+    name: 'Claude Code',
     icon: <AgentDot color="#d97706" />,
     description: 'Anthropic Claude coding agent.',
-    groupLabel: 'Installed',
   },
   {
     id: 'codex',
     name: 'OpenAI Codex',
     icon: <AgentDot color="#10b981" />,
     description: 'OpenAI Codex CLI agent.',
-    groupLabel: 'Installed',
-  },
-  {
-    id: 'gemini',
-    name: 'Gemini CLI',
-    icon: <AgentDot color="#6366f1" />,
-    description: 'Google Gemini CLI agent.',
-    disabled: true,
-    groupLabel: 'Not installed',
   },
 ];
 

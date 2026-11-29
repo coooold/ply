@@ -125,7 +125,7 @@ describe('TaskPaletteRow', () => {
     });
 
     expect(state.openConversation).toHaveBeenCalledWith(
-      'conversation',
+      'acp-chat',
       { conversationId: 'conversation-1' },
       { preview: false }
     );

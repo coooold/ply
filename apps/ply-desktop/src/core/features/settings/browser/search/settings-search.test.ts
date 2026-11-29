@@ -126,5 +126,8 @@ describe('SETTINGS_SEARCH_INDEX integrity', () => {
     ]);
     expect(matchedTabsForQuery('终端字号')).toEqual(['interface']);
     expect(matchedTabsForQuery('浏览器配置')).toEqual(['browser']);
+    expect(matchedTabsForQuery('流程节点插件')).toEqual(['plugins']);
+    expect(matchedTabsForQuery('ply.repo-task')).toEqual(['plugins']);
+    expect(matchedTabsForQuery('单仓开发')).toEqual(['plugins']);
   });
 });

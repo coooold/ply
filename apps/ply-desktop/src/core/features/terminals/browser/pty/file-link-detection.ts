@@ -18,7 +18,6 @@ export type BufferLike = {
 export type FileLinkMatch = {
   range: ILink['range'];
   text: string;
-  isExternal: boolean;
 };
 
 type LogicalLine = {
@@ -53,7 +52,6 @@ export function findFileLinks(buffer: BufferLike, bufferLineNumber: number): Fil
       links.push({
         range: linkRange,
         text: matched,
-        isExternal: matched.startsWith('~/') || matched.startsWith('/'),
       });
     }
   }

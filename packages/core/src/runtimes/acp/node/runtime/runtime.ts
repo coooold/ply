@@ -9,7 +9,9 @@ import type {
   AcpEditQueuedPromptError,
   AcpExportRawLogError,
   AcpExportTranscriptError,
+  AcpInputDecision,
   AcpLoadHistoryError,
+  AcpResolveInputRequestError,
   AcpResolvePermissionError,
   AcpSendPromptError,
   AcpSessionStartMode,
@@ -128,6 +130,14 @@ export class AcpRuntime {
     optionId: string
   ): Result<void, AcpResolvePermissionError> {
     return this.manager.resolvePermission(conversationId, requestId, optionId);
+  }
+
+  resolveInputRequest(
+    conversationId: string,
+    requestId: string,
+    decision: AcpInputDecision
+  ): Result<void, AcpResolveInputRequestError> {
+    return this.manager.resolveInputRequest(conversationId, requestId, decision);
   }
 
   setOption(conversationId: string, configId: string, value: string | boolean) {

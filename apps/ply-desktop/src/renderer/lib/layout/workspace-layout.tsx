@@ -21,9 +21,10 @@ const LEFT_SIDEBAR_CLOSE_THRESHOLD = 1;
 interface WorkspaceLayoutProps {
   leftSidebar: ReactNode;
   mainContent: ReactNode;
+  bottomBar?: ReactNode;
 }
 
-export function WorkspaceLayout({ leftSidebar, mainContent }: WorkspaceLayoutProps) {
+export function WorkspaceLayout({ leftSidebar, mainContent, bottomBar }: WorkspaceLayoutProps) {
   const { isLeftOpen, toggleLeftSidebar, layoutStorage } = useWorkspaceLayoutContext();
   const binding = useCollapsiblePanelBinding({
     storageKey: 'workspace-outer',
@@ -37,7 +38,7 @@ export function WorkspaceLayout({ leftSidebar, mainContent }: WorkspaceLayoutPro
     closeThreshold: LEFT_SIDEBAR_CLOSE_THRESHOLD,
   });
 
-  return (
+  const panels = (
     <Resizable.Group id="workspace-outer" {...binding.groupProps}>
       {/* Closed = panel AND handle unmounted (sync contract: never program
           the panels). */}
@@ -60,6 +61,15 @@ export function WorkspaceLayout({ leftSidebar, mainContent }: WorkspaceLayoutPro
         {mainContent}
       </Resizable.Panel>
     </Resizable.Group>
+  );
+
+  if (!bottomBar) return panels;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="min-h-0 flex-1">{panels}</div>
+      {bottomBar}
+    </div>
   );
 }
 

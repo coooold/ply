@@ -9,15 +9,16 @@ import {
   FolderOpen,
   Globe,
   Pencil,
+  Settings,
   Trash2,
 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import {
   getProjectStore,
   projectDisplayName,
+  projectViewKind,
 } from '@core/features/projects/api/browser/stores/project-selectors';
 import { useConfirmDeleteProject } from '@core/features/projects/contributions/browser/use-confirm-delete-project';
-import { OpenInMenu } from '@core/features/settings/contributions/browser/open-in-menu';
 import { getGitRepositoryStore } from '@core/features/source-control/api/browser/stores/source-control-selectors';
 import { useOpenModal } from '@core/manifests/browser/modal-api';
 import { openExternal } from '@core/primitives/desktop-host/browser/host-client';
@@ -28,6 +29,7 @@ export const ProjectHeader = observer(function ProjectHeader({ projectId }: { pr
   const displayName = projectDisplayName(store) ?? '此项目';
   const confirmDeleteProject = useConfirmDeleteProject();
   const openRename = useOpenModal('renameProjectModal');
+  const openSettings = useOpenModal('projectSettingsModal');
   const repositoryStore = getGitRepositoryStore(projectId);
   const baseRemoteUrl = repositoryStore?.baseRemote?.url;
   const repository = parseRepositoryRef(repositoryStore?.canonicalRepositoryUrl);
@@ -40,6 +42,7 @@ export const ProjectHeader = observer(function ProjectHeader({ projectId }: { pr
 
   return (
     <EntityHeader
+      className="@container"
       icon={
         <StatusIcon
           aria-hidden
@@ -61,20 +64,35 @@ export const ProjectHeader = observer(function ProjectHeader({ projectId }: { pr
                 <Button
                   type="button"
                   variant="ghost"
+                  title={repositoryLabel}
+                  aria-label={repositoryLabel}
                   className="group flex max-w-64 items-center gap-1.5 text-sm text-foreground-muted transition-colors hover:text-foreground"
                   onClick={() => void openExternal(repositoryUrl)}
                 >
                   <Globe aria-hidden="true" className="size-3.5" />
-                  <span className="truncate">{repositoryLabel}</span>
+                  <span className="hidden truncate @lg:inline">{repositoryLabel}</span>
                   <ExternalLink
                     aria-hidden="true"
-                    className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
+                    className="hidden size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 @lg:inline"
                   />
                 </Button>
                 <Separator orientation="vertical" className="h-4 self-center!" />
               </>
             ) : null}
-            <OpenInMenu path={project.path} className="h-7 bg-background" />
+            {projectViewKind(store) === 'ready' && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                icon
+                aria-label="项目设置"
+                aria-haspopup="dialog"
+                title="项目设置"
+                onClick={() => void openSettings({ projectId })}
+              >
+                <Settings aria-hidden />
+              </Button>
+            )}
             <DropdownMenu.Root>
               <DropdownMenu.Trigger
                 render={

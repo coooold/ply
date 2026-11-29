@@ -9,11 +9,11 @@ export const SidebarPinnedTaskList = observer(function SidebarPinnedTaskList() {
   if (entries.length === 0) return null;
 
   return (
-    <SidebarGroup className="flex shrink-0 flex-col">
-      <div className="flex h-[40px] items-center justify-between pr-2.5 pl-5">
+    <SidebarGroup className="mb-1 flex max-h-1/2 shrink-0 flex-col overflow-y-auto">
+      <div className="flex h-7 shrink-0 items-center px-3">
         <MicroLabel className="font-medium text-foreground-tertiary-passive">已置顶</MicroLabel>
       </div>
-      <SidebarMenu className="px-3 pb-2">
+      <SidebarMenu className="px-2 pb-1">
         {entries.map(({ projectId, taskId }) => (
           <SidebarTaskItem
             key={`${projectId}:${taskId}`}

@@ -282,6 +282,8 @@ export class TuiAgentsRuntime {
           parse: (intent) => {
             const parsed = persistedTuiAgentStartInputSchema.safeParse(intent.payload);
             if (!parsed.success) return { suspend: 'reconcile-failed' };
+            const provider = this.resolveProvider(parsed.data.providerId);
+            if (!provider.success) return { suspend: provider.error.type };
             if (parsed.data.lastAgentState) {
               this.agentStates.restore(parsed.data.lastAgentState);
             }

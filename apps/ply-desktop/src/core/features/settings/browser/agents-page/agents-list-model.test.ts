@@ -3,7 +3,6 @@ import { observable, runInAction } from 'mobx';
 import { describe, expect, it } from 'vitest';
 import {
   AGENTS_SECTION_INSTALLED,
-  AGENTS_SECTION_NOT_INSTALLED,
   AGENTS_SECTION_RECOMMENDED,
   createAgentsListView,
   type AgentListItem,
@@ -12,10 +11,7 @@ import {
 const agents = [
   { id: 'opencode', name: 'OpenCode', status: 'available' },
   { id: 'codex', name: 'Codex', status: 'missing' },
-  { id: 'claude', name: 'Claude', status: 'available' },
-  { id: 'qwen', name: 'Qwen', status: 'missing' },
-  { id: 'pi', name: 'Pi', status: 'missing' },
-  { id: 'auggie', name: 'Auggie', status: 'missing' },
+  { id: 'claude', name: 'Claude Code', status: 'available' },
 ] satisfies AgentListItem[];
 
 function externalSource<T extends AgentListItem>(items: () => T[]): ExternalListSource<T> {
@@ -23,18 +19,16 @@ function externalSource<T extends AgentListItem>(items: () => T[]): ExternalList
 }
 
 describe('createAgentsListView', () => {
-  it('sorts by name and groups into the three fixed sections in order', () => {
+  it('groups supported agents by availability and hides removed agents', () => {
     const view = createAgentsListView(externalSource(() => agents));
 
     expect(view.store.sections?.map((section) => section.key)).toEqual([
       AGENTS_SECTION_INSTALLED,
       AGENTS_SECTION_RECOMMENDED,
-      AGENTS_SECTION_NOT_INSTALLED,
     ]);
     expect(view.store.sections?.map((section) => section.items.map((item) => item.name))).toEqual([
-      ['Claude', 'OpenCode'],
-      ['Codex', 'Pi'],
-      ['Auggie', 'Qwen'],
+      ['Claude Code'],
+      ['Codex'],
     ]);
   });
 
@@ -45,7 +39,6 @@ describe('createAgentsListView', () => {
 
     expect(view.store.sections?.map((section) => section.key)).toEqual([
       AGENTS_SECTION_RECOMMENDED,
-      AGENTS_SECTION_NOT_INSTALLED,
     ]);
   });
 
@@ -56,14 +49,10 @@ describe('createAgentsListView', () => {
       return view.store.sections?.map((section) => section.items.map((item) => item.name));
     };
 
-    expect(search('o')).toEqual([['OpenCode'], ['Codex']]);
-    expect(search('CLAUDE')).toEqual([['Claude']]);
+    expect(search('o')).toEqual([['Claude Code'], ['Codex']]);
+    expect(search('CLAUDE')).toEqual([['Claude Code']]);
     expect(search('nothing')).toEqual([]);
-    expect(search('')).toEqual([
-      ['Claude', 'OpenCode'],
-      ['Codex', 'Pi'],
-      ['Auggie', 'Qwen'],
-    ]);
+    expect(search('')).toEqual([['Claude Code'], ['Codex']]);
   });
 
   it('re-derives when the observable source changes', () => {

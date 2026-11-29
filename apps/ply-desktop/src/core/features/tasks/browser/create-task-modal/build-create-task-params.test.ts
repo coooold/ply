@@ -8,7 +8,6 @@ const agent = asAgentProviderId;
 
 function makeInitialConversationState(
   provider: AgentProviderId,
-  autoApprove: boolean,
   overrides: Partial<InitialConversationState> = {}
 ): InitialConversationState {
   return {
@@ -23,12 +22,13 @@ function makeInitialConversationState(
     setPrompt: () => {},
     issueContext: null,
     setIssueContext: () => {},
-    autoApprove,
+    autoApprove: false,
     setAutoApprove: () => {},
     issueContextEditorOpen: false,
     setIssueContextEditorOpen: () => {},
     model: null,
     setModel: () => {},
+    chatOnly: true,
     useChatUi: false,
     setUseChatUi: () => {},
     initialPromptSupported: true,
@@ -39,22 +39,9 @@ function makeInitialConversationState(
 }
 
 describe('buildInitialConversation', () => {
-  it('uses the draft auto-approve value for supported providers', () => {
-    expect(buildInitialConversation(makeInitialConversationState(agent('claude'), true))).toEqual(
-      expect.objectContaining({ provider: 'claude', autoApprove: true })
-    );
-  });
-
-  it('preserves a capability-gated false auto-approve value', () => {
-    expect(buildInitialConversation(makeInitialConversationState(agent('jules'), false))).toEqual(
-      expect.objectContaining({ provider: 'jules', autoApprove: false })
-    );
-  });
-
-  it('builds an ACP initial queue from prompt and stashed mention contexts', () => {
+  it('builds a chat queue without terminal settings', () => {
     const conversation = buildInitialConversation(
-      makeInitialConversationState(agent('claude'), false, {
-        useChatUi: true,
+      makeInitialConversationState(agent('claude'), {
         prompt: 'Check (issue:github:123)',
         model: 'ignored-plugin-model',
         options: { model: 'astra', reasoning_effort: 'xhigh' },
@@ -65,10 +52,10 @@ describe('buildInitialConversation', () => {
       })
     );
 
-    expect(conversation?.type).toBe('acp');
+    expect(conversation).not.toHaveProperty('model');
+    expect(conversation).not.toHaveProperty('initialPrompt');
+    expect(conversation).not.toHaveProperty('autoApprove');
     expect(conversation?.options).toEqual({ model: 'astra', reasoning_effort: 'xhigh' });
-    expect(conversation?.model).toBeUndefined();
-    expect(conversation?.initialPrompt).toBeUndefined();
     expect(conversation?.initialQueue).toEqual([
       {
         text: 'Check (issue:github:123)',
@@ -77,14 +64,27 @@ describe('buildInitialConversation', () => {
     ]);
   });
 
-  it('omits PTY initial prompt when the selected agent cannot receive one', () => {
+  it('opens an empty chat when no prompt is entered', () => {
     const conversation = buildInitialConversation(
-      makeInitialConversationState(agent('jules'), false, {
+      makeInitialConversationState(agent('claude'), { prompt: '   ' })
+    );
+
+    expect(conversation?.initialQueue).toBeUndefined();
+  });
+
+  it('does not create a terminal conversation when the provider cannot receive chat prompts', () => {
+    const conversation = buildInitialConversation(
+      makeInitialConversationState(agent('jules'), {
         initialPromptSupported: false,
       })
     );
 
-    expect(conversation?.type).toBe('pty');
-    expect(conversation?.initialPrompt).toBeUndefined();
+    expect(conversation).toBeUndefined();
+  });
+
+  it('allows task creation without an initial conversation when no agent is selected', () => {
+    expect(
+      buildInitialConversation(makeInitialConversationState(agent('claude'), { provider: null }))
+    ).toBeUndefined();
   });
 });

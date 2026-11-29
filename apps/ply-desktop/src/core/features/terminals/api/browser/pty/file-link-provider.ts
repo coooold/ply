@@ -62,16 +62,17 @@ export class FileLinkProvider implements ILinkProvider {
   constructor(
     private readonly terminal: Terminal,
     private readonly onOpenFile: (filePath: string) => void,
-    private readonly onOpenExternal: (filePath: string) => void,
     private readonly tracker = activationModifierTracker
   ) {
     attachActivationModifierListeners();
   }
 
   provideLinks(bufferLineNumber: number, callback: (links: ILink[] | undefined) => void): void {
-    const links = findFileLinks(this.terminal.buffer.active, bufferLineNumber).map((match) =>
-      this.toXtermLink(match)
-    );
+    // Paths previously handed to the OS remain detectable for the copy-link
+    // context menu, but only relative paths are clickable in the terminal.
+    const links = findFileLinks(this.terminal.buffer.active, bufferLineNumber)
+      .filter(({ text }) => !text.startsWith('/') && !text.startsWith('~/'))
+      .map((match) => this.toXtermLink(match));
     callback(links.length > 0 ? links : undefined);
   }
 
@@ -90,11 +91,7 @@ export class FileLinkProvider implements ILinkProvider {
       activate: (event, linkText) => {
         if (!isPrimaryMouseButton(event)) return;
         if (!this.tracker.isPressed(event)) return;
-        if (match.isExternal) {
-          this.onOpenExternal(linkText);
-        } else {
-          this.onOpenFile(normalizeFilePath(linkText));
-        }
+        this.onOpenFile(normalizeFilePath(linkText));
       },
       dispose: () => {
         this.tracker.leave(link.decorations ?? decorations);

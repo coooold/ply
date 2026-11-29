@@ -2,7 +2,7 @@ import type { ComponentType } from 'react';
 
 declare const modalBrand: unique symbol;
 
-export type ModalSize = 'xs' | 'sm' | 'md' | 'lg';
+export type ModalSize = 'xs' | 'sm' | 'md' | 'lg' | 'workbench';
 export type ModalPosition = 'center' | 'top';
 
 interface ModalTypes<TResult> {

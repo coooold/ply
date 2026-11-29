@@ -32,6 +32,8 @@ const SIZE_CLASSES: Record<ModalSize, string> = {
   sm: 'sm:max-w-sm',
   md: 'sm:max-w-lg',
   lg: 'sm:max-w-2xl',
+  workbench:
+    'h-[min(52rem,calc(100dvh-2rem))] w-[min(70rem,calc(100%-2rem))] [-webkit-app-region:no-drag]',
 };
 
 const POSITION_CLASSES: Record<ModalPosition, string> = {
@@ -201,7 +203,8 @@ const ModalDialog = observer(function ModalDialog({
             }
           }}
           className={cn(
-            'surface-elevated fixed left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-(--em-surface) text-sm ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+            'surface-elevated fixed left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-(--em-surface) text-sm duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+            runtimeEntry.size !== 'workbench' && 'ring-1 ring-foreground/10',
             POSITION_CLASSES[runtimeEntry.position ?? 'center'],
             SIZE_CLASSES[runtimeEntry.size ?? 'md']
           )}

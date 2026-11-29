@@ -178,8 +178,8 @@ export const SidebarProjectItem = observer(function SidebarProjectItem({
                   type="button"
                   aria-label={
                     createDisabledReason
-                      ? `为 ${projectLabel} 新建任务。 ${createDisabledReason}`
-                      : `为 ${projectLabel} 新建任务`
+                      ? `为 ${projectLabel} 创建任务。 ${createDisabledReason}`
+                      : `为 ${projectLabel} 创建任务`
                   }
                   className={
                     'opacity-0 transition-opacity duration-150 group-hover/row:opacity-100'
@@ -198,7 +198,7 @@ export const SidebarProjectItem = observer(function SidebarProjectItem({
             <Tooltip.Content>
               {createDisabledReason ?? (
                 <>
-                  新建任务
+                  创建任务
                   <BoundShortcut command="app.newTask" variant="keycaps" />
                 </>
               )}

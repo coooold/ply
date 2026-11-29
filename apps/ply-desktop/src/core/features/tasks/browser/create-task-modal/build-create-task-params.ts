@@ -4,8 +4,7 @@ import type { InitialConversationState } from '@core/features/tasks/contribution
 import { extractIssueMentionTargets } from '@core/primitives/issues/api';
 import type { TaskConfig } from '@core/primitives/tasks/api';
 import type { TaskLifecycleStatus } from '@core/primitives/tasks/api';
-import { buildFinalPrompt } from './initial-conversation-text';
-import type { LinkedType } from './use-create-task-state';
+import type { CreateTaskState, LinkedType } from './use-create-task-state';
 
 function buildInitialQueue(state: InitialConversationState) {
   const text = state.prompt.trim();
@@ -35,21 +34,14 @@ export function buildInitialConversation(
   state: InitialConversationState
 ): NonNullable<TaskConfig['initialConversation']> | undefined {
   const { provider } = state;
-  if (!provider) return undefined;
-  const type = state.useChatUi ? 'acp' : 'pty';
+  if (!provider || !state.initialPromptSupported) return undefined;
 
   return {
     id: crypto.randomUUID(),
     provider,
     title: nextDefaultConversationTitle(provider, []),
-    ...(type === 'acp'
-      ? { initialQueue: buildInitialQueue(state) }
-      : state.initialPromptSupported
-        ? { initialPrompt: buildFinalPrompt(state.issueContext, state.prompt) }
-        : {}),
-    autoApprove: state.autoApprove,
-    ...(type === 'acp' ? { options: state.options } : { model: state.model ?? undefined }),
-    type,
+    initialQueue: buildInitialQueue(state),
+    options: state.options,
   };
 }
 
@@ -59,4 +51,17 @@ export function deriveInitialStatus(
 ): TaskLifecycleStatus | undefined {
   if (linkedType !== 'pr' || !linkedPR) return undefined;
   return linkedPR.status === 'open' && !linkedPR.isDraft ? 'review' : undefined;
+}
+
+export function buildTaskCreationConfig(
+  state: CreateTaskState,
+  initialConversation?: InitialConversationState
+): TaskConfig {
+  return {
+    version: '1',
+    name: state.taskName.effectiveTaskName,
+    linkedIssue: state.linkedType === 'issue' ? (state.linkedIssue ?? undefined) : undefined,
+    initialStatus: deriveInitialStatus(state.linkedType, state.linkedPR),
+    initialConversation: initialConversation && buildInitialConversation(initialConversation),
+  };
 }

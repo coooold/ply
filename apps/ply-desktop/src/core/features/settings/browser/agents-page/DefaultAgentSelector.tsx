@@ -26,21 +26,19 @@ export const DefaultAgentSelector: React.FC = () => {
   };
 
   return (
-    <div className="flex items-center justify-between gap-4 rounded-lg border bg-background-1 p-3 px-4">
+    <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border bg-background-1 p-3 px-4">
       <div className="flex flex-col gap-1">
         <span className="text-sm text-foreground">Default agent</span>
         <span className="text-xs text-foreground-muted">
           Selected by default when creating a new task.
         </span>
       </div>
-      <div className="w-44 shrink-0">
-        <AgentSelector
-          value={defaultAgent}
-          onChange={handleChange}
-          disabled={isLoading || isSaving}
-          className="w-full"
-        />
-      </div>
+      <AgentSelector
+        aria-label="Default agent"
+        value={defaultAgent}
+        onChange={handleChange}
+        disabled={isLoading || isSaving}
+      />
     </div>
   );
 };

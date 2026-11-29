@@ -1,11 +1,11 @@
-import { Bot, MessageCircle, Paperclip, ShieldCheck, Terminal } from 'lucide-react';
+import { MessageCircle, Paperclip, ShieldCheck, Terminal } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '../../primitives/button';
 import { Input } from '../../primitives/input';
+import { RadioGroup } from '../../primitives/radio-group';
 import { Toggle } from '../../primitives/toggle';
 import { CreateFromPicker } from './create-from-picker';
 import type {
-  CreateTaskAgentOption,
   CreateTaskBlocker,
   CreateTaskEffortOption,
   CreateTaskModalProps,
@@ -13,7 +13,12 @@ import type {
   CreateTaskPromptHandle,
   CreateTaskPromptIntent,
 } from './create-task-modal.types';
-import { availabilityReason } from './create-task-options';
+import {
+  CreateTaskOptionState,
+  availabilityReason,
+  optionsFrom,
+  selectedOption,
+} from './create-task-options';
 import { CreateTaskPrompt } from './create-task-prompt';
 import { FooterChoicePicker } from './footer-choice-picker';
 import { ProjectPicker } from './project-picker';
@@ -49,7 +54,7 @@ export function CreateTaskModal({ state, onIntent }: CreateTaskModalProps) {
   const originRef = useRef<HTMLButtonElement>(null);
   const workspaceRef = useRef<HTMLButtonElement>(null);
   const taskNameRef = useRef<HTMLInputElement>(null);
-  const agentRef = useRef<HTMLButtonElement>(null);
+  const agentRef = useRef<HTMLDivElement>(null);
   const modelRef = useRef<HTMLButtonElement>(null);
   const effortRef = useRef<HTMLButtonElement>(null);
   const autoApproveRef = useRef<HTMLButtonElement>(null);
@@ -84,9 +89,13 @@ export function CreateTaskModal({ state, onIntent }: CreateTaskModalProps) {
       case 'resource':
         promptRef.current?.focus();
         return;
-      case 'agent':
-        agentRef.current?.focus();
+      case 'agent': {
+        const option = agentRef.current?.querySelector<HTMLElement>(
+          '[role="radio"]:not([data-disabled])'
+        );
+        (option ?? agentRef.current)?.focus();
         return;
+      }
       case 'model':
         modelRef.current?.focus();
         return;
@@ -149,7 +158,9 @@ export function CreateTaskModal({ state, onIntent }: CreateTaskModalProps) {
           ? 'Task name…'
           : (state.taskName.suggestion ?? 'Task name…');
 
-  const agentOpen = state.overlay.kind === 'agent';
+  const agents = state.run.agent;
+  const agentUnavailable = availabilityReason(agents.availability);
+  const agentOptions = optionsFrom(agents.options);
   const modelOpen = state.overlay.kind === 'model';
   const effortOpen = state.overlay.kind === 'effort';
 
@@ -243,21 +254,45 @@ export function CreateTaskModal({ state, onIntent }: CreateTaskModalProps) {
 
       <div className={styles.footer}>
         <div className={styles.footerStart}>
-          <FooterChoicePicker
-            label="Agent"
-            icon={<Bot />}
-            overlay="agent"
-            open={agentOpen}
-            state={state.run.agent}
-            triggerRef={agentRef}
-            flexible
-            getLabel={(agent: CreateTaskAgentOption) => agent.label}
-            getDescription={(agent: CreateTaskAgentOption) => agent.description}
-            onQueryChange={(query) => onIntent({ type: 'run.agent-query-changed', query })}
-            onSelect={(agentId) => onIntent({ type: 'run.agent-selected', agentId })}
-            onRetry={() => onIntent({ type: 'run.agent-retry-requested' })}
-            onIntent={onIntent}
-          />
+          <div ref={agentRef} tabIndex={-1} title={agentUnavailable}>
+            <RadioGroup.Root
+              layout="inline"
+              value={selectedOption(agents.selection)?.id ?? ''}
+              disabled={Boolean(agentUnavailable)}
+              aria-label="Agent"
+              onValueChange={(id) => {
+                const option = agentOptions.find((agent) => agent.id === id);
+                if (!agentUnavailable && option?.availability.kind === 'available') {
+                  onIntent({ type: 'run.agent-selected', agentId: option.id });
+                }
+              }}
+            >
+              {agentOptions.map((agent, index) => {
+                const labelId = `${descriptionId}-agent-${index}`;
+                const unavailable = availabilityReason(agent.availability);
+                return (
+                  <label
+                    className={styles.agentOption}
+                    key={agent.id}
+                    title={unavailable ?? agent.description ?? undefined}
+                  >
+                    <RadioGroup.Item
+                      value={agent.id}
+                      disabled={Boolean(unavailable)}
+                      aria-labelledby={labelId}
+                      aria-description={unavailable}
+                    />
+                    {agent.artwork}
+                    <span id={labelId}>{agent.label}</span>
+                  </label>
+                );
+              })}
+            </RadioGroup.Root>
+            <CreateTaskOptionState
+              state={agents.options}
+              onRetry={() => onIntent({ type: 'run.agent-retry-requested' })}
+            />
+          </div>
           <FooterChoicePicker
             label="Model"
             overlay="model"

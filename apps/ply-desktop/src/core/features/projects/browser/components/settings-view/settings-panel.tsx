@@ -1,5 +1,7 @@
 import { Button, Spinner } from '@ply/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
+import { useState } from 'react';
+import { ProjectOrchestrationSettings } from '@core/features/orchestration/contributions/browser/project-orchestration-settings';
 import {
   asAvailableProject,
   getProjectSettingsStore,
@@ -7,17 +9,22 @@ import {
 } from '@core/features/projects/api/browser/stores/project-selectors';
 import { ProjectSettingsForm } from '@core/features/projects/browser/components/settings-view/project-settings-form';
 import { getProjectLiveActionDisabledReason } from '@core/features/projects/contributions/browser/project-live-action-guard';
-import { projectViewDef } from '@core/features/projects/contributions/views';
-import { useCurrentViewParams } from '@core/primitives/navigation/browser/navigation-hooks';
 import type {
   ProjectDurableSettingsDomains,
   ProjectSettingsDomains,
 } from '../../../api/project-settings-page';
 
-export const SettingsPanel = observer(function SettingsPanel() {
-  const {
-    params: { projectId },
-  } = useCurrentViewParams(projectViewDef);
+export const SettingsPanel = observer(function SettingsPanel({
+  projectId,
+  onProjectEditState,
+  onOrchestrationEditState,
+}: {
+  projectId: string;
+  onProjectEditState: (state: 'clean' | 'dirty' | 'saving') => void;
+  onOrchestrationEditState: (state: 'clean' | 'dirty' | 'saving') => void;
+}) {
+  const [orchestrationVisited, setOrchestrationVisited] = useState(false);
+  const [section, setSection] = useState<'project' | 'orchestration'>('project');
   const context = asAvailableProject(getProjectStore(projectId));
   const store = getProjectSettingsStore(projectId);
   const hostDomains = store?.hostDomains;
@@ -60,18 +67,53 @@ export const SettingsPanel = observer(function SettingsPanel() {
   }
 
   return (
-    <ProjectSettingsForm
-      key={projectId}
-      projectId={projectId}
-      domains={domains}
-      configMigrations={configMigrations}
-      hostActionReason={hostActionReason}
-      hostObservationKind={hostDomains?.kind ?? 'unavailable'}
-      onSuccess={() => {}}
-      save={(s) => store.save(s)}
-      writeConfigToRepo={(request) => store.writeConfigToRepo(request)}
-      migrateProjectConfig={(request) => store.migrateProjectConfig(request)}
-    />
+    <div className="flex flex-col gap-3">
+      <div className="flex gap-1">
+        <Button
+          size="sm"
+          variant={section === 'project' ? 'secondary' : 'ghost'}
+          aria-pressed={section === 'project'}
+          onClick={() => setSection('project')}
+        >
+          项目配置
+        </Button>
+        <Button
+          size="sm"
+          variant={section === 'orchestration' ? 'secondary' : 'ghost'}
+          aria-pressed={section === 'orchestration'}
+          onClick={() => {
+            setOrchestrationVisited(true);
+            setSection('orchestration');
+          }}
+        >
+          任务编排
+        </Button>
+      </div>
+      <div hidden={section !== 'project'}>
+        <ProjectSettingsForm
+          key={projectId}
+          projectId={projectId}
+          onEditStateChange={onProjectEditState}
+          active={section === 'project'}
+          domains={domains}
+          configMigrations={configMigrations}
+          hostActionReason={hostActionReason}
+          hostObservationKind={hostDomains?.kind ?? 'unavailable'}
+          onSuccess={() => {}}
+          save={(s) => store.save(s)}
+          writeConfigToRepo={(request) => store.writeConfigToRepo(request)}
+          migrateProjectConfig={(request) => store.migrateProjectConfig(request)}
+        />
+      </div>
+      {orchestrationVisited && (
+        <div hidden={section !== 'orchestration'}>
+          <ProjectOrchestrationSettings
+            projectId={projectId}
+            onEditStateChange={onOrchestrationEditState}
+          />
+        </div>
+      )}
+    </div>
   );
 });
 

@@ -1,4 +1,5 @@
 import type { Logger } from '@ply/shared/logger';
+import type { Clock } from '@ply/shared/scheduling';
 import type { PromptAttachment, QueuedPrompt } from '#runtimes/acp/api';
 import type { AcpAgentApi } from '#services/agent-plugins/api/plugins';
 
@@ -27,6 +28,7 @@ export interface SessionCellDeps {
   agent: AcpAgentApi;
   resolveAttachment: ResolvePromptAttachment;
   logger: Logger;
+  clock?: Clock;
   callbacks?: SessionCellCallbacks;
 }
 

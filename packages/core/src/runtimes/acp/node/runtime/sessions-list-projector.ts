@@ -12,6 +12,7 @@ export type SessionSummaryState = {
   isGenerating: boolean;
   backgroundAgentCount: number;
   pendingPermissions?: SessionState['pendingPermissions'];
+  pendingInputRequests?: SessionState['pendingInputRequests'];
   queuedPrompts?: SessionState['queuedPrompts'];
   pendingPermissionCount?: number;
   queuedPromptCount?: number;
@@ -47,6 +48,9 @@ export class SessionsListProjector {
       lastStopReason: cell?.sessionState.lastStopReason ?? null,
       lastTurnErrored: cell?.sessionState.lastTurnErrored ?? false,
       pendingPermissionCount: state.pendingPermissionCount ?? state.pendingPermissions?.length ?? 0,
+      ...(state.pendingInputRequests?.length
+        ? { pendingInputRequestCount: state.pendingInputRequests.length }
+        : {}),
       backgroundAgentCount: state.backgroundAgentCount,
       queuedPromptCount: state.queuedPromptCount ?? state.queuedPrompts?.length ?? 0,
       title: cell?.transcript.title ?? null,
@@ -185,6 +189,7 @@ function sessionSummaryEquals(
     current.lastStopReason === candidate.lastStopReason &&
     current.lastTurnErrored === candidate.lastTurnErrored &&
     current.pendingPermissionCount === candidate.pendingPermissionCount &&
+    current.pendingInputRequestCount === candidate.pendingInputRequestCount &&
     current.backgroundAgentCount === candidate.backgroundAgentCount &&
     current.queuedPromptCount === candidate.queuedPromptCount &&
     current.title === candidate.title &&

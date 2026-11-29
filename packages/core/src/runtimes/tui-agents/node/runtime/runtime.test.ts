@@ -745,6 +745,37 @@ describe('TuiAgentsRuntime', () => {
     });
   });
 
+  it('does not attach to tmux sessions for unregistered providers during recovery', async () => {
+    const legacyName = makeLegacyTmuxSessionName('project:task:conversation-1');
+    const intents = createMemorySessionIntentStore();
+    await intents.saveActive({
+      conversationId: 'conversation-1',
+      sessionId: 'provider-session',
+      payload: {
+        ...startInput({ providerId: 'retired-agent', sessionId: 'provider-session' }),
+        tmuxSessionName: legacyName,
+      },
+    });
+    const exec = vi.fn(async () => ({ stdout: `${legacyName}\t42\t\n`, stderr: '' }));
+    const { runtime, spawner, agentHost } = createRuntime({ intents, exec: { exec } });
+    vi.mocked(agentHost.resolveTuiProvider).mockReturnValue(null);
+    vi.mocked(agentHost.get).mockReturnValue(undefined);
+
+    try {
+      await runtime.reconcile();
+
+      expect(spawner.specs).toHaveLength(0);
+      expect(peek(runtime.sessionsLiveModel.get(undefined)!.states.list)).toEqual({});
+      expect(intents.snapshot()[0]).toMatchObject({
+        conversationId: 'conversation-1',
+        status: 'suspended',
+        suspendedCause: 'unknown-provider',
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('stopSession retains scrollback, stays sweep-inert, and remains resumable', async () => {
     const clock = createManualClock(0);
     const { runtime, spawner } = createRuntime({

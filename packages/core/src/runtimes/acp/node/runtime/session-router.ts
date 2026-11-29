@@ -1,4 +1,5 @@
 import type {
+  CreateElicitationResponse,
   CreateTerminalRequest,
   CreateTerminalResponse,
   RequestPermissionRequest,
@@ -9,6 +10,7 @@ import type { Logger } from '@ply/shared/logger';
 import type { NormalizedEvent } from '#runtimes/acp/api';
 import type { InboundRouter } from '#runtimes/acp/node/agent-ports/agent-client';
 import type { AcpConnectionContext } from '#runtimes/acp/node/connection/source';
+import type { SessionFormRequest } from '#runtimes/acp/node/session/input-request-broker';
 
 export interface SessionRouteTarget {
   onSessionUpdate(
@@ -22,6 +24,11 @@ export interface SessionRouteTarget {
     connection: AcpConnectionContext,
     params: RequestPermissionRequest
   ): Promise<RequestPermissionResponse>;
+  onInputRequest(
+    conversationId: string,
+    connection: AcpConnectionContext,
+    params: SessionFormRequest
+  ): Promise<CreateElicitationResponse>;
   onCreateTerminal(
     conversationId: string,
     connection: AcpConnectionContext,
@@ -65,6 +72,18 @@ export class SessionRouter implements InboundRouter {
     );
     if (!conversationId) return Promise.resolve({ outcome: { outcome: 'cancelled' } });
     return this.target.onPermissionRequest(conversationId, connection, params);
+  }
+
+  onInputRequest(
+    connection: AcpConnectionContext,
+    params: SessionFormRequest
+  ): Promise<CreateElicitationResponse> {
+    // Unlike replay updates, a form belongs to the exact active provider session.
+    const conversationId = this.routes
+      .get(routeOwnerId(connection.key, connection.generation))
+      ?.get(params.sessionId);
+    if (!conversationId) return Promise.resolve({ action: 'cancel' });
+    return this.target.onInputRequest(conversationId, connection, params);
   }
 
   onCreateTerminal(

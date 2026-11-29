@@ -199,7 +199,7 @@ describe('adopted automation configuration', () => {
     expect(conversation?.config).toMatchObject({ type: 'pty', autoApprove });
     expect(
       taskParamsForRun(run, 'project-1', 'task-1', 'workspace-1', conversation).taskConfig
-        .initialConversation?.autoApprove
-    ).toBe(autoApprove);
+        .initialConversation
+    ).not.toHaveProperty('autoApprove');
   });
 });

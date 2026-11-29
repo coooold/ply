@@ -45,13 +45,7 @@ describe('FrontendPty xterm host', () => {
     });
 
     const { FrontendPty } = await getPtyModule();
-    const frontendPty = new FrontendPty(
-      'test-session',
-      undefined,
-      undefined,
-      undefined,
-      noopConnector()
-    );
+    const frontendPty = new FrontendPty('test-session', undefined, undefined, noopConnector());
     const host = document.querySelector('[data-terminal-host="true"]');
     const dims =
       (
@@ -88,13 +82,7 @@ describe('FrontendPty xterm host', () => {
     });
 
     const { FrontendPty } = await getPtyModule();
-    const frontendPty = new FrontendPty(
-      'test-session',
-      undefined,
-      undefined,
-      undefined,
-      noopConnector()
-    );
+    const frontendPty = new FrontendPty('test-session', undefined, undefined, noopConnector());
     const host = document.querySelector('[data-terminal-host="true"]');
     const dims =
       (

@@ -9,7 +9,11 @@ import { describe, expect, it } from 'vitest';
 import canaryConfig from '../../../electron-builder.canary.config.ts';
 import stableConfig from '../../../electron-builder.config.ts';
 import packageJson from '../../../package.json';
-import { createGitHubPackageConfig, createReleaseBuildConfig } from './build-config.ts';
+import {
+  createGitHubPackageConfig,
+  createLocalFastPackageConfig,
+  createReleaseBuildConfig,
+} from './build-config.ts';
 
 const packageFile = fileURLToPath(new URL('../../../package.json', import.meta.url));
 const projectDir = dirname(packageFile);
@@ -83,6 +87,21 @@ it('packages for the workflow repository without upstream signing or storage', a
   expect(config.win?.azureSignOptions).toBeUndefined();
   expect(config.mac).toMatchObject({ identity: '-', notarize: false });
   expect(stableConfig.win?.azureSignOptions).toBeDefined();
+});
+
+it('uses faster DMG compression only for the local fast package', async () => {
+  const release = createGitHubPackageConfig(stableConfig, 'coooold/ply');
+  const fast = createLocalFastPackageConfig(release);
+  await new Packager({ projectDir, config: fast }).validateConfig();
+
+  expect(fast.compression).toBe('normal');
+  expect(fast.directories?.output).toBe('release-fast');
+  expect(fast.dmg).toMatchObject({ format: 'UDZO', writeUpdateInfo: false });
+  expect(fast.mac).toEqual(release.mac);
+  expect(release.compression).toBe('maximum');
+  expect(release.directories?.output).toBe('release');
+  expect(release.dmg?.format).toBe('UDBZ');
+  expect(release.dmg?.writeUpdateInfo).toBeUndefined();
 });
 
 it.each([stableConfig, canaryConfig])('unpacks TypeScript and Pyright runtime assets', (config) => {

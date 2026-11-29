@@ -1,22 +1,14 @@
 import type { SerializedHostRef } from '@ply/core/primitives/host/api';
 import type { SessionSummary } from '@ply/core/runtimes/acp/api/client';
-import type { TuiSessionList } from '@ply/core/runtimes/tui-agents/api';
 import { createScope, type Disposable } from '@ply/shared/concurrency';
-import { ReplicaLog } from '@ply/wire/live';
 import { observe, remote } from '@ply/wire/state';
-import type { Terminal } from '@xterm/xterm';
 import { action, computed, makeObservable, observable, reaction, runInAction } from 'mobx';
 import { conversationsContract } from '@core/features/conversations/api';
-// TODO(conversations-extraction): Inject file-link handlers instead of importing task editor plumbing.
-import { makeFileLinkHandlers } from '@core/features/editor/api/browser/open-file-in-file-editor';
 import {
   classifyLiveRuntimeObservation,
   type LiveRuntimeObservation,
 } from '@core/features/projects/api/browser/live-runtime-observation';
 import type { ProjectHostAccess } from '@core/features/projects/api/browser/stores/project-context';
-import type { FrontendPtyConnector } from '@core/features/terminals/api/browser/pty/pty';
-import { PtySession } from '@core/features/terminals/api/browser/pty/pty-session';
-import { createXtermLogSink } from '@core/features/terminals/api/browser/pty/xterm-log-sink';
 import { type AgentStatus, type NotificationType } from '@core/primitives/agents/api';
 import { Resource } from '@core/primitives/async-resource/browser/resource';
 import {
@@ -24,31 +16,14 @@ import {
   type ConversationEvent,
   type CreateConversationParams,
 } from '@core/primitives/conversations/api';
-import { log } from '@core/primitives/logging/browser/logger';
-import { makePtySessionId } from '@core/primitives/pty/api';
 import { getConversationsClient } from './client';
 
-/**
- * Supplies measured terminal dimensions for a conversation's PTY spawn.
- * Injected by the workbench composition (which owns the pane layout); may wait
- * briefly for the pane's first measurement. Resolves null when no measurement
- * is available in time, in which case the spawn falls back to the backend
- * default size.
- */
-export type ConversationInitialSizeResolver = (
-  conversationId?: string
-) => Promise<{ cols: number; rows: number } | null>;
-
 export class ConversationManagerStore implements Disposable {
-  private _initialSizeResolver: ConversationInitialSizeResolver | null = null;
   private offAgentStatusChanged: (() => void) | null = null;
-  private offTuiSessionState: (() => void) | null = null;
   private offAcpSessionState: (() => void) | null = null;
   private offConversationCreated: (() => void) | null = null;
   private offConversationChanges: (() => void) | null = null;
   private offConversationDeleted: (() => void) | null = null;
-  private readonly _disposeHostReaction: () => void;
-  private _hasObservedTuiSessions = false;
   private _hasObservedAcpSessions = false;
   private _disposed = false;
   private _membershipChangesDuringLoad: Set<string> | null = null;
@@ -58,9 +33,6 @@ export class ConversationManagerStore implements Disposable {
   readonly list: Resource<Conversation[]>;
   /** Runtime state stores reconciled from successful loads and conversation events. */
   conversations = observable.map<string, ConversationStore>();
-  /** Session layer keyed by conversation id — created alongside data, connected lazily. */
-  sessions = observable.map<string, PtySession>();
-  activeTuiSessionIds = observable.set<string>();
   activeAcpSessionIds = observable.set<string>();
 
   constructor(
@@ -70,20 +42,13 @@ export class ConversationManagerStore implements Disposable {
     private readonly sessionHost: () => SerializedHostRef,
     readonly hostAccess?: ProjectHostAccess
   ) {
-    makeObservable<ConversationManagerStore, '_hasObservedAcpSessions' | '_hasObservedTuiSessions'>(
-      this,
-      {
-        conversations: observable,
-        sessions: observable,
-        activeTuiSessionIds: observable,
-        activeAcpSessionIds: observable,
-        _hasObservedTuiSessions: observable,
-        _hasObservedAcpSessions: observable,
-        activeSessionIds: computed,
-        taskStatus: computed,
-        runtimeObservation: computed,
-      }
-    );
+    makeObservable<ConversationManagerStore, '_hasObservedAcpSessions'>(this, {
+      conversations: observable,
+      activeAcpSessionIds: observable,
+      _hasObservedAcpSessions: observable,
+      taskStatus: computed,
+      runtimeObservation: computed,
+    });
 
     const hasPreloaded = preloaded !== undefined;
     this.list = new Resource<Conversation[]>(
@@ -101,16 +66,7 @@ export class ConversationManagerStore implements Disposable {
         }
       });
     }
-    this._disposeHostReaction = reaction(
-      () => this.hostAccess?.state,
-      (state) => {
-        if (state?.kind !== 'ready') return;
-        for (const session of this.sessions.values()) session.resumeIfRequested();
-      }
-    );
-
     this.offAgentStatusChanged = this.listenToAgentStatusChanged();
-    this.offTuiSessionState = this.listenToTuiSessionState();
     this.offAcpSessionState = this.listenToAcpSessionState();
     this.offConversationCreated = this.listenToConversationCreated();
     this.offConversationChanges = this.listenToConversationChanges();
@@ -124,21 +80,11 @@ export class ConversationManagerStore implements Disposable {
     if (!this.conversations.has(conversation.id)) {
       this.conversations.set(conversation.id, new ConversationStore(conversation));
     }
-    if (!this.sessions.has(conversation.id)) {
-      this.sessions.set(conversation.id, this.createSession(conversation));
-    }
   }
 
-  private removeConversation(conversationId: string, dispose = true): void {
+  private removeConversation(conversationId: string): void {
     this._membershipChangesDuringLoad?.add(conversationId);
-    const conversation = this.conversations.get(conversationId);
-    const session = this.sessions.get(conversationId);
     this.conversations.delete(conversationId);
-    this.sessions.delete(conversationId);
-    if (dispose) {
-      conversation?.dispose();
-      session?.destroy();
-    }
   }
 
   private async loadConversations(): Promise<Conversation[]> {
@@ -203,52 +149,6 @@ export class ConversationManagerStore implements Disposable {
           conversationStore.lastNotificationType = null;
         }
       });
-    });
-  }
-
-  private listenToTuiSessionState(): () => void {
-    if (typeof window === 'undefined') return () => {};
-    let currentScope: ReturnType<typeof createScope> | undefined;
-    const disposeReaction = reaction(
-      () => ({ host: this.sessionHost(), accessKind: this.hostAccess?.state.kind }),
-      ({ host, accessKind }) => {
-        void currentScope?.dispose();
-        currentScope = undefined;
-        if (accessKind !== undefined && accessKind !== 'ready') return;
-        currentScope = createScope({ label: `conversation-manager:tui-sessions:${host}` });
-        const scope = currentScope;
-        void (async () => {
-          const client = await getConversationsClient();
-          if (scope.disposed) return;
-          const sessions = remote(conversationsContract.tui.sessions, client.tui.sessions, {
-            scope,
-            lingerMs: 15_000,
-          });
-          const member = sessions({ host, projectId: this.projectId });
-          observe(
-            member.states.list,
-            (snapshot) => this.handleTuiSessionListChanged(snapshot.value ?? {}),
-            { scope }
-          );
-        })();
-      },
-      { fireImmediately: true }
-    );
-    return () => {
-      disposeReaction();
-      void currentScope?.dispose();
-    };
-  }
-
-  private handleTuiSessionListChanged(list: TuiSessionList): void {
-    runInAction(() => {
-      this._hasObservedTuiSessions = true;
-      this.activeTuiSessionIds.clear();
-      for (const [conversationId, session] of Object.entries(list)) {
-        if (session.status === 'starting' || session.status === 'running') {
-          this.activeTuiSessionIds.add(conversationId);
-        }
-      }
     });
   }
 
@@ -347,21 +247,14 @@ export class ConversationManagerStore implements Disposable {
     return null;
   }
 
-  get activeSessionIds(): Set<string> {
-    return new Set([...this.activeTuiSessionIds, ...this.activeAcpSessionIds]);
-  }
-
   get runtimeObservation(): LiveRuntimeObservation<{
-    activeTuiSessionIds: string[];
     activeAcpSessionIds: string[];
   }> {
-    const observed =
-      this._hasObservedTuiSessions || this._hasObservedAcpSessions
-        ? {
-            activeTuiSessionIds: [...this.activeTuiSessionIds],
-            activeAcpSessionIds: [...this.activeAcpSessionIds],
-          }
-        : undefined;
+    const observed = this._hasObservedAcpSessions
+      ? {
+          activeAcpSessionIds: [...this.activeAcpSessionIds],
+        }
+      : undefined;
     return classifyLiveRuntimeObservation(
       this.hostAccess?.state ?? { kind: 'ready', hostGeneration: 0 },
       observed
@@ -369,43 +262,14 @@ export class ConversationManagerStore implements Disposable {
   }
 
   isSessionActive(conversationId: string): boolean {
-    return (
-      this.activeTuiSessionIds.has(conversationId) || this.activeAcpSessionIds.has(conversationId)
-    );
-  }
-
-  /**
-   * Injected by the owning composition so PTY spawns can start at the pane's
-   * measured size instead of the backend default. Pass null to detach.
-   */
-  setInitialSizeResolver(resolver: ConversationInitialSizeResolver | null): void {
-    this._initialSizeResolver = resolver;
-  }
-
-  private async resolveInitialSize(
-    conversationId?: string
-  ): Promise<{ cols: number; rows: number } | undefined> {
-    const resolver = this._initialSizeResolver;
-    if (!resolver) return undefined;
-    try {
-      return (await resolver(conversationId)) ?? undefined;
-    } catch {
-      return undefined;
-    }
+    return this.activeAcpSessionIds.has(conversationId);
   }
 
   async createConversation(params: CreateConversationParams): Promise<Conversation> {
     if (this.hostAccess?.liveAction.kind === 'disabled') {
       throw new Error('Live actions are unavailable for this Project.');
     }
-    // ACP conversations start lazily and have no PTY, so skip the size wait.
-    const initialSize =
-      params.type === 'acp'
-        ? params.initialSize
-        : (params.initialSize ?? (await this.resolveInitialSize()));
-    const result = await (
-      await getConversationsClient()
-    ).createConversation({ ...params, initialSize });
+    const result = await (await getConversationsClient()).createConversation(params);
     if (!result.success) throw new Error(result.error.type);
     const conversation = result.data;
     runInAction(() => {
@@ -414,48 +278,13 @@ export class ConversationManagerStore implements Disposable {
     return conversation;
   }
 
-  async hydrateConversation(conversationId: string): Promise<void> {
-    if (this.hostAccess?.liveAction.kind === 'disabled') {
-      throw new Error('Live actions are unavailable for this Project.');
-    }
-    // Hydrate is a no-op spawn-wise for ACP conversations; only PTY-backed
-    // conversations benefit from waiting on a pane measurement.
-    const isPty = this.conversations.get(conversationId)?.data.type !== 'acp';
-    const initialSize = isPty ? await this.resolveInitialSize(conversationId) : undefined;
-    const result = await (
-      await getConversationsClient()
-    ).hydrateConversation({
-      projectId: this.projectId,
-      taskId: this.taskId,
-      conversationId,
-      initialSize,
-    });
-    if (!result.success) throw new Error(result.error.type);
-  }
-
-  async dehydrateConversation(conversationId: string): Promise<void> {
-    const session = this.sessions.get(conversationId);
-    session?.dispose();
-    if (this.hostAccess?.liveAction.kind === 'disabled') return;
-    const result = await (
-      await getConversationsClient()
-    ).dehydrateConversation({
-      projectId: this.projectId,
-      taskId: this.taskId,
-      conversationId,
-    });
-    if (!result.success) throw new Error(conversationErrorMessage(result.error));
-  }
-
   async deleteConversation(conversationId: string): Promise<void> {
     const store = this.conversations.get(conversationId);
-    const session = this.sessions.get(conversationId);
     if (!store) return;
     const pending = { confirmed: false };
     this._pendingDeletions.set(conversationId, pending);
     // Retain the original stores until the command settles so failure can roll back.
-    runInAction(() => this.removeConversation(conversationId, false));
-    let restored = false;
+    runInAction(() => this.removeConversation(conversationId));
 
     try {
       await (
@@ -469,18 +298,12 @@ export class ConversationManagerStore implements Disposable {
       if (!pending.confirmed && !this._disposed) {
         runInAction(() => {
           this.conversations.set(conversationId, store);
-          if (session) this.sessions.set(conversationId, session);
         });
-        restored = true;
       }
       throw err;
     } finally {
       this._pendingDeletions.delete(conversationId);
       this._membershipChangesDuringLoad?.add(conversationId);
-      if (!restored) {
-        store.dispose();
-        session?.destroy();
-      }
     }
   }
 
@@ -491,10 +314,7 @@ export class ConversationManagerStore implements Disposable {
       throw new Error('Live actions are unavailable for this Project.');
     }
     const client = await getConversationsClient();
-    const result =
-      conversation.data.type === 'acp'
-        ? await client.acp.terminate({ conversationId })
-        : await client.tui.kill({ conversationId });
+    const result = await client.acp.terminate({ conversationId });
     if (!result.success) {
       throw new Error(
         conversationErrorMessage(result.error, `Failed to kill session '${conversationId}'`)
@@ -502,7 +322,6 @@ export class ConversationManagerStore implements Disposable {
     }
     runInAction(() => {
       this.activeAcpSessionIds.delete(conversationId);
-      this.activeTuiSessionIds.delete(conversationId);
     });
   }
 
@@ -534,11 +353,8 @@ export class ConversationManagerStore implements Disposable {
   dispose(): void {
     this._disposed = true;
     this.list.dispose();
-    this._disposeHostReaction();
     this.offAgentStatusChanged?.();
     this.offAgentStatusChanged = null;
-    this.offTuiSessionState?.();
-    this.offTuiSessionState = null;
     this.offAcpSessionState?.();
     this.offAcpSessionState = null;
     this.offConversationCreated?.();
@@ -547,30 +363,6 @@ export class ConversationManagerStore implements Disposable {
     this.offConversationChanges = null;
     this.offConversationDeleted?.();
     this.offConversationDeleted = null;
-    for (const session of this.sessions.values()) {
-      session.destroy();
-    }
-  }
-
-  private createSession(conversation: Conversation): PtySession {
-    const handlers = makeFileLinkHandlers(conversation.projectId, conversation.taskId, {
-      target: 'right',
-    });
-    const connector =
-      conversation.type === 'acp'
-        ? createNoopConnector()
-        : createTuiAgentsConnector(conversation.id, () => {
-            const state = this.hostAccess?.state;
-            return !state ? 0 : state.kind === 'ready' ? state.hostGeneration : undefined;
-          });
-    return new PtySession(
-      makePtySessionId(conversation.projectId, conversation.taskId, conversation.id),
-      undefined,
-      handlers.onOpenFile,
-      handlers.onOpenExternal,
-      connector,
-      () => this.hostAccess?.liveAction.kind !== 'disabled'
-    );
   }
 }
 
@@ -579,63 +371,6 @@ function conversationErrorMessage(
   fallback = `Conversation operation failed: ${error.type}`
 ): string {
   return error.message ?? fallback;
-}
-
-function createNoopConnector(): FrontendPtyConnector {
-  return {
-    connect() {
-      return () => {};
-    },
-  };
-}
-
-function createTuiAgentsConnector(
-  conversationId: string,
-  generation: () => number | undefined
-): FrontendPtyConnector {
-  let logBinding: ReplicaLog | null = null;
-  let clientPromise: ReturnType<typeof getConversationsClient> | null = null;
-  const client = () => {
-    clientPromise ??= getConversationsClient();
-    return clientPromise;
-  };
-  return {
-    async connect(terminal: Terminal) {
-      const runtime = await client();
-      logBinding = new ReplicaLog(runtime.tui.output.handle({ conversationId }), {
-        store: createXtermLogSink(terminal),
-      });
-      await logBinding.ready;
-      return () => {
-        void logBinding?.dispose();
-        logBinding = null;
-      };
-    },
-    sendInput(data: string) {
-      const sentGeneration = generation();
-      if (sentGeneration === undefined) return;
-      void client()
-        .then(async (runtime) => {
-          if (generation() !== sentGeneration) return;
-          const result = await runtime.tui.sendInput({ conversationId, data });
-          if (!result.success) {
-            log.warn('ConversationManagerStore: TUI input failed', {
-              conversationId,
-              error: result.error,
-            });
-          }
-        })
-        .catch((error) => {
-          log.warn('ConversationManagerStore: failed to send TUI input', {
-            conversationId,
-            error,
-          });
-        });
-    },
-    resize(cols: number, rows: number) {
-      void client().then((runtime) => runtime.tui.resize({ conversationId, cols, rows }));
-    },
-  };
 }
 
 export class ConversationStore {
@@ -708,9 +443,5 @@ export class ConversationStore {
     void getConversationsClient().then((client) =>
       client.markConversationSeen({ conversationId: this.data.id })
     );
-  }
-
-  dispose() {
-    // Session is managed by ConversationManagerStore.sessions — nothing to do here.
   }
 }

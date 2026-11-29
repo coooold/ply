@@ -10,8 +10,6 @@ import {
   sessionSummarySchema,
   setOptionResultSchema,
 } from '@ply/core/runtimes/acp/api/client';
-import { tuiAgentsContract, tuiSessionListSchema } from '@ply/core/runtimes/tui-agents/api';
-import { attachmentErrorSchema } from '@ply/core/services/attachments/api';
 import { conversationAttachmentsContract } from '@ply/core/services/attachments/api';
 import type { Result } from '@ply/shared';
 import {
@@ -36,10 +34,6 @@ import type {
   CreateConversationParams,
   HostConversationRow,
 } from '@core/primitives/conversations/api';
-import {
-  localTerminalFilesSchema,
-  preparedTerminalFileSchema,
-} from '@core/services/attachments/api/terminal-files';
 import { providerSettingsContract } from './provider-settings';
 
 const conversationKey = z.object({ conversationId: z.string() });
@@ -93,13 +87,6 @@ const desktopAcpSessions = liveModel({
   },
 });
 
-const desktopTuiSessions = liveModel({
-  key: hostSessionsKey,
-  states: {
-    list: liveState({ data: tuiSessionListSchema }),
-  },
-});
-
 const conversationsAcpContract = defineContract({
   attach: runtimeFallibleProcedure(conversationKey, acpApiContract.attach.output),
   startSession: runtimeFallibleProcedure(
@@ -139,6 +126,10 @@ const conversationsAcpContract = defineContract({
     acpApiContract.resolvePermission.input,
     acpApiContract.resolvePermission.output
   ),
+  resolveInputRequest: runtimeFallibleProcedure(
+    acpApiContract.resolveInputRequest.input,
+    acpApiContract.resolveInputRequest.output
+  ),
   exportAcpTranscript: runtimeFallibleProcedure(
     acpApiContract.exportAcpTranscript.input,
     acpApiContract.exportAcpTranscript.output
@@ -158,34 +149,11 @@ const conversationsAcpContract = defineContract({
   }),
 });
 
-const conversationsTuiContract = defineContract({
-  startSession: runtimeFallibleProcedure(
-    tuiAgentsContract.startSession.input,
-    tuiAgentsContract.startSession.output
-  ),
-  resume: runtimeFallibleProcedure(tuiAgentsContract.resume.input, tuiAgentsContract.resume.output),
-  stop: runtimeFallibleProcedure(tuiAgentsContract.stop.input, tuiAgentsContract.stop.output),
-  delete: runtimeFallibleProcedure(tuiAgentsContract.delete.input, tuiAgentsContract.delete.output),
-  kill: runtimeFallibleProcedure(tuiAgentsContract.kill.input, tuiAgentsContract.kill.output),
-  sendInput: runtimeFallibleProcedure(
-    tuiAgentsContract.sendInput.input,
-    tuiAgentsContract.sendInput.output
-  ),
-  resize: runtimeFallibleProcedure(tuiAgentsContract.resize.input, tuiAgentsContract.resize.output),
-  output: tuiAgentsContract.output,
-  sessions: desktopTuiSessions,
-});
-
 export const conversationsDomain = 'conversations' as const;
 
 export const conversationsContract = defineContract({
   providerSettings: providerSettingsContract,
   attachments: defineContract({
-    prepareLocalFiles: fallible({
-      input: z.object({ conversationId: z.string(), sources: localTerminalFilesSchema }),
-      data: z.array(preparedTerminalFileSchema),
-      error: projectAttachmentErrorUnion(attachmentErrorSchema),
-    }),
     upload: uploadFile({
       input: conversationAttachmentsContract.attachments.upload.input,
       maxSize: conversationAttachmentsContract.attachments.upload.maxSize,
@@ -216,18 +184,6 @@ export const conversationsContract = defineContract({
   deleteConversation: procedure({
     input: conversationLocation,
     output: z.void(),
-  }),
-  hydrateConversation: fallible({
-    input: conversationLocation.extend({
-      initialSize: z.object({ cols: z.number(), rows: z.number() }).optional(),
-    }),
-    data: z.void(),
-    error: projectAttachmentErrorSchema,
-  }),
-  dehydrateConversation: fallible({
-    input: conversationLocation,
-    data: z.void(),
-    error: projectAttachmentErrorSchema,
   }),
   renameConversation: procedure({
     input: z.object({ conversationId: z.string(), name: z.string() }),
@@ -263,7 +219,6 @@ export const conversationsContract = defineContract({
   }),
   events: eventStream({ key: z.void(), event: z.custom<ConversationEvent>() }),
   acp: conversationsAcpContract,
-  tui: conversationsTuiContract,
 });
 
 export type ConversationsContract = typeof conversationsContract;

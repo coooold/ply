@@ -1,11 +1,14 @@
-import type { AgentProviderId } from '@ply/plugins/agents/types';
+import { isSupportedAgentProviderId, type AgentProviderId } from '@ply/plugins/agents/types';
 
 type ResolveConversationProviderSelectionParams = {
   orderedProviderIds: AgentProviderId[];
   defaultProviderId: AgentProviderId | null;
   providerOverride: AgentProviderId | null;
+  recentProviderId?: AgentProviderId;
+  requireExplicitProvider?: boolean;
   installedProviderIds: AgentProviderId[];
   availabilityKnown: boolean;
+  eligibleProviderIds?: ReadonlySet<AgentProviderId>;
 };
 
 export type ConversationProviderSelection = {
@@ -17,20 +20,37 @@ export function resolveConversationProviderSelection({
   orderedProviderIds,
   defaultProviderId,
   providerOverride,
+  recentProviderId,
+  requireExplicitProvider = false,
   installedProviderIds,
   availabilityKnown,
+  eligibleProviderIds,
 }: ResolveConversationProviderSelectionParams): ConversationProviderSelection {
-  const installedSet = new Set(installedProviderIds);
+  const isEligible = (id: AgentProviderId) =>
+    isSupportedAgentProviderId(id) && (eligibleProviderIds?.has(id) ?? true);
+  const eligibleDefault =
+    defaultProviderId && isEligible(defaultProviderId) ? defaultProviderId : null;
+  const installedSet = new Set(installedProviderIds.filter(isEligible));
+  const availableRecentProviderId =
+    recentProviderId &&
+    installedSet.has(recentProviderId) &&
+    orderedProviderIds.includes(recentProviderId)
+      ? recentProviderId
+      : undefined;
   const fallbackProviderId =
-    availabilityKnown && (!defaultProviderId || !installedSet.has(defaultProviderId))
+    availabilityKnown && (!eligibleDefault || !installedSet.has(eligibleDefault))
       ? orderedProviderIds.find((id) => installedSet.has(id))
       : undefined;
 
   const noInstalledAgents = availabilityKnown && installedSet.size === 0;
-  const effectiveDefaultProviderId = noInstalledAgents
-    ? null
-    : (fallbackProviderId ?? defaultProviderId);
-  const providerId = providerOverride ?? effectiveDefaultProviderId;
+  const effectiveDefaultProviderId =
+    noInstalledAgents || requireExplicitProvider
+      ? null
+      : (availableRecentProviderId ?? fallbackProviderId ?? eligibleDefault);
+  const providerId =
+    providerOverride && isEligible(providerOverride)
+      ? providerOverride
+      : effectiveDefaultProviderId;
   const providerInstalled = providerId ? installedSet.has(providerId) : false;
 
   return {

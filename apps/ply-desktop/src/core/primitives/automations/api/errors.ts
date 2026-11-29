@@ -4,6 +4,7 @@ export const invalidAutomationDefinitionReasonSchema = z.enum([
   'name_required',
   'automation_not_configured',
   'conversation_config_prompt_required',
+  'conversation_config_provider_unsupported',
   'cron_invalid',
 ]);
 

@@ -1,0 +1,4 @@
+# pnpm deploy stages this package before electron-builder runs.
+# Never restage existing installers or their expanded app bundles.
+/release/
+/release-fast/

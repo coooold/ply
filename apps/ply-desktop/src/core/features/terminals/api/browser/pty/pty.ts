@@ -107,7 +107,6 @@ export class FrontendPty {
     readonly sessionId: string,
     theme?: SessionTheme,
     onOpenFile?: (filePath: string) => void,
-    onOpenExternal?: (filePath: string) => void,
     private readonly connector: FrontendPtyConnector = noopConnector()
   ) {
     this.theme = theme;
@@ -156,10 +155,8 @@ export class FrontendPty {
     });
 
     this.terminal.loadAddon(webLinksAddon);
-    if (onOpenFile && onOpenExternal) {
-      this.terminal.registerLinkProvider(
-        new FileLinkProvider(this.terminal, onOpenFile, onOpenExternal)
-      );
+    if (onOpenFile) {
+      this.terminal.registerLinkProvider(new FileLinkProvider(this.terminal, onOpenFile));
     }
 
     this.terminal.parser.registerOscHandler(52, (data) => {

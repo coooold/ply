@@ -10,7 +10,7 @@ import type {
 import { hostDependenciesContract } from '@ply/core/services/host-dependencies/node';
 import type { HostDependenciesContract } from '@ply/core/services/host-dependencies/node';
 import { runtimeResolveErrorAsError } from '@ply/core/services/runtime-broker/api';
-import type { AgentProviderId } from '@ply/plugins/agents/types';
+import { isSupportedAgentProviderId, type AgentProviderId } from '@ply/plugins/agents/types';
 import { err, ok, type Result } from '@ply/shared';
 import type { ContractClient } from '@ply/wire/rpc';
 import type { InstallMethod } from '@core/primitives/agents/api';
@@ -64,7 +64,10 @@ export function createAgentOperations(dependencies: {
       const mgr = await resolveDependencyManager(getDependencyManager, connectionId, manager);
       const snapshot = await snapshotFor(mgr);
       return Object.values(snapshot.dependencies)
-        .filter((view) => view.definition.category === 'agent')
+        .filter(
+          (view) =>
+            view.definition.category === 'agent' && isSupportedAgentProviderId(view.definition.id)
+        )
         .map((view) => toAgentInstallationStatus(view.definition.id, connectionId, view));
     },
 

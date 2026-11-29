@@ -1,12 +1,24 @@
 import type { LayoutStorage } from '@ply/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   asAvailableProject,
   getProjectStore,
 } from '@core/features/projects/api/browser/stores/project-selectors';
 import type { WorkspaceChromeStore } from '@core/features/projects/api/browser/stores/workspace-chrome-store';
 import { workspaceChromeStoreToken } from '@core/features/projects/contributions/project-stores';
+import {
+  LEFT_TOOL_WINDOWS,
+  type LeftToolWindowId,
+} from '@core/features/workbench/browser/sidebar/left-tool-windows';
 import { workbenchPanelLayoutsMemento } from '@core/features/workbench/contributions/mementos';
 import { createLayoutStorage } from '@core/primitives/mementos/browser';
 import { useSubjectSpace } from '@core/primitives/mementos/react';
@@ -18,6 +30,11 @@ export interface WorkspaceLayoutContextValue {
   isLeftOpen: boolean;
   isZenActive: boolean;
   toggleLeftSidebar: () => void;
+  openLeftToolWindows: ReadonlySet<LeftToolWindowId>;
+  collapsedLeftToolWindows: ReadonlySet<LeftToolWindowId>;
+  toggleLeftToolWindowCollapsed: (id: LeftToolWindowId) => void;
+  showLeftToolWindow: (id: LeftToolWindowId) => void;
+  toggleLeftToolWindow: (id: LeftToolWindowId) => void;
   toggleZenMode: () => void;
   /**
    * App-scoped storage facade for the workspace outer layout. The left
@@ -58,6 +75,14 @@ export const WorkspaceLayoutContextProvider = observer(function WorkspaceLayoutC
   // sidebar toggle still works on a fresh install's home view. Not a shadow
   // copy of store state — it feeds the view only while no chrome store exists.
   const [fallbackLeftOpen, setFallbackLeftOpen] = useState(true);
+  // The dock's nonempty combination belongs to this desktop window, not to a project or route.
+  // Closing the whole dock retains that combination for the global sidebar toggle.
+  const [openLeftToolWindows, setOpenLeftToolWindows] = useState<ReadonlySet<LeftToolWindowId>>(
+    () => new Set(LEFT_TOOL_WINDOWS.map(({ id }) => id))
+  );
+  const [collapsedLeftToolWindows, setCollapsedLeftToolWindows] = useState<
+    ReadonlySet<LeftToolWindowId>
+  >(() => new Set());
   // The root app SubjectProvider hydrates before rendering this provider, so
   // the layout facade is safe to read synchronously from the first paint.
   const appSpace = useSubjectSpace(appSubject);
@@ -95,12 +120,60 @@ export const WorkspaceLayoutContextProvider = observer(function WorkspaceLayoutC
   );
 
   const state = chrome ? chrome.state : undefined;
+  const isLeftOpen = state ? state.leftSidebarOpen : fallbackLeftOpen;
+  function toggleLeftSidebar() {
+    if (chrome) chrome.commands.toggleLeftSidebar();
+    else setFallbackLeftOpen((open) => !open);
+  }
+  const openLeftSidebar = useCallback(() => {
+    if (chrome) {
+      if (!chrome.state.leftSidebarOpen) chrome.commands.toggleLeftSidebar();
+    } else {
+      setFallbackLeftOpen(true);
+    }
+  }, [chrome]);
+  const expandLeftToolWindow = useCallback((id: LeftToolWindowId) => {
+    setCollapsedLeftToolWindows((collapsed) => {
+      if (!collapsed.has(id)) return collapsed;
+      const next = new Set(collapsed);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+  const showLeftToolWindow = useCallback(
+    (id: LeftToolWindowId) => {
+      setOpenLeftToolWindows((open) => (open.has(id) ? open : new Set([...open, id])));
+      expandLeftToolWindow(id);
+      openLeftSidebar();
+    },
+    [expandLeftToolWindow, openLeftSidebar]
+  );
   const value: WorkspaceLayoutContextValue = {
-    isLeftOpen: state ? state.leftSidebarOpen : fallbackLeftOpen,
+    isLeftOpen,
     isZenActive: state?.zen.active ?? false,
-    toggleLeftSidebar: () => {
-      if (chrome) chrome.commands.toggleLeftSidebar();
-      else setFallbackLeftOpen((open) => !open);
+    toggleLeftSidebar,
+    openLeftToolWindows,
+    collapsedLeftToolWindows,
+    toggleLeftToolWindowCollapsed: (id) => {
+      setCollapsedLeftToolWindows((collapsed) => {
+        const next = new Set(collapsed);
+        if (!next.delete(id)) next.add(id);
+        return next;
+      });
+    },
+    showLeftToolWindow,
+    toggleLeftToolWindow: (id) => {
+      if (!isLeftOpen) {
+        setOpenLeftToolWindows(new Set([id]));
+        expandLeftToolWindow(id);
+        openLeftSidebar();
+      } else if (!openLeftToolWindows.has(id)) {
+        showLeftToolWindow(id);
+      } else if (openLeftToolWindows.size === 1) {
+        toggleLeftSidebar();
+      } else {
+        setOpenLeftToolWindows((open) => new Set([...open].filter((item) => item !== id)));
+      }
     },
     toggleZenMode: () => {
       if (!chrome) return;

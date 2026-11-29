@@ -5,6 +5,7 @@ import {
 } from '@core/features/projects/contributions/mementos';
 import {
   taskChromeMemento,
+  taskCreationMemento,
   taskDiffPreferencesMemento,
   taskDiffSelectionMemento,
   taskEditorTreeMemento,
@@ -31,6 +32,7 @@ export const mementoCatalog: readonly MementoCatalogEntry[] = [
   projectViewMemento,
   workspaceChromeMemento,
   taskChromeMemento,
+  taskCreationMemento,
   taskTerminalSelectionMemento,
   taskEditorTreeMemento,
   taskDiffPreferencesMemento,

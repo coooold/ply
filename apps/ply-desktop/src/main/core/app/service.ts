@@ -1,33 +1,9 @@
-import { exec } from 'node:child_process';
 import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
-import type { HostRef } from '@ply/core/primitives/host/api';
-import { parsePortableRelativePath, type HostFileRef } from '@ply/core/primitives/path/api';
-import type { FsError } from '@ply/core/runtimes/files/api';
-import { err, ok, type Result } from '@ply/shared';
-import type { Disposable } from '@ply/shared/concurrency';
 import { app, clipboard, dialog, Menu, shell } from 'electron';
-import { nativePathFromHost, resolveRelativePath } from '@core/primitives/desktop-runtime/api';
-import {
-  getAppById,
-  getResolvedLabel,
-  type OpenInAppId,
-  type PlatformConfig,
-  type PlatformKey,
-} from '@core/primitives/open-in-apps/api/open-in-apps';
-import type { createDesktopWorkspaceRuntimeAcquirer } from '@main/gateway/workspace-runtime';
 import { getMainWindow } from '@main/host/window';
-import { buildExternalToolEnv } from '@main/lib/childProcessEnv';
-import { log } from '@main/lib/logger';
-import { lookupAppPath } from './app-path-lookup';
-import { createInstalledAppDetector } from './installed-apps';
-import {
-  execFileCommand,
-  listInstalledFontsAll,
-  resolveAppVersion,
-  spawnDetachedCommand,
-} from './utils';
+import { listInstalledFontsAll, resolveAppVersion } from './utils';
 
 const FONT_CACHE_TTL_MS = 5 * 60 * 1_000;
 const MAX_AUDIO_FILE_BYTES = 20 * 1024 * 1024;
@@ -50,43 +26,15 @@ type TerminalContextMenuEvent = {
   action: 'paste' | 'select-all' | 'clear';
 };
 
-type WorkspaceRuntimeAcquirer = ReturnType<typeof createDesktopWorkspaceRuntimeAcquirer>;
-
-type ShowWorkspaceItemInFolderError =
-  | FsError
-  | {
-      type: 'not_found';
-      entity: 'workspace';
-      workspaceId: string;
-      message: string;
-    }
-  | {
-      type: 'unsupported_host';
-      host: HostRef;
-      message: string;
-    };
-
-class AppService implements Disposable {
-  private readonly appLookupLifetime = new AbortController();
-  private readonly installedAppDetector = createInstalledAppDetector();
+class AppService {
   private cachedAppVersion: string | null = null;
   private cachedAppVersionPromise: Promise<string> | null = null;
   private cachedInstalledFonts: { fonts: string[]; fetchedAt: number } | null = null;
   private emitHostEvent: (event: TerminalContextMenuEvent) => void = () => {};
-  private acquireWorkspaceRuntime: WorkspaceRuntimeAcquirer | undefined;
 
-  initialize(options: {
-    acquireWorkspaceRuntime: WorkspaceRuntimeAcquirer;
-    emitHostEvent(event: TerminalContextMenuEvent): void;
-  }): void {
-    this.acquireWorkspaceRuntime = options.acquireWorkspaceRuntime;
+  initialize(options: { emitHostEvent(event: TerminalContextMenuEvent): void }): void {
     this.emitHostEvent = options.emitHostEvent;
     void this.getCachedAppVersion();
-  }
-
-  dispose(): void {
-    this.appLookupLifetime.abort();
-    this.installedAppDetector.dispose();
   }
 
   getCachedAppVersion(): Promise<string> {
@@ -124,10 +72,6 @@ class AppService implements Disposable {
     }
   }
 
-  checkInstalledApps() {
-    return this.installedAppDetector.check();
-  }
-
   async openExternal(url: string): Promise<void> {
     if (!url || typeof url !== 'string') throw new Error('Invalid URL');
     let parsedUrl: URL;
@@ -142,58 +86,6 @@ class AppService implements Disposable {
       );
     }
     await shell.openExternal(url);
-  }
-
-  async openPath(ref: HostFileRef): Promise<void> {
-    if (ref.host.type !== 'local') {
-      throw new Error('Default applications are only available for local files');
-    }
-    const realPath = await realpath(nativePathFromHost(ref.path));
-    const errorMessage = await shell.openPath(realPath);
-    if (errorMessage) throw new Error(errorMessage);
-  }
-
-  async showWorkspaceItemInFolder(args: {
-    workspaceId: string;
-    relativePath: string;
-  }): Promise<Result<void, ShowWorkspaceItemInFolderError>> {
-    const acquireWorkspaceRuntime = this.acquireWorkspaceRuntime;
-    if (!acquireWorkspaceRuntime) throw new Error('App service has not been initialized');
-    const workspace = await acquireWorkspaceRuntime(args.workspaceId);
-    if (!workspace) {
-      return err({
-        type: 'not_found',
-        entity: 'workspace',
-        workspaceId: args.workspaceId,
-        message: `Workspace not found: ${args.workspaceId}`,
-      });
-    }
-    if (workspace.identity.host.type !== 'local') {
-      return err({
-        type: 'unsupported_host',
-        host: workspace.identity.host,
-        message: 'Show in file manager is only available for local workspaces',
-      });
-    }
-
-    const relativePath = parsePortableRelativePath(args.relativePath, {
-      unicodeNormalization: 'preserve',
-    });
-    if (!relativePath.success) {
-      return err({
-        type: 'invalid-path',
-        path: args.relativePath,
-        message: relativePath.error.message,
-      });
-    }
-
-    const resolved = await workspace.files.client.fs.realPath({
-      path: resolveRelativePath(workspace.files.root, relativePath.data),
-    });
-    if (!resolved.success) return resolved;
-
-    shell.showItemInFolder(nativePathFromHost(resolved.data.path));
-    return ok();
   }
 
   clipboardWriteText(text: string): void {
@@ -285,130 +177,6 @@ class AppService implements Disposable {
 
   isWindowMaximized(): boolean {
     return getMainWindow()?.isMaximized() ?? false;
-  }
-
-  async openIn(args: {
-    app: OpenInAppId;
-    path: string;
-    isRemote?: boolean;
-    sshConnectionId?: string | null;
-  }): Promise<void> {
-    const started = Date.now();
-    const fields = {
-      appId: args.app,
-      platform: process.platform,
-      isRemote: args.isRemote ?? false,
-    };
-    log.info('[open-in] Launch requested', fields);
-    try {
-      await this.performOpenIn(args);
-      log.info('[open-in] Launch completed', { ...fields, elapsedMs: Date.now() - started });
-    } catch (error) {
-      log.warn('[open-in] Launch failed', {
-        ...fields,
-        elapsedMs: Date.now() - started,
-        error: error instanceof Error ? error.message : String(error),
-        code: error instanceof Error && 'code' in error ? error.code : undefined,
-      });
-      throw error;
-    }
-  }
-
-  private async performOpenIn(args: {
-    app: OpenInAppId;
-    path: string;
-    isRemote?: boolean;
-    sshConnectionId?: string | null;
-  }): Promise<void> {
-    const { path: target, app: appId, isRemote, sshConnectionId } = args;
-
-    if (!target || typeof target !== 'string' || !appId) {
-      throw new Error('Invalid arguments');
-    }
-
-    if (isRemote || sshConnectionId != null) throw new Error('此版本仅支持本地开发。');
-
-    const platform = process.platform as PlatformKey;
-    const appConfig = getAppById(appId);
-    if (!appConfig) throw new Error('Invalid app ID');
-
-    const platformConfig = appConfig.platforms?.[platform];
-    const label = getResolvedLabel(appConfig, platform);
-
-    if (!platformConfig && !appConfig.alwaysAvailable) {
-      throw new Error(`${label} is not available on this platform.`);
-    }
-
-    await this.openInLocal({ appId, label, target, platformConfig });
-  }
-
-  private async openInLocal(args: {
-    appId: OpenInAppId;
-    label: string;
-    target: string;
-    platformConfig: PlatformConfig | undefined;
-  }): Promise<void> {
-    const { appId, label, target, platformConfig } = args;
-
-    if (appId === 'finder') {
-      const errorMessage = await shell.openPath(target);
-      if (errorMessage) throw new Error(errorMessage);
-      return;
-    }
-
-    if (platformConfig?.winVswhere || platformConfig?.mdfindQuery) {
-      const found = await lookupAppPath(
-        platformConfig,
-        process.platform as PlatformKey,
-        buildExternalToolEnv(),
-        this.appLookupLifetime.signal
-      );
-      this.appLookupLifetime.signal.throwIfAborted();
-      if (found.status === 'detected') {
-        if (process.platform === 'win32') {
-          await spawnDetachedCommand(found.path, [target]);
-          return;
-        }
-        try {
-          await execFileCommand('/usr/bin/open', ['-a', found.path, target]);
-          return;
-        } catch {}
-      }
-      // Fall through to the configured CLI or app-name launch fallback.
-    }
-
-    if (platformConfig?.openUrls) {
-      for (const urlTemplate of platformConfig.openUrls) {
-        const url = urlTemplate
-          .replace('{{path_url}}', encodeURIComponent(target))
-          .replace('{{path}}', target);
-        try {
-          await shell.openExternal(url);
-          return;
-        } catch {
-          // try next URL
-        }
-      }
-      throw new Error(
-        `${label} is not installed or its URI scheme is not registered on this platform.`
-      );
-    }
-
-    const quoted = (p: string) =>
-      process.platform !== 'win32' ? `'${p.replace(/'/g, "'\\''")}'` : `"${p.replace(/"/g, '""')}"`;
-    const commands: string[] = platformConfig?.openCommands ?? [];
-    const command = commands
-      .map((cmd) => cmd.replace('{{path}}', quoted(target)).replace('{{path_raw}}', target))
-      .join(' || ');
-
-    if (!command) throw new Error('Unsupported platform or app');
-
-    await new Promise<void>((resolve, reject) => {
-      exec(command, { cwd: target, env: buildExternalToolEnv() }, (err) => {
-        if (err) return reject(err);
-        resolve();
-      });
-    });
   }
 
   async openSelectDirectoryDialog(args: {

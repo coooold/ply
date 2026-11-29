@@ -1,4 +1,4 @@
-import { exec, execFile, spawn } from 'node:child_process';
+import { exec, execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { app } from 'electron';
@@ -24,44 +24,6 @@ export const execCommand = (
         resolve(stdout ?? '');
       }
     );
-  });
-
-export const execFileCommand = (
-  file: string,
-  args: string[],
-  opts?: { timeout?: number }
-): Promise<void> =>
-  new Promise((resolve, reject) => {
-    execFile(
-      file,
-      args,
-      {
-        timeout: opts?.timeout ?? 30_000,
-        env: buildExternalToolEnv(),
-      },
-      (error) => {
-        if (error) return reject(error);
-        resolve();
-      }
-    );
-  });
-
-export const spawnDetachedCommand = (file: string, args: string[]): Promise<void> =>
-  new Promise((resolve, reject) => {
-    const child = spawn(file, args, {
-      detached: true,
-      env: buildExternalToolEnv(),
-      stdio: 'ignore',
-    });
-
-    const handleError = (error: Error) => reject(error);
-
-    child.once('error', handleError);
-    child.once('spawn', () => {
-      child.removeListener('error', handleError);
-      child.unref();
-      resolve();
-    });
   });
 
 const execFileOutput = (

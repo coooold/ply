@@ -105,11 +105,6 @@ export function taskParamsForRun(
           id: conversation.id,
           provider: conversation.provider ?? '',
           title: conversation.title,
-          type: conversation.type === 'acp' ? 'acp' : 'pty',
-          autoApprove:
-            runtimeRun.configSnapshot.agent.type === 'tui'
-              ? runtimeRun.configSnapshot.agent.start.autoApprove
-              : false,
         },
       }),
     },

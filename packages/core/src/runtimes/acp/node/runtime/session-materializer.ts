@@ -42,7 +42,7 @@ export class SessionMaterializer {
   private readonly handshakeTails = new Map<string, Promise<void>>();
 
   constructor(
-    private readonly deps: Pick<AcpRuntimeDeps, 'agentHost' | 'resolveAttachment'> & {
+    private readonly deps: Pick<AcpRuntimeDeps, 'agentHost' | 'clock' | 'resolveAttachment'> & {
       logger: Logger;
     },
     private readonly connections: AcpConnectionSource,
@@ -288,6 +288,7 @@ export class SessionMaterializer {
       agent: connection.agent,
       resolveAttachment: this.deps.resolveAttachment,
       logger: this.deps.logger,
+      clock: this.deps.clock,
       callbacks,
     });
     const record: SessionRecord = {

@@ -9,7 +9,6 @@ vi.mock('../../api/browser/pty/pty', () => ({
       _id: string,
       _theme: unknown,
       _file: unknown,
-      _external: unknown,
       readonly connector: FrontendPtyConnector
     ) {}
     connect = vi.fn(async () => {});
@@ -89,7 +88,6 @@ describe('retained terminal attachment recovery', () => {
     const session = new PtySession(
       'terminal',
       prepare,
-      undefined,
       undefined,
       { connect: () => () => {}, sendInput },
       () => usable

@@ -282,6 +282,14 @@ export const setupList = style({
   fontSize: tokenVars.textXs,
 });
 
+export const agentOption = style({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '0.375rem',
+  whiteSpace: 'nowrap',
+  fontSize: tokenVars.textXs,
+});
+
 export const radioDock = style({
   display: 'flex',
   flexShrink: 0,

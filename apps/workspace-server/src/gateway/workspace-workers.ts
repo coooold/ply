@@ -319,6 +319,7 @@ export async function createWorkspaceServerRuntimeHost(
     ...automationsWorkerSpec({
       executable: workspaceWorkerPath('automations'),
       env,
+      providerIds: pluginRegistry.getAll().map(({ metadata }) => metadata.id),
       dependencies: {
         workspaceRegistry,
         // Deletion tombstones are client-plane data (ADR 0006): the workspace server

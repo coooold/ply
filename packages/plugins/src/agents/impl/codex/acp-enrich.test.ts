@@ -1,7 +1,11 @@
-import type { SessionUpdate } from '@agentclientprotocol/sdk';
-import { decodeSessionUpdate } from '@ply/core/runtimes/acp/api';
+import type { CreateElicitationRequest, SessionUpdate } from '@agentclientprotocol/sdk';
+import {
+  ACP_FORM_SECRET_META_KEY,
+  ACP_FORM_TIMEOUT_META_KEY,
+  decodeSessionUpdate,
+} from '@ply/core/runtimes/acp/api';
 import { describe, expect, it } from 'vitest';
-import { enrichCodexUpdate } from './acp-enrich';
+import { enrichCodexInputRequest, enrichCodexUpdate } from './acp-enrich';
 
 const startupFailure = (server: string): SessionUpdate => ({
   sessionUpdate: 'tool_call',
@@ -32,5 +36,49 @@ describe('Codex MCP startup diagnostics', () => {
     const raw = { ...startupFailure('docs'), ...overrides } as SessionUpdate;
     const decoded = decodeSessionUpdate(raw);
     expect(enrichCodexUpdate(decoded, raw)).toBe(decoded);
+  });
+});
+
+describe('Codex form input hints', () => {
+  const input = {
+    mode: 'form',
+    sessionId: 'session-1',
+    message: 'A question',
+    requestedSchema: {
+      properties: {
+        privateAnswer: { type: 'string', _meta: { codex: { isSecret: true } } },
+        publicAnswer: { type: 'string', _meta: { codex: { isSecret: false } } },
+      },
+    },
+    _meta: { codex: { autoResolutionMs: 700 } },
+  } satisfies CreateElicitationRequest;
+
+  it('translates explicit timeout and sensitivity hints without mutating provider input', () => {
+    expect(enrichCodexInputRequest(input)).toMatchObject({
+      _meta: { [ACP_FORM_TIMEOUT_META_KEY]: 700 },
+      requestedSchema: {
+        properties: {
+          privateAnswer: {
+            _meta: { [ACP_FORM_SECRET_META_KEY]: true },
+          },
+          publicAnswer: input.requestedSchema.properties.publicAnswer,
+        },
+      },
+    });
+    expect(input._meta).not.toHaveProperty(ACP_FORM_TIMEOUT_META_KEY);
+    expect(input.requestedSchema.properties.privateAnswer._meta).not.toHaveProperty(
+      ACP_FORM_SECRET_META_KEY
+    );
+  });
+
+  it('does not infer a timeout or mark a field sensitive from unknown values', () => {
+    const unsupported = {
+      ...input,
+      _meta: { codex: { autoResolutionMs: null } },
+      requestedSchema: {
+        properties: { foo: { type: 'string', _meta: { codex: { isSecret: 'yes' } } } },
+      },
+    } satisfies CreateElicitationRequest;
+    expect(enrichCodexInputRequest(unsupported)).toBe(unsupported);
   });
 });

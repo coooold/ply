@@ -96,20 +96,9 @@ export type TaskManagerHooks = {
  */
 export type TaskTeardownMode = TeardownMode | 'archive';
 
-export async function executeTeardown(
-  _dependencies: TaskSessionManagerDependencies,
-  task: TaskProvider,
-  _workspaceId: string,
-  mode: TaskTeardownMode,
-  _runtimeWorkspace?: HostFileRef
-): Promise<void> {
-  if (mode === 'detach') {
-    // Keep the tmux sessions and agent processes alive for a later remount.
-    await task.conversations.detachAll();
-  } else {
-    // 'terminate' and 'archive' both reap the tmux sessions and agent processes.
-    await task.conversations.destroyAll();
-  }
+export async function executeTeardown(task: TaskProvider, mode: TaskTeardownMode): Promise<void> {
+  // Detaching leaves host processes alive for a later remount.
+  if (mode !== 'detach') await task.conversations.destroyAll();
 }
 
 async function cleanupDetachedSessions(
@@ -327,13 +316,7 @@ export class TaskSessionManager {
     mode: TaskTeardownMode
   ): Promise<Result<void, TeardownTaskError>> {
     try {
-      await executeTeardown(
-        this.dependencies,
-        taskProvider,
-        persistData.workspaceId,
-        mode,
-        runtimeWorkspace
-      );
+      await executeTeardown(taskProvider, mode);
       this.removeTaskFromProjectIndex(projectId, taskId);
       if (!this.hasOtherTaskForWorkspace(taskId, persistData.workspaceId)) {
         const identity = await this.dependencies.workspaceIdentity.resolve(persistData.workspaceId);

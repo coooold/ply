@@ -9,6 +9,7 @@ describe('automationsWorkerSpec', () => {
       env,
       dependencies: {} as AutomationsWorkerSpecInput['dependencies'],
       dbFile: '/data/automations.db',
+      providerIds: ['codex', 'claude'],
     });
     expect(component.id).toBe('automations');
     expect(options.name).toBe('automations');
@@ -17,6 +18,7 @@ describe('automationsWorkerSpec', () => {
     expect(options.shutdownGraceMs).toBe(3_000);
     expect(component.configSchema.parse(options.config)).toEqual({
       dbFile: '/data/automations.db',
+      providerIds: ['codex', 'claude'],
     });
   });
 });

@@ -11,19 +11,12 @@ vi.mock('@core/features/conversations/api/node/conversation-events', () => ({
 vi.mock('@core/services/app-db/node/pokes', () => ({
   appDbPokes: { conversations: { poke: vi.fn() } },
 }));
-vi.mock('./launch-tui-conversation', () => ({
-  launchTuiConversation: vi.fn(async () => ({
-    conversation: { id: 'conv-1' },
-    outcome: 'started',
-  })),
-}));
-
 const conversationRow = {
   id: 'conv-1',
   projectId: 'project-1',
   taskId: 'task-1',
   title: 'Chat',
-  provider: 'claude-code',
+  provider: 'claude',
   type: 'acp',
   config: { version: '1', type: 'acp' },
   isInitialConversation: false,
@@ -93,15 +86,6 @@ const runtimes = {
 function dependencies(overrides: Partial<Parameters<typeof createConversation>[1]> = {}) {
   return {
     db: fakeDatabase() as never,
-    taskSessions: { getTask: vi.fn() },
-    withCompensation: (async ({ action, compensate }) => {
-      try {
-        return await action();
-      } catch (error) {
-        await compensate();
-        throw error;
-      }
-    }) as Parameters<typeof createConversation>[1]['withCompensation'],
     runtimes,
     hostIsReachable: vi.fn(() => true),
     workspaceIdentity: {
@@ -114,9 +98,8 @@ function dependencies(overrides: Partial<Parameters<typeof createConversation>[1
 const baseParams = {
   projectId: 'project-1',
   taskId: 'task-1',
-  provider: 'claude-code',
+  provider: 'claude',
   title: 'Chat',
-  type: 'acp' as const,
   id: 'conv-1',
 };
 
@@ -126,6 +109,15 @@ describe('createConversation', () => {
     vi.clearAllMocks();
   });
 
+  it('rejects removed providers before writing a conversation', async () => {
+    const deps = dependencies();
+    await expect(createConversation({ ...baseParams, provider: 'opencode' }, deps)).rejects.toThrow(
+      'Unknown agent provider'
+    );
+    expect(deps.db.select).not.toHaveBeenCalled();
+    expect(hostConversations.create).not.toHaveBeenCalled();
+  });
+
   it('registers the host record before the client row, with the workspace path frozen', async () => {
     const deps = dependencies();
     const conversation = await createConversation(
@@ -133,7 +125,7 @@ describe('createConversation', () => {
       deps
     );
 
-    expect(conversation.id).toBe('conv-1');
+    expect(conversation).toMatchObject({ id: 'conv-1', type: 'acp' });
     expect(hostConversations.create).toHaveBeenCalledTimes(1);
     const hostInput = hostConversations.create.mock.calls[0][0] as Record<string, unknown>;
     expect(hostInput).toMatchObject({
@@ -211,17 +203,5 @@ describe('createConversation', () => {
     await expect(createConversation(baseParams, deps)).rejects.toThrow('id reuse');
     expect((deps.db as unknown as ReturnType<typeof fakeDatabase>).insert).not.toHaveBeenCalled();
     expect(hostConversations.delete).not.toHaveBeenCalled();
-  });
-
-  it('rolls back both the client row and the host record when the PTY launch fails', async () => {
-    const { launchTuiConversation } = await import('./launch-tui-conversation');
-    vi.mocked(launchTuiConversation).mockRejectedValueOnce(new Error('spawn failed'));
-    const deps = dependencies();
-
-    await expect(createConversation({ ...baseParams, type: 'pty' as const }, deps)).rejects.toThrow(
-      'spawn failed'
-    );
-    expect((deps.db as unknown as ReturnType<typeof fakeDatabase>).delete).toHaveBeenCalled();
-    expect(hostConversations.delete).toHaveBeenCalledWith({ conversationId: 'conv-1' });
   });
 });

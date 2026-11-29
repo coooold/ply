@@ -11,7 +11,6 @@ import type {
 } from '@core/primitives/workspaces/api';
 import type { AppDb } from '@core/services/app-db/node/db';
 import {
-  getProjectWorkspaceProject,
   listProjectWorkspaces,
   type ListProjectWorkspacesDependencies,
 } from './list-project-workspaces';
@@ -23,21 +22,34 @@ export async function deleteProjectWorkspaces(
   input: {
     projectId: string;
     paths: string[];
+    expectedWorkspaces?: { path: string; workspaceId: string | null }[];
     /** Opt-in (spec §7.1): delete the workspaces' conversation records on the host too. */
     deleteConversations?: boolean;
   }
 ): Promise<ProjectWorkspaceActionSummary> {
   if (input.paths.length === 0) return { succeededCount: 0, failedCount: 0, results: [] };
 
-  const project = await getProjectWorkspaceProject(dependencies.db, input.projectId);
   const rows = await listProjectWorkspaces(dependencies, input.projectId);
   const rowsByPath = new Map(
     rows.rows.map((row) => [workspacePathIdentityKey(row.path), row] as const)
   );
+  // Confirmation supplies only a precondition, never routing data. A missing
+  // or ambiguous snapshot cannot authorize the worktree now occupying the path.
+  const expectedIds = new Map<string, string | null | undefined>();
+  for (const expected of input.expectedWorkspaces ?? []) {
+    const key = workspacePathIdentityKey(expected.path);
+    expectedIds.set(
+      key,
+      expectedIds.has(key) && expectedIds.get(key) !== expected.workspaceId
+        ? undefined
+        : expected.workspaceId
+    );
+  }
   const results: ProjectWorkspaceActionResult[] = [];
 
   for (const targetPath of input.paths) {
-    const row = rowsByPath.get(workspacePathIdentityKey(targetPath));
+    const key = workspacePathIdentityKey(targetPath);
+    const row = rowsByPath.get(key);
     if (!row) {
       results.push({
         path: targetPath,
@@ -47,13 +59,22 @@ export async function deleteProjectWorkspaces(
       });
       continue;
     }
-    const result = await deleteProjectWorkspaceRow(
-      dependencies,
-      input.projectId,
-      project.path,
-      row,
-      { deleteConversations: input.deleteConversations ?? false }
-    );
+    if (
+      input.expectedWorkspaces &&
+      (expectedIds.get(key) !== row.workspaceId || row.workspaceId === null)
+    ) {
+      // An unidentified row cannot be safely removed by a fresh path lookup.
+      results.push({
+        path: targetPath,
+        success: false,
+        reason: 'unsupported-workspace',
+        message: '工作树身份已变化或无法确认，请刷新后重新选择。',
+      });
+      continue;
+    }
+    const result = await deleteProjectWorkspaceRow(dependencies, input.projectId, row, {
+      deleteConversations: input.deleteConversations ?? false,
+    });
     results.push(result);
   }
 
@@ -72,7 +93,6 @@ async function deleteProjectWorkspaceRow(
     taskService: Pick<TaskService, 'deleteTask'>;
   },
   projectId: string,
-  projectPath: string,
   row: ProjectWorkspaceRow,
   options: { deleteConversations: boolean }
 ): Promise<ProjectWorkspaceActionResult> {
@@ -97,42 +117,28 @@ async function deleteProjectWorkspaceRow(
   }
 
   try {
-    if (row.tasks.length > 0) {
-      for (const task of row.tasks) {
-        await dependencies.taskService.deleteTask(projectId, task.taskId, {
-          deleteWorktree: true,
-          deleteBranch: false,
-          // The workspace-removal dialog's choice is the visible intent here; the
-          // task-deletion default (delete) does not apply.
-          deleteConversations: options.deleteConversations,
-        });
-      }
-      return success(row);
+    // Detach tasks without implicitly deleting their associated checkout. The
+    // explicit registry removal below reports any Host refusal.
+    for (const { taskId } of row.tasks) {
+      await dependencies.taskService.deleteTask(projectId, taskId, {
+        deleteWorktree: false,
+        deleteBranch: false,
+        deleteConversations: options.deleteConversations,
+      });
     }
-
-    if (row.pathState === 'missing' && !row.workspaceId) {
-      return success(row);
-    }
-
-    const result = await deleteWorkspacePathThroughRegistry(
-      dependencies.db,
-      dependencies.runtimes,
-      {
-        projectId,
-        workspaceId: row.workspaceId ?? undefined,
-        workspacePath: row.path,
-        branchName: row.branch ?? undefined,
-      },
-      { deleteConversations: options.deleteConversations }
-    );
-    if (!result.success) {
-      return {
-        path: row.path,
-        workspaceId: row.workspaceId ?? undefined,
-        success: false,
-        reason: 'delete-failed',
-        message: result.error.message,
-      };
+    if (row.workspaceId || row.pathState !== 'missing') {
+      const result = await deleteWorkspacePathThroughRegistry(
+        dependencies.db,
+        dependencies.runtimes,
+        {
+          projectId,
+          workspaceId: row.workspaceId ?? undefined,
+          workspacePath: row.path,
+          branchName: row.branch ?? undefined,
+        },
+        { deleteConversations: options.deleteConversations }
+      );
+      if (!result.success) throw new Error(result.error.message);
     }
     return success(row);
   } catch (error) {

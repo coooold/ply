@@ -17,27 +17,16 @@ export type Conversation = {
   providerId: AgentProviderId;
   title: string;
   lastInteractedAt: string | null;
-  autoApprove?: boolean;
-  /**
-   * The agent-facing session identifier. Null / absent means the conversation has never
-   * successfully established a session.
-   *
-   * PTY conversations write a conversation.id placeholder only after the first fresh
-   * process is spawned; provider hooks may later overwrite it with a native id. ACP
-   * conversations store the id returned by newSession/loadSession.
-   */
+  /** The provider's ACP session ID, absent until the first session is established. */
   sessionId?: string;
   /** Explicit selections keyed by provider-native ACP config ID. */
   options?: Record<string, string | boolean>;
-  /** Model to pass to the TUI CLI. Absent or empty string means use the CLI default. */
-  model?: string;
   /** Initial queued prompts to deliver on first ACP spawn. Only present before sessionId is set. */
   initialQueue?: InitialQueuePrompt[];
   isInitialConversation: boolean | null;
   agentStatus?: AgentStatus | null;
   agentStatusSeen?: boolean;
-  /** Transport type: 'pty' (default) uses the terminal/PTY path; 'acp' uses the Agent Client Protocol. */
-  type?: ConversationType;
+  type?: 'acp';
 };
 
 export type ConversationEvent =
@@ -46,9 +35,7 @@ export type ConversationEvent =
       conversationId: string;
       taskId: string;
       projectId: string;
-      changes: Partial<
-        Pick<Conversation, 'lastInteractedAt' | 'title' | 'sessionId' | 'model' | 'autoApprove'>
-      >;
+      changes: Partial<Pick<Conversation, 'lastInteractedAt' | 'title' | 'sessionId'>>;
     }
   | { type: 'created'; conversation: Conversation }
   | {
@@ -108,15 +95,8 @@ export type CreateConversationParams = {
   taskId: string;
   provider: AgentProviderId;
   title: string;
-  autoApprove?: boolean;
   /** Explicit selections keyed by provider-native ACP config ID. */
   options?: Record<string, string | boolean>;
-  /** Model to pass to the TUI CLI. Absent or empty string means use the CLI default. */
-  model?: string;
   isInitialConversation?: boolean;
-  initialSize?: { cols: number; rows: number };
-  initialPrompt?: string;
   initialQueue?: InitialQueuePrompt[];
-  /** Transport type: 'pty' (default) uses the terminal/PTY path; 'acp' uses the Agent Client Protocol. */
-  type?: ConversationType;
 };

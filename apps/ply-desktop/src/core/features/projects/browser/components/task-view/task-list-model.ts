@@ -1,5 +1,5 @@
 import type { ExternalSelectionStore } from '@ply/ui/react/patterns';
-import { createListView, createTextMatcher } from '@ply/ui/react/patterns';
+import { createListView } from '@ply/ui/react/patterns';
 import { taskAgentStatus } from '@core/features/conversations/api/browser/conversation-selectors';
 import type { ProjectTaskSortBy } from '@core/features/projects/contributions/mementos';
 import { getTaskPrAssociationStore } from '@core/features/source-control/api/browser/stores/task-source-control-selectors';
@@ -51,7 +51,7 @@ export const TASK_SORT_COMPARATORS: Record<
 
 /**
  * The list-view state layer for the project task list: sync source fed by a
- * reactive getter over the task manager's observable map, name search, the
+ * reactive getter over the task manager's observable map, the
  * Active/Archived tab as a filter model, the four task sort options, and
  * selection delegated to the project's `TaskViewStore` (an
  * `ExternalSelectionStore`) so the bulk bar and delete command keep reading
@@ -66,10 +66,6 @@ export function createTaskListView(options: {
   return createListView({
     getItemId: (task: ReadyTask) => task.data.id,
     source: { kind: 'sync', items: options.getTasks },
-    search: {
-      kind: 'sync',
-      predicate: createTextMatcher((task: ReadyTask) => [task.data.name]),
-    },
     filter: {
       kind: 'sync',
       initial: { tab: options.initialTab },

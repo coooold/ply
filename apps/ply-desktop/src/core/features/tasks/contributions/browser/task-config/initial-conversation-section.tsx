@@ -74,6 +74,7 @@ export type InitialConversationState = {
   model: string | null;
   setModel: (model: string | null) => void;
   connectionId?: string;
+  chatOnly: boolean;
   /** Whether to start this conversation as an ACP chat UI conversation. */
   useChatUi: boolean;
   setUseChatUi: (v: boolean) => void;
@@ -84,7 +85,9 @@ export type InitialConversationState = {
 };
 
 interface InitialConversationStateOptions {
+  recentProviderId?: AgentProviderId;
   resetPromptOnProjectChange?: boolean;
+  requireExplicitProvider?: boolean;
   launchSettings?: ConversationLaunchSettings;
   initialOptions?: Record<string, string | boolean>;
 }
@@ -94,9 +97,14 @@ export function useInitialConversationState(
   initialProvider?: AgentProviderId,
   options: InitialConversationStateOptions = {}
 ): InitialConversationState {
-  const { resetPromptOnProjectChange = true } = options;
+  const { recentProviderId, resetPromptOnProjectChange = true } = options;
+  const chatOnly = options.launchSettings === undefined;
   const connectionId = projectId ? getProjectSshConnectionId(projectId) : undefined;
-  const { providerId, setProviderOverride } = useEffectiveProvider(connectionId, initialProvider);
+  const { providerId, setProviderOverride } = useEffectiveProvider(connectionId, initialProvider, {
+    chatOnly,
+    recentProviderId,
+    requireExplicitProvider: options.requireExplicitProvider,
+  });
   const { data: agents } = useAgents(hostRefFromConnectionId(connectionId));
   const [prompt, setPrompt] = useState('');
   const [issueContext, setIssueContext] = useState<string | null>(null);
@@ -139,7 +147,9 @@ export function useInitialConversationState(
   if (options.initialOptions !== undefined && draftOptions === undefined && launchSettings.ready) {
     setDraftOptions({ ...providerOptions });
   }
-  const initialPromptSupported = useChatUi || agentSupportsInitialPromptDelivery(capabilities);
+  const initialPromptSupported = chatOnly
+    ? agentSupportsAcp(capabilities)
+    : useChatUi || agentSupportsInitialPromptDelivery(capabilities);
 
   return {
     provider: providerId,
@@ -175,6 +185,7 @@ export function useInitialConversationState(
     model,
     setModel,
     connectionId,
+    chatOnly,
     useChatUi,
     setUseChatUi: launchSettings.setUseChatUi,
     initialPromptSupported,
@@ -296,21 +307,28 @@ export function InitialConversationField({
     capabilities,
     state.useChatUi ? 'acp' : 'pty'
   );
-  const canToggleChatUi = agentSupportsAcp(capabilities);
+  const canToggleChatUi = !state.chatOnly && agentSupportsAcp(capabilities);
   const canDeliverInitialPrompt = state.initialPromptSupported;
   const getDisabledReason = useCallback<AgentDisableReason>(
-    (agent) =>
-      requirePromptDelivery &&
-      !agentSupportsInitialPromptDelivery(agent.capabilities) &&
-      !agentSupportsAcp(agent.capabilities)
-        ? '不支持自动化提示词'
-        : null,
-    [requirePromptDelivery]
+    (agent) => {
+      const supportsAcp = agentSupportsAcp(agent.capabilities);
+      if (state.chatOnly && !supportsAcp) return '不支持聊天模式';
+      if (
+        requirePromptDelivery &&
+        !supportsAcp &&
+        !agentSupportsInitialPromptDelivery(agent.capabilities)
+      )
+        return '不支持自动化提示词';
+      return null;
+    },
+    [requirePromptDelivery, state.chatOnly]
   );
   const initialPromptInfo = !canDeliverInitialPrompt
-    ? canToggleChatUi
-      ? `${selectedAgent?.name ?? '此代理'}在终端模式下无法接收初始提示词。请切换到聊天界面后再发送。`
-      : `${selectedAgent?.name ?? '此代理'}无法接收初始提示词。`
+    ? state.chatOnly
+      ? '请选择支持聊天模式的代理以发送初始提示词。'
+      : canToggleChatUi
+        ? `${selectedAgent?.name ?? '此代理'}在终端模式下无法接收初始提示词。请切换到聊天界面后再发送。`
+        : `${selectedAgent?.name ?? '此代理'}无法接收初始提示词。`
     : null;
 
   const { isDragOver, dropHandlers } = usePromptFileDrop({
@@ -417,7 +435,6 @@ export function InitialConversationField({
           onChange={(provider) => state.setProvider(provider)}
           connectionId={state.connectionId}
           getDisabledReason={getDisabledReason}
-          contentClassName="w-64"
           trailingControl={
             canToggleChatUi ? (
               <ConversationTransportToggle
