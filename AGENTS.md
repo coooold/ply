@@ -297,6 +297,10 @@ or model chosen inside the ply app.
 - Explicit user or maintainer instructions override this file.
 - **界面设计参照 VS Code 工作台。** 设计、实现或打磨 UI 前，先读
   [UI 样式规范](agents/conventions/ui-styling.md)。项目规范优先于任何通用设计技能的建议。
+- **所有项目自有 UI 一律引用主题中定义的语义颜色和字体/字号，不设例外。** 不得写颜色字面量、
+  使用 Tailwind 默认调色板、添加组件私有色板或提供裸颜色 fallback。新增颜色角色前先复用现有语义；
+  如需新增角色，统一改 [主题](packages/theme/src/themes/AGENTS.md) 并验证六套主题。
+  使用 `pnpm run lint:theme` 检查；无法通过时应修正源代码，不得为组件添加豁免。
 - **未经用户明确同意，不得增加产品功能层级。** 默认在现有页面、导航和操作流程内完成需求，
   不得擅自把功能放进更深的子页面、子菜单或设置分类，也不得添加中转页面或额外操作步骤。
 - 如果确实需要增加层级，先说明为什么现有层级无法满足需求、哪条用户路径会变长，以及不增加层级的
