@@ -18,6 +18,7 @@ export function defineBuiltinNode(
     config?: string;
     decision?: NodeManifest['decision'];
     scope?: NodeManifest['scope'];
+    settings?: NodeManifest['settings'];
     services?: CapabilityRef[];
     authoring?: boolean;
   }
@@ -39,5 +40,6 @@ export function defineBuiltinNode(
       ...(options.authoring ? [{ ...AUTHORING_DRAFT, required: false }] : []),
     ],
     decision: options.decision ?? 'none',
+    ...(options.settings && { settings: options.settings }),
   };
 }

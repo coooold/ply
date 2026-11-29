@@ -5,7 +5,7 @@ import {
   getProjectStore,
 } from '@core/features/projects/api/browser/stores/project-selectors';
 import { projectLiveActionDisabledReason } from '@core/features/projects/browser/project-availability-presentation';
-import { projectViewStoreToken } from '@core/features/projects/contributions/project-stores';
+import { projectWorkbenchToken } from '@core/features/projects/contributions/project-stores';
 import { projectViewDef } from '@core/features/projects/contributions/views';
 import { useCurrentViewParams } from '@core/primitives/navigation/browser/navigation-hooks';
 
@@ -17,7 +17,8 @@ export const ProjectFilesSidebar = observer(function ProjectFilesSidebar() {
   if (context?.project.type !== 'local') return null;
 
   const { path, repositoryWorkspaceId } = context.project;
-  const view = context.get(projectViewStoreToken);
+  const workbench = context.get(projectWorkbenchToken);
+  if (!workbench) return null;
   return (
     <DirectoryFilesTree
       key={JSON.stringify([projectId, path])}
@@ -30,8 +31,8 @@ export const ProjectFilesSidebar = observer(function ProjectFilesSidebar() {
         state: context.host.state,
       })}
       label="项目文件"
-      selectedPath={view.openedFilePath}
-      onOpenFile={(filePath) => view.openFile(filePath)}
+      selectedPath={workbench.activeFilePath}
+      onOpenFile={(filePath) => void workbench.openFile(filePath)}
     />
   );
 });

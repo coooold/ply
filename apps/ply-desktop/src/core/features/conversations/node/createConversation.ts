@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { formatHostRef, type HostRef, type SerializedHostRef } from '@ply/core/primitives/host/api';
-import { eq } from 'drizzle-orm';
+import {
+  formatHostRef,
+  hostRefEquals,
+  type HostRef,
+  type SerializedHostRef,
+} from '@ply/core/primitives/host/api';
+import { and, eq, isNull } from 'drizzle-orm';
 import { toAgentProviderId } from '@core/features/agents/api/node/plugin-registry';
 import { conversationWireEvents } from '@core/features/conversations/api/node';
 import { conversationEvents } from '@core/features/conversations/api/node/conversation-events';
@@ -14,8 +19,12 @@ import {
   createConversationRegistry,
   type conversationRegistryTable as conversations,
 } from '@core/features/conversations/api/node/registry';
-import { mapConversationRowToConversation } from '@core/features/conversations/api/node/utils';
+import {
+  mapConversationRowToConversation,
+  mapProjectRootConversation,
+} from '@core/features/conversations/api/node/utils';
 import type { ConversationsRuntimeBroker } from '@core/features/conversations/api/runtime-adapter';
+import type { ProjectProvider } from '@core/features/projects/api/node/project-provider';
 import { type ConversationConfig } from '@core/primitives/conversations/api';
 import {
   type Conversation,
@@ -23,13 +32,22 @@ import {
 } from '@core/primitives/conversations/api';
 import type { AppDb } from '@core/services/app-db/node/db';
 import { appDbPokes } from '@core/services/app-db/node/pokes';
-import { tasks } from '@core/services/app-db/node/schema';
+import { projects, tasks } from '@core/services/app-db/node/schema';
 
 type ConversationCreateDb = Pick<AppDb, 'delete' | 'insert' | 'select' | 'update'>;
 
 export type ConversationWorkspaceIdentityResolver = Readonly<{
   resolve(workspaceId: string): Promise<{ host: HostRef; path: string } | null>;
 }>;
+type AttachedProjectRoot = Pick<ProjectProvider, 'project' | 'host' | 'repoPath'>;
+
+function activeProjectRootWorkspaceId(db: ConversationCreateDb, projectId: string) {
+  return db
+    .select({ workspaceId: projects.repositoryWorkspaceId })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)))
+    .get()?.workspaceId;
+}
 
 export async function createConversation(
   params: CreateConversationParams,
@@ -38,22 +56,47 @@ export async function createConversation(
     runtimes: ConversationsRuntimeBroker;
     hostIsReachable: (hostRef: SerializedHostRef) => boolean;
     workspaceIdentity: ConversationWorkspaceIdentityResolver;
+    attachedProject?: AttachedProjectRoot;
   }
 ): Promise<Conversation> {
   const provider = toAgentProviderId(params.provider);
   const { db: database, runtimes } = dependencies;
   const id = params.id ?? randomUUID();
-  const [taskRow] = await database
-    .select({ workspaceId: tasks.workspaceId })
-    .from(tasks)
-    .where(eq(tasks.id, params.taskId))
-    .limit(1);
-  const identity = taskRow?.workspaceId
-    ? await dependencies.workspaceIdentity.resolve(taskRow.workspaceId)
-    : null;
-  if (!identity) {
-    throw new Error('createConversation: the task has no resolvable workspace');
+  const projectRoot = params.taskId === null;
+  const { attachedProject } = dependencies;
+  let workspaceId: string | null | undefined;
+  if (params.taskId === null) {
+    workspaceId = activeProjectRootWorkspaceId(database, params.projectId);
+    if (
+      !attachedProject ||
+      attachedProject.project.id !== params.projectId ||
+      attachedProject.project.repositoryWorkspaceId !== workspaceId
+    ) {
+      throw new Error('createConversation: the project has no attached root workspace');
+    }
+  } else {
+    const [taskRow] = await database
+      .select({ workspaceId: tasks.workspaceId })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.id, params.taskId),
+          eq(tasks.projectId, params.projectId),
+          isNull(tasks.deletedAt)
+        )
+      )
+      .limit(1);
+    workspaceId = taskRow?.workspaceId;
   }
+  const identity = workspaceId ? await dependencies.workspaceIdentity.resolve(workspaceId) : null;
+  if (
+    !identity ||
+    (projectRoot &&
+      (!attachedProject ||
+        !hostRefEquals(identity.host, attachedProject.host) ||
+        identity.path !== attachedProject.repoPath))
+  )
+    throw new Error('createConversation: no resolvable workspace for the conversation owner');
 
   // One rule for creation (spec §6.3): starting anything new against an offline host
   // is refused. This path was previously ungated because it only wrote client SQLite.
@@ -100,6 +143,10 @@ export async function createConversation(
   const isRemote = identity.host.type === 'remote';
   let row: typeof conversations.$inferSelect;
   try {
+    // The host call can outlive project deletion or a root workspace change.
+    if (projectRoot && activeProjectRootWorkspaceId(database, params.projectId) !== workspaceId) {
+      throw new Error('createConversation: the project root changed while creating a conversation');
+    }
     row = registry.register({
       id,
       projectId: params.projectId,
@@ -109,7 +156,7 @@ export async function createConversation(
       config,
       // Native session IDs are written after the ACP session starts.
       providerSessionId: null,
-      isInitialConversation: params.isInitialConversation ?? false,
+      isInitialConversation: !projectRoot && (params.isInitialConversation ?? false),
       type: 'acp',
       lastSessionActivityAt: new Date().toISOString(),
       cwd: identity.path,
@@ -123,14 +170,19 @@ export async function createConversation(
     throw error;
   }
 
-  const conversation = mapConversationRowToConversation(row);
+  const conversation = projectRoot
+    ? mapProjectRootConversation(row)
+    : mapConversationRowToConversation(row);
   if (conversation === null) {
-    throw new Error(`createConversation: inserted row for ${id} is missing its task link`);
+    throw new Error(`createConversation: inserted row for ${id} is missing its owner`);
   }
 
   conversationEvents._emit('conversation:created', conversation);
   conversationWireEvents.emit(undefined, { type: 'created', conversation });
-  appDbPokes.conversations.poke({ projectId: params.projectId, taskId: params.taskId });
+  appDbPokes.conversations.poke({
+    projectId: params.projectId,
+    taskId: params.taskId ?? undefined,
+  });
 
   return conversation;
 }

@@ -186,6 +186,15 @@ function scopedArtifact(state: WorkflowState, attempt: WorkflowAttempt, ref: Ref
   return record;
 }
 
+// A prior delivery may be read as evidence for an explicit revision, but cannot
+// be returned as a fresh publication or claimed as a checkpoint of this attempt.
+function readableArtifact(state: WorkflowState, attempt: WorkflowAttempt, ref: Ref) {
+  if (attempt.revision && sameRefs(attempt.revision.previous, ref)) {
+    return lookupArtifact(state, ref) ?? fail('SCOPE_DENIED', '找不到已锁定的修订基线');
+  }
+  return scopedArtifact(state, attempt, ref);
+}
+
 function record(value: Json): Record<string, Json> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     fail('INVALID_OUTCOME', '交付报告不是有效的数据结构');
@@ -359,6 +368,7 @@ export function createWorkflowEngine({
       repositoryIds: [...repositoryIds],
       config: structuredClone(node.config),
       inputs: structuredClone(attempt.inputs),
+      ...(attempt.revision && { revision: structuredClone(attempt.revision) }),
       signal,
     };
   }
@@ -384,7 +394,7 @@ export function createWorkflowEngine({
     const read = async (input: Ref) => {
       const ref = refSchema.parse(input);
       const { state } = await getState(ctx.requirementId);
-      return structuredClone(scopedArtifact(state, checked(state), ref).value);
+      return structuredClone(readableArtifact(state, checked(state), ref).value);
     };
     const publish = async (key: string, input: SchemaRef, value: Json) => {
       const schema = schemaRefSchema.parse(input);
@@ -477,7 +487,7 @@ export function createWorkflowEngine({
           if (!canRead) fail('SCOPE_DENIED', '本轮未获准读取制品');
           const { state } = await getState(ctx.requirementId);
           const attempt = checkRevision(state, ctx.attemptId, ['running', 'waiting', 'paused']);
-          return structuredClone(scopedArtifact(state, attempt, ref).value);
+          return structuredClone(readableArtifact(state, attempt, ref).value);
         },
       };
       const started = entry.existing ? await host.recover(input) : await host.start(input);
@@ -812,6 +822,23 @@ export function createWorkflowEngine({
       registry.assertAvailable(manifest, services);
       const inputs = resolveWorkflowInputs(state, node) ?? fail('NOT_READY', '输入尚未就绪');
       validateBindings(manifest.inputs, inputs);
+      // Capture only the exact previous output of this node named by the owner's
+      // revision request; an unrelated start, rollback or historical ref grants nothing.
+      const change =
+        manifest.revisionOutput && state.manualHolds?.[nodeId]?.includes(nodeId)
+          ? state.revisions
+              .slice()
+              .reverse()
+              .find((item) => item.nodeId === nodeId)
+          : undefined;
+      const selected =
+        change?.kind === 'revise' && change.fromDeliveryId
+          ? selectedWorkflowDelivery(state, nodeId)
+          : undefined;
+      const previous =
+        manifest.revisionOutput && selected && selected.id === change?.fromDeliveryId
+          ? selected.outputs[manifest.revisionOutput]?.[0]
+          : undefined;
       if (!automatic) {
         state.dispatchEnabled = true;
         const holds = Object.entries(state.manualHolds ?? {});
@@ -828,6 +855,8 @@ export function createWorkflowEngine({
         nodeId,
         status: 'running',
         inputs,
+        ...(previous &&
+          change && { revision: { previous: { ...previous }, reason: change.reason } }),
         startedAt: now(),
         consumedEvents: [],
       });

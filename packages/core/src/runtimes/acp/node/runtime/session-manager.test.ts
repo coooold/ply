@@ -894,6 +894,62 @@ describe('AcpRuntime session manager', () => {
       { name: 'docs', transport: 'http' },
     ]);
   });
+  it('isolates temporary ACP processes from configured MCP, host I/O, and durable intents', async () => {
+    const intents = createMemorySessionIntentStore();
+    const h = makeAcpHarness({ intents });
+    const configuredMcp = vi
+      .spyOn(h.deps.agentHost, 'readMcpServers')
+      .mockResolvedValue(ok([{ name: 'configured', command: 'configured-mcp' }]));
+    const spawn = vi.spyOn(h.fakeHost, 'spawn');
+    const rt = new AcpRuntime(h.deps);
+    const ordinary = makeStartInput({
+      conversationId: 'ordinary',
+      env: { CODEX_HOME: '/tmp/provider-profile' },
+    });
+    const isolated = {
+      ...ordinary,
+      conversationId: 'isolated',
+      inheritConfiguredMcp: false as const,
+    };
+
+    expect(isOk(await rt.startSession(ordinary, 'resume'))).toBe(true);
+    expect(isOk(await rt.startSession(isolated, 'resume'))).toBe(true);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        env: expect.objectContaining({ CODEX_HOME: '/tmp/provider-profile' }),
+      })
+    );
+    expect(configuredMcp).toHaveBeenCalledTimes(1);
+    expect(h.agent.newSession).toHaveBeenLastCalledWith({ cwd: isolated.cwd, mcpServers: [] });
+    expect(h.agent.initialize.mock.lastCall?.[0].clientCapabilities).not.toHaveProperty('fs');
+    expect(h.agent.initialize.mock.lastCall?.[0].clientCapabilities).not.toHaveProperty('terminal');
+    const client = h.client();
+    const sessionId = 'session-1';
+    await expect(client.readTextFile?.({ sessionId, path: '/tmp/outside' })).rejects.toThrow(
+      'disabled'
+    );
+    await expect(
+      client.writeTextFile?.({ sessionId, path: '/tmp/outside', content: 'test' })
+    ).rejects.toThrow('disabled');
+    await expect(client.createTerminal?.({ sessionId, command: 'shell' })).rejects.toThrow(
+      'disabled'
+    );
+    expect(h.fakeHost.spawnTerminalFn).not.toHaveBeenCalled();
+    expect(JSON.stringify(intents.snapshot())).not.toContain(isolated.conversationId);
+    expect(
+      await rt.startSession({ ...ordinary, conversationId: isolated.conversationId }, 'resume')
+    ).toMatchObject({
+      success: false,
+      error: { type: 'invalid_state' },
+    });
+    expect(await rt.terminateSession(isolated.conversationId)).toEqual(ok());
+    expect(
+      rt.connections.peek({ ...isolated, isolatedConversation: isolated.conversationId })
+    ).toBeUndefined();
+    expect(rt.connections.peek(ordinary)).toBeDefined();
+    await rt.dispose();
+  });
   it('injects host-scoped MCP servers into loaded ACP sessions', async () => {
     const h = makeAcpHarness();
     vi.spyOn(h.deps.agentHost, 'readMcpServers').mockResolvedValueOnce(

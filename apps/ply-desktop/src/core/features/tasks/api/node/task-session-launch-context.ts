@@ -1,3 +1,4 @@
+import { hostRefEquals } from '@ply/core/primitives/host/api';
 import type { RuntimeBroker } from '@ply/core/services/runtime-broker/api';
 import { err, ok, type Result } from '@ply/shared';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -34,6 +35,8 @@ export type TaskSessionLaunchContextSource = Readonly<{
   resolve(): Promise<Result<TaskSessionLaunchContext, TaskSessionLaunchContextError>>;
 }>;
 
+export type ProjectRootSessionLaunchContext = Pick<TaskSessionLaunchContext, 'workspace' | 'env'>;
+
 export class TaskSessionLaunchContextResolver {
   constructor(
     private readonly dependencies: Readonly<{
@@ -46,6 +49,44 @@ export class TaskSessionLaunchContextResolver {
 
   bind(input: TaskSessionLaunchContextInput): TaskSessionLaunchContextSource {
     return { resolve: () => this.resolve(input) };
+  }
+
+  /** Resolve a project-root session without manufacturing task runtime state or env. */
+  async resolveProjectRoot(
+    projectId: string
+  ): Promise<Result<ProjectRootSessionLaunchContext, TaskSessionLaunchContextError>> {
+    const project = this.dependencies.projects.requireAttached(projectId);
+    if (!project.success) return project;
+    const workspaceId = project.data.project.repositoryWorkspaceId;
+    const identity = workspaceId
+      ? await this.dependencies.workspaceIdentity.resolve(workspaceId)
+      : null;
+    if (
+      !identity ||
+      identity.projectId !== projectId ||
+      !hostRefEquals(identity.host, project.data.host) ||
+      identity.path !== project.data.repoPath
+    ) {
+      return err({
+        type: 'missing-workspace',
+        message: 'The project root workspace is unavailable',
+      });
+    }
+    const runtime = await this.dependencies.runtimes.client(identity.host);
+    if (!runtime.success) return runtime;
+    const config = await runtime.data.workspaceRegistry.getProjectConfig({
+      workspaceId: identity.workspaceId,
+    });
+    if (!config.success) {
+      return err({
+        type: 'missing-workspace',
+        message: `Workspace ${identity.workspaceId} has no project configuration`,
+      });
+    }
+    return ok({
+      workspace: identity,
+      env: { ...config.data.resolved.env.value, EMDASH_ROOT_PATH: identity.path },
+    });
   }
 
   async resolve(

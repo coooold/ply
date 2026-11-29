@@ -9,11 +9,19 @@ import * as styles from './markdown.css';
 
 const GENERIC_RENDER_ERROR = 'Unable to render Mermaid diagram.';
 
+function svgImageSource(svg: string) {
+  // Normalize any lone surrogate to avoid failures in encodeURIComponent.
+  const text = new TextDecoder().decode(new TextEncoder().encode(svg));
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`;
+}
+
 export interface MermaidBlockProps {
   /** Mermaid diagram source text. */
   source: string;
   /** Denser paddings for the compact Markdown variant. */
   compact?: boolean;
+  /** Prevent SVG markup, scripts and interactive node links from entering the page. */
+  isolated?: boolean;
 }
 
 /**
@@ -22,8 +30,12 @@ export interface MermaidBlockProps {
  * pan/zoom viewer dialog. Rendering is synchronous via beautiful-mermaid with
  * CSS-var theming, so the SVG adapts to theme flips without re-rendering.
  */
-export function MermaidBlock({ source, compact }: MermaidBlockProps) {
-  const result = React.useMemo(() => renderMermaid(source), [source]);
+export function MermaidBlock({ source, compact, isolated = false }: MermaidBlockProps) {
+  const result = React.useMemo(() => renderMermaid(source, isolated), [source, isolated]);
+  const imageSrc = React.useMemo(
+    () => (isolated && result.kind === 'svg' ? svgImageSource(result.svg) : undefined),
+    [isolated, result]
+  );
   const [isExpanded, setIsExpanded] = React.useState(false);
 
   if (result.kind === 'error') {
@@ -51,6 +63,9 @@ export function MermaidBlock({ source, compact }: MermaidBlockProps) {
       expandFromInteraction(event);
     }
   };
+  // In image contexts the browser disables SVG scripting, external resources and links.
+  const diagram = imageSrc ? <img src={imageSrc} alt="" /> : undefined;
+  const inlineSvg = isolated ? undefined : { __html: result.svg };
 
   return (
     <div className={styles.mermaidPreviewContainer}>
@@ -81,18 +96,19 @@ export function MermaidBlock({ source, compact }: MermaidBlockProps) {
         className={cx(styles.mermaidPreview, compact && styles.mermaidPreviewCompact)}
         onClick={expandFromInteraction}
         onKeyDown={handlePreviewKeyDown}
-        dangerouslySetInnerHTML={{ __html: result.svg }}
-      />
+        dangerouslySetInnerHTML={inlineSvg}
+      >
+        {diagram}
+      </div>
       <ZoomViewerDialog
         open={isExpanded}
         onOpenChange={setIsExpanded}
         ariaLabel="Mermaid diagram"
         contentKey={source}
       >
-        <div
-          className={styles.mermaidDialogContent}
-          dangerouslySetInnerHTML={{ __html: result.svg }}
-        />
+        <div className={styles.mermaidDialogContent} dangerouslySetInnerHTML={inlineSvg}>
+          {diagram}
+        </div>
       </ZoomViewerDialog>
     </div>
   );

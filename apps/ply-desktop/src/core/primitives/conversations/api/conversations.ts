@@ -1,5 +1,6 @@
 import type { AgentProviderId } from '@ply/plugins/agents/types';
 import type { AgentStatus } from '@core/primitives/agents/api';
+import type { ConversationDeletionTombstone } from './conversation-deletion-tombstone';
 
 export const MAX_CONVERSATION_TITLE_LENGTH = 100;
 
@@ -10,10 +11,11 @@ export type InitialQueuePrompt = {
   hiddenContext?: string;
 };
 
-export type Conversation = {
+export type Conversation<TaskId extends string | null = string | null> = {
   id: string;
   projectId: string;
-  taskId: string;
+  /** Null means a conversation owned directly by the project. */
+  taskId: TaskId;
   providerId: AgentProviderId;
   title: string;
   lastInteractedAt: string | null;
@@ -29,11 +31,28 @@ export type Conversation = {
   type?: 'acp';
 };
 
+/** A live project-only association is distinct from an adopted row or a pending task deletion. */
+export function isProjectRootConversation(row: {
+  projectId: string | null;
+  taskId: string | null;
+  type: string | null;
+  untrackedAt: string | null;
+  deletionTombstone: ConversationDeletionTombstone | null;
+}): row is typeof row & { projectId: string; taskId: null } {
+  return (
+    row.type === 'acp' &&
+    row.projectId !== null &&
+    row.taskId === null &&
+    row.untrackedAt === null &&
+    row.deletionTombstone === null
+  );
+}
+
 export type ConversationEvent =
   | {
       type: 'changed';
       conversationId: string;
-      taskId: string;
+      taskId: string | null;
       projectId: string;
       changes: Partial<Pick<Conversation, 'lastInteractedAt' | 'title' | 'sessionId'>>;
     }
@@ -41,13 +60,13 @@ export type ConversationEvent =
   | {
       type: 'deleted';
       conversationId: string;
-      taskId: string;
+      taskId: string | null;
       projectId: string;
     }
   | {
       type: 'agent-status-changed';
       conversationId: string;
-      taskId: string;
+      taskId: string | null;
       projectId: string;
       status: AgentStatus;
       seen: boolean;
@@ -67,7 +86,7 @@ export type HostConversationScope = {
 /**
  * One cached host conversation observation for the machine page (spec §8): the full
  * registry row shape — task-linked and orphaned alike — unlike `Conversation`, which
- * only exists for task-linked records.
+ * only exists for records owned by a project or one of its tasks.
  */
 export type HostConversationRow = {
   id: string;
@@ -92,7 +111,7 @@ export type HostConversationRow = {
 export type CreateConversationParams = {
   id: string;
   projectId: string;
-  taskId: string;
+  taskId: string | null;
   provider: AgentProviderId;
   title: string;
   /** Explicit selections keyed by provider-native ACP config ID. */

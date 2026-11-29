@@ -8,7 +8,7 @@ export function PluginsSettingsPage() {
         sticky
         draggable
         title="插件"
-        description="查看已安装的插件，并按需启用或停用。"
+        description="查看、启停插件并编辑插件声明的通用设置。"
       />
       <PluginSettingsList />
     </div>

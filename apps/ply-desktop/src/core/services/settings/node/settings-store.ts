@@ -99,6 +99,7 @@ export class SettingsStore {
 
   async update<K extends AppSettingsKey>(key: K, value: AppSettings[K]): Promise<void> {
     const validated = this.validate(key, value);
+    this.contribution(key).validateUpdate?.(validated, this.getCurrent(key));
     const defaults = this.getDefault(key);
 
     if (isPlainObject(validated) && isPlainObject(defaults)) {

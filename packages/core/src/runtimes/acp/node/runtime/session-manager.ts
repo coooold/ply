@@ -66,7 +66,7 @@ import { createSessionLifecycle } from '#services/session-lifecycle/node';
 import { ConversationHandle } from './conversation-handle';
 import type { ActivationStartError, SessionRecord } from './conversation-types';
 import { persistedIntentV1Schema } from './session-intent-schemas';
-import { SessionMaterializer } from './session-materializer';
+import { SessionMaterializer, sessionConnectionKey } from './session-materializer';
 import { routeOwnerId, SessionRouter } from './session-router';
 import { SessionsListProjector, type SuspendedIntentListEntry } from './sessions-list-projector';
 import type { AcpRuntimeDeps, AcpStartInput, SendPromptInput } from './types';
@@ -191,6 +191,12 @@ export class SessionManager {
   }
 
   async attach(input: AcpStartInput): Promise<Result<{ sessionId: string | null }, AcpStartError>> {
+    if (
+      input.inheritConfiguredMcp === false ||
+      this.retained.get(input.conversationId)?.descriptor.inheritConfiguredMcp === false
+    ) {
+      return acpErr.invalidState('An isolated ACP session cannot be attached or restored.');
+    }
     if (!this.deps.agentHost.resolveAcp(input.providerId)) {
       return acpErr.providerUnsupported(input.providerId);
     }
@@ -224,6 +230,15 @@ export class SessionManager {
     }
     await this.retained.get(input.conversationId)?.waitForEviction();
     const existing = this.retained.get(input.conversationId);
+    const isolated = input.inheritConfiguredMcp === false;
+    if (
+      (isolated && (input.sessionId !== null || this.suspendedIntents.has(input.conversationId))) ||
+      (existing && isolated !== (existing.descriptor.inheritConfiguredMcp === false))
+    ) {
+      return acpErr.invalidState(
+        'Changing ACP session isolation or restoring an isolated session is not supported.'
+      );
+    }
     const restored = existing ? null : this.getOrRestoreHandle(input.conversationId);
     const entry =
       existing ??
@@ -821,8 +836,18 @@ export class SessionManager {
         releaseProjection,
         listProjector: this.listProjector,
         terminals: this.terminals,
-        saveIntent: () => this.lifecycle.saveIntent(input.conversationId),
-        persistIntent: (prepare) => this.lifecycle.persistIntent(input.conversationId, prepare),
+        saveIntent: () => {
+          if (input.inheritConfiguredMcp !== false) this.lifecycle.saveIntent(input.conversationId);
+        },
+        persistIntent: async (prepare) => {
+          if (input.inheritConfiguredMcp !== false) {
+            return this.lifecycle.persistIntent(input.conversationId, prepare);
+          }
+          // Update in-memory session state without leaving an intent that could
+          // relaunch after restart with a missing isolated provider profile.
+          prepare()?.onPersisted?.();
+          return ok();
+        },
         materialize: (scope) => this.startActivation(entry, scope),
         interruptRecord: (record) => this.interruptRecord(record),
         onActivated: (record) => {
@@ -850,11 +875,7 @@ export class SessionManager {
         now: () => this.clock.now(),
         clock: this.clock,
         isConnectionCurrent: (record) => {
-          const connection = this.connections.peek({
-            providerId: record.input.providerId,
-            cwd: record.input.cwd,
-            env: record.input.env,
-          });
+          const connection = this.connections.peek(sessionConnectionKey(record.input));
           return connection?.generation === record.processGeneration;
         },
       },
@@ -919,7 +940,8 @@ export class SessionManager {
   }
 
   private activeIntentPayload(conversationId: string) {
-    return this.retained.get(conversationId)?.intentPayload() ?? null;
+    const entry = this.retained.get(conversationId);
+    return !entry || entry.descriptor.inheritConfiguredMcp === false ? null : entry.intentPayload();
   }
 
   private async sanitizeIntent(

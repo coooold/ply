@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { requirementBranchPrefix } from '../api/model';
 import {
   chooseRequirementBranch,
-  parseRequirementNaming,
+  parseWorkbenchPreparation,
+  requirementBranchPrefix,
   requirementDatePrefix,
 } from './requirement-naming';
 
-const response = '{"title":" 修复搜索排序 ","branchSlug":"search-order"}';
+const answer = {
+  title: ' 修复搜索排序 ',
+  goal: '确保搜索排序正确',
+  category: 'bug',
+  branchSlug: 'search-order',
+};
+const response = JSON.stringify(answer);
 const datePrefix = requirementDatePrefix(new Date(2026, 8, 7, 23, 59));
 const baseBranch = '260907-fix-search-order';
 
@@ -17,23 +23,17 @@ describe('需求命名', () => {
   });
 
   it.each([
-    [{ id: 'idea' }, 'feat'],
-    [{ id: 'document' }, 'spec'],
-    [{ id: 'bug' }, 'fix'],
-    [{ id: 'legacy-template' }, 'task'],
-    [{ id: 'bug', branchPrefix: 'urgent-fix' }, 'urgent-fix'],
-  ] as const)('模板 %j 产生 %s 分类的分支', (template, prefix) => {
-    const branchPrefix = requirementBranchPrefix(template);
-    expect(parseRequirementNaming(response, { datePrefix, branchPrefix })).toEqual({
-      title: '修复搜索排序',
-      branch: `260907-${prefix}-search-order`,
-    });
+    ['idea', 'feat'],
+    ['document', 'spec'],
+    ['bug', 'fix'],
+    ['task', 'task'],
+  ] as const)('类别 %j 产生 %s 前缀的分支', (category, prefix) => {
+    expect(requirementBranchPrefix(category)).toBe(prefix);
   });
 
   it('容许单个 JSON 围栏，但拒绝路径、非法词干、多行标题及额外字段', () => {
-    const options = { datePrefix, branchPrefix: 'fix' };
-    expect(parseRequirementNaming('```json\n' + response + '\n```', options)).toEqual(
-      parseRequirementNaming(response, options)
+    expect(parseWorkbenchPreparation('```json\n' + response + '\n```')).toEqual(
+      parseWorkbenchPreparation(response)
     );
     for (const branchSlug of [
       '../evil',
@@ -43,19 +43,16 @@ describe('需求命名', () => {
       'name.lock',
       '-flag',
     ]) {
-      expect(() =>
-        parseRequirementNaming(JSON.stringify({ title: '名称', branchSlug }), options)
-      ).toThrow('未返回有效');
+      expect(() => parseWorkbenchPreparation(JSON.stringify({ ...answer, branchSlug }))).toThrow(
+        '未返回有效'
+      );
     }
     expect(() =>
-      parseRequirementNaming(JSON.stringify({ title: '多行\n标题', branchSlug: 'valid' }), options)
+      parseWorkbenchPreparation(JSON.stringify({ ...answer, title: '多行\n标题' }))
     ).toThrow('未返回有效');
-    expect(() =>
-      parseRequirementNaming(
-        JSON.stringify({ title: '名称', branchSlug: 'valid', command: 'x' }),
-        options
-      )
-    ).toThrow('未返回有效');
+    expect(() => parseWorkbenchPreparation(JSON.stringify({ ...answer, command: 'x' }))).toThrow(
+      '未返回有效'
+    );
   });
 });
 

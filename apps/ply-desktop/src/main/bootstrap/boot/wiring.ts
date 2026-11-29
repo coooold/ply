@@ -21,6 +21,7 @@ import { setTrayVisible } from '@main/host/tray';
 import { updateOperations } from '@main/host/updates/controller-operations';
 import { applyNativeTheme, openTaskWindow } from '@main/host/window';
 import { log } from '@main/lib/logger';
+import { userShellEnvManager } from '@main/lib/userEnv';
 import type { DatabaseBundle } from './phases/database';
 import type { ServicesBundle } from './phases/services';
 
@@ -83,7 +84,9 @@ export function createDesktopWireOptions(
     projectDeletion: services.projectDeletion,
     promptLibrary: services.promptLibrary,
     projects: services.projects,
-    requirementIntakeDirectory: join(app.getPath('userData'), 'orchestration-intakes'),
+    // Keep the existing on-disk location for workbench jobs and recovery records.
+    readUserShellEnvironment: () => userShellEnvManager.current(),
+    workbenchDataDirectory: join(app.getPath('userData'), 'orchestration-intakes'),
     projectSettings: services.projectSettings,
     providerSettings: services.providerSettings,
     reconcileSweep: services.reconcileSweep,

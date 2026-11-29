@@ -5,6 +5,7 @@ import {
   DELIVERY_INSPECT,
   REPO_INTEGRATE,
   REPO_TASK,
+  REPO_TASK_COMMIT,
   VERIFICATION_RUN,
 } from '../../api/plugins/capabilities';
 import { PluginError, type AttemptContext, type Json } from '../../api/plugins/protocol';
@@ -14,6 +15,7 @@ import {
   deliveryInspectRequestSchema,
   deliveryInspectionSchema,
   repoIntegrateRequestSchema,
+  repoTaskCommitRequestSchema,
   repoTaskRequestSchema,
   testPlanSchema,
   verificationRequestSchema,
@@ -130,7 +132,10 @@ function selectBaseline(bound: Commit[], repo: WorkbenchRepository, explicit?: s
 
 export function createWorkbenchHost(options: WorkbenchHostOptions) {
   const services = new Map<string, number>(
-    [REPO_TASK, REPO_INTEGRATE, VERIFICATION_RUN].map(({ id, major }) => [id, major])
+    [REPO_TASK, REPO_TASK_COMMIT, REPO_INTEGRATE, VERIFICATION_RUN].map(({ id, major }) => [
+      id,
+      major,
+    ])
   );
   if (options.inspectDelivery) services.set(DELIVERY_INSPECT.id, DELIVERY_INSPECT.major);
   if (options.authorDraft) services.set(AUTHORING_DRAFT.id, AUTHORING_DRAFT.major);
@@ -263,6 +268,28 @@ export function createWorkbenchHost(options: WorkbenchHostOptions) {
           conversationId,
           workspaceId: workspace.workspaceId,
         };
+      }
+
+      if (service === REPO_TASK_COMMIT.id) {
+        const { repositoryId, commit, taskId } = repoTaskCommitRequestSchema.parse(request.request);
+        const repo = await resolveRepositoryFor(context, repositoryId, true);
+        const job = await findAttemptWorkspace(context, taskId);
+        const workspace = job?.workspace;
+        if (job?.service !== REPO_TASK.id || !workspace || workspace.repositoryId !== repositoryId)
+          return scopeDenied('提交必须属于本轮开发任务。');
+        await assertCommit(repo.path, commit);
+        await validateWorkspace(workspace, repo, commit);
+        if (!(await isAncestor(workspace.path, workspace.baselineCommit, commit, signal))) {
+          return scopeDenied('交付提交不是本轮工作树基线的后代。');
+        }
+        signal.throwIfAborted();
+        await retainCommit({
+          requirementId: context.requirementId,
+          repositoryPath: repo.path,
+          commit,
+        });
+        await options.task.release?.(workspace);
+        return { kind: 'validated' };
       }
 
       if (service === 'repo.integrate') {

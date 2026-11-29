@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { classifyTranscriptLink, createTranscriptFileCommands } from './transcript-file-commands';
+import {
+  bindTranscriptFileCommands,
+  classifyTranscriptLink,
+  createTranscriptFileCommands,
+} from './transcript-file-commands';
 
 vi.mock('@core/features/editor/api/browser/open-file-in-file-editor', () => ({
   openFileInAdjacentPane: vi.fn(),
@@ -60,6 +64,14 @@ describe('classifyTranscriptLink', () => {
 });
 
 describe('createTranscriptFileCommands', () => {
+  it('forwards the same link and mention commands to a project-scoped file opener', () => {
+    const openFile = vi.fn();
+    const commands = bindTranscriptFileCommands(openFile);
+    commands.openMentionFile('README.md');
+    commands.onOpenFile({ path: 'src/app.ts', line: 42, itemId: 'text', source: 'prose-link' });
+    expect(openFile.mock.calls).toEqual([['README.md'], ['src/app.ts', { line: 42 }]]);
+  });
+
   it('opens a prose link at the classified line in the adjacent pane', () => {
     const openFile = vi.fn(async () => {});
     const commands = createTranscriptFileCommands(

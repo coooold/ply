@@ -72,10 +72,16 @@ function candidateFor(state: WorkflowState, delivery: WorkflowDelivery) {
   return candidateSetSchema.parse(valueFor(state, delivery.candidate)).candidates;
 }
 
-function latestMilestones(state: WorkflowState): Map<string, CandidateCommit> {
+function latestBranchCandidates(state: WorkflowState): Map<string, CandidateCommit> {
   const latest = new Map<string, CandidateCommit>();
   for (const node of state.template.nodes) {
-    if (node.type !== 'ply.milestone-gate') continue;
+    // The simple workflow has no milestone node. Its tested and accepted set
+    // is the first eligible candidate for the integration branches.
+    if (
+      node.type !==
+      (state.template.workflow === 'simple' ? 'ply.manual-acceptance' : 'ply.milestone-gate')
+    )
+      continue;
     const delivery = acceptedDelivery(state, node.id);
     if (!delivery) continue;
     for (const candidate of candidateFor(state, delivery))
@@ -120,7 +126,7 @@ export function createWorkbenchDeliveryService(db: AppDb, loadProject: LoadWorkb
     return lanes.runExclusive(requirementId, async () => {
       const record = requireWorkflow(requirementId);
       const { state } = record;
-      const latest = latestMilestones(state);
+      const latest = latestBranchCandidates(state);
       if (!latest.size) return;
 
       // A newly signed revision may replace an older signed sibling commit. Only that
@@ -152,7 +158,7 @@ export function createWorkbenchDeliveryService(db: AppDb, loadProject: LoadWorkb
           (id) => !record.projects.some((binding) => binding.repositoryId === id)
         )
       )
-        throw new PluginError('SCOPE_DENIED', '签收的里程碑包含非参与仓库。');
+        throw new PluginError('SCOPE_DENIED', '签收的候选包含非参与仓库。');
 
       for (const binding of record.projects) {
         const candidate = latest.get(binding.repositoryId);
@@ -166,10 +172,10 @@ export function createWorkbenchDeliveryService(db: AppDb, loadProject: LoadWorkb
         const expectedPrevious = accepted ? current : binding.baselineCommit;
         // Fail instead of applying stale state if another operation superseded the decision.
         if (
-          latestMilestones(requireWorkflow(requirementId).state).get(binding.repositoryId)
+          latestBranchCandidates(requireWorkflow(requirementId).state).get(binding.repositoryId)
             ?.commit !== candidate.commit
         )
-          throw new PluginError('STALE_ATTEMPT', '里程碑状态已经更新，请重新核对集成分支。');
+          throw new PluginError('STALE_ATTEMPT', '签收状态已经更新，请重新核对集成分支。');
         await advanceIntegrationBranch({
           requirementId,
           repositoryPath: project.repositoryPath,

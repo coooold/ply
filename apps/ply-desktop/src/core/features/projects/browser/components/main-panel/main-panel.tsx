@@ -1,8 +1,11 @@
 import { Button } from '@ply/ui/react/primitives';
 import { Loader2, TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import type { ReactNode } from 'react';
-import { DirectoryFileEditor } from '@core/features/editor/contributions/browser/directory-file-editor';
+import { useLayoutEffect, type ReactNode } from 'react';
+import {
+  CreateConversationButton,
+  PaneNewConversationButton,
+} from '@core/features/conversations/contributions/browser/create-conversation-button';
 import { isUnregisteredProject } from '@core/features/projects/api/browser/stores/project';
 import type { ProjectContextError } from '@core/features/projects/api/browser/stores/project-context';
 import {
@@ -12,14 +15,15 @@ import {
   projectDisplayName,
   projectViewKind,
 } from '@core/features/projects/api/browser/stores/project-selectors';
-import { projectLiveActionDisabledReason } from '@core/features/projects/browser/project-availability-presentation';
 import { ProjectAvailabilityBoundary } from '@core/features/projects/contributions/browser/project-availability-boundary';
 import { useConfirmDeleteProject } from '@core/features/projects/contributions/browser/use-confirm-delete-project';
-import { projectViewStoreToken } from '@core/features/projects/contributions/project-stores';
+import { projectWorkbenchToken } from '@core/features/projects/contributions/project-stores';
 import { projectViewDef } from '@core/features/projects/contributions/views';
 import { BorderlessTitlebar } from '@core/features/workbench/contributions/browser/BorderlessTitlebar';
+import { WorkbenchPaneLayout } from '@core/features/workbench/contributions/browser/tabs/workbench-pane-layout';
 import { useCurrentViewParams } from '@core/primitives/navigation/browser/navigation-hooks';
 import { cn } from '@core/primitives/styling/browser/cn';
+import type { ProjectWorkbench } from '../../stores/project-workbench';
 import { ProjectErrorDetails } from '../project-error-details';
 import { ActiveProject } from './active-project';
 import { PendingProjectStatus } from './pending-project';
@@ -41,6 +45,16 @@ const ProjectMainPanelContent = observer(function ProjectMainPanelContent() {
   const kind = projectViewKind(store);
   const displayName = projectDisplayName(store) ?? '此项目';
   const confirmDeleteProject = useConfirmDeleteProject();
+  const context = asAvailableProject(store);
+  const workbench =
+    kind === 'ready' && context?.project.type === 'local'
+      ? context.get(projectWorkbenchToken)
+      : null;
+
+  useLayoutEffect(() => {
+    workbench?.setViewActive(true);
+    return () => workbench?.setViewActive(false);
+  }, [workbench]);
 
   if (kind !== 'ready') {
     let fallback: ReactNode;
@@ -83,27 +97,18 @@ const ProjectMainPanelContent = observer(function ProjectMainPanelContent() {
     );
   }
 
-  const context = asAvailableProject(store);
-  if (context?.project.type === 'local') {
-    const view = context.get(projectViewStoreToken);
-    const filePath = view.openedFilePath;
-    if (filePath) {
-      return (
-        <>
-          <BorderlessTitlebar inFlow />
-          <DirectoryFileEditor
-            key={JSON.stringify([projectId, context.project.path, filePath])}
-            rootPath={context.project.path}
-            path={filePath}
-            unavailableReason={projectLiveActionDisabledReason({
-              host: { kind: 'local' },
-              state: context.host.state,
-            })}
-            onClose={() => view.closeFile(filePath)}
-          />
-        </>
-      );
-    }
+  if (workbench?.hasTabs) {
+    return (
+      <>
+        <BorderlessTitlebar inFlow />
+        <WorkbenchPaneLayout
+          key={projectId}
+          paneLayout={workbench.paneLayout}
+          storage={workbench.storage}
+          trailingSlot={<PaneNewConversationButton projectId={projectId} taskId={null} />}
+        />
+      </>
+    );
   }
 
   return (
@@ -116,15 +121,50 @@ const ProjectMainPanelContent = observer(function ProjectMainPanelContent() {
                 {repositoryHeader}
               </section>
             )}
+            {workbench && (
+              <div className="ml-auto shrink-0 [-webkit-app-region:no-drag]">
+                <CreateConversationButton
+                  projectId={projectId}
+                  taskId={null}
+                  onCreated={(id) => workbench.openConversation(id)}
+                />
+              </div>
+            )}
           </BorderlessTitlebar>
           <ProjectPageShell projectId={projectId} titlebarInFlow>
             <ProjectAvailabilityBoundary projectId={projectId} layout="inline">
+              {workbench && <ProjectConversations workbench={workbench} />}
               {content}
             </ProjectAvailabilityBoundary>
           </ProjectPageShell>
         </>
       )}
     />
+  );
+});
+
+const ProjectConversations = observer(function ProjectConversations({
+  workbench,
+}: {
+  workbench: ProjectWorkbench;
+}) {
+  const conversations = Array.from(workbench.conversations?.conversations.values() ?? []);
+  if (conversations.length === 0) return null;
+  return (
+    <section aria-label="项目对话" className="flex min-w-0 flex-col items-start gap-1">
+      <h2 className="text-xs font-medium text-foreground-muted">项目对话</h2>
+      {conversations.map(({ data }) => (
+        <Button
+          key={data.id}
+          variant="ghost"
+          size="sm"
+          className="max-w-full justify-start"
+          onClick={() => workbench.openConversation(data.id)}
+        >
+          <span className="truncate">{data.title}</span>
+        </Button>
+      ))}
+    </section>
   );
 });
 

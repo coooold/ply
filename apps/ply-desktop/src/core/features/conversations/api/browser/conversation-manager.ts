@@ -37,7 +37,7 @@ export class ConversationManagerStore implements Disposable {
 
   constructor(
     private readonly projectId: string,
-    private readonly taskId: string,
+    private readonly taskId: string | null,
     preloaded: Conversation[] | undefined,
     private readonly sessionHost: () => SerializedHostRef,
     readonly hostAccess?: ProjectHostAccess
@@ -75,6 +75,7 @@ export class ConversationManagerStore implements Disposable {
   }
 
   private addConversation(conversation: Conversation): void {
+    if (conversation.projectId !== this.projectId || conversation.taskId !== this.taskId) return;
     if (this._disposed || this._pendingDeletions.has(conversation.id)) return;
     this._membershipChangesDuringLoad?.add(conversation.id);
     if (!this.conversations.has(conversation.id)) {
@@ -91,12 +92,14 @@ export class ConversationManagerStore implements Disposable {
     const changed = new Set<string>();
     this._membershipChangesDuringLoad = changed;
     try {
-      const data = await (
-        await getConversationsClient()
-      ).getConversationsForTask({
-        projectId: this.projectId,
-        taskId: this.taskId,
-      });
+      const client = await getConversationsClient();
+      const data =
+        this.taskId === null
+          ? await client.getProjectRootConversations({ projectId: this.projectId })
+          : await client.getConversationsForTask({
+              projectId: this.projectId,
+              taskId: this.taskId,
+            });
       if (this._disposed) return data;
       runInAction(() => {
         const present = new Set(data.map((conversation) => conversation.id));
@@ -138,7 +141,7 @@ export class ConversationManagerStore implements Disposable {
   private listenToAgentStatusChanged(): () => void {
     return this.subscribeConversationEvents((payload) => {
       if (payload.type !== 'agent-status-changed') return;
-      if (payload.taskId !== this.taskId) return;
+      if (payload.taskId !== this.taskId || payload.projectId !== this.projectId) return;
       const conversationStore = this.conversations.get(payload.conversationId);
       if (!conversationStore) return;
 
@@ -212,7 +215,7 @@ export class ConversationManagerStore implements Disposable {
   private listenToConversationChanges(): () => void {
     return this.subscribeConversationEvents((event) => {
       if (event.type !== 'changed') return;
-      if (event.taskId !== this.taskId) return;
+      if (event.taskId !== this.taskId || event.projectId !== this.projectId) return;
       const store = this.conversations.get(event.conversationId);
       if (!store) return;
       runInAction(() => {
@@ -266,6 +269,9 @@ export class ConversationManagerStore implements Disposable {
   }
 
   async createConversation(params: CreateConversationParams): Promise<Conversation> {
+    if (params.projectId !== this.projectId || params.taskId !== this.taskId) {
+      throw new Error('Conversation owner does not match this workbench.');
+    }
     if (this.hostAccess?.liveAction.kind === 'disabled') {
       throw new Error('Live actions are unavailable for this Project.');
     }

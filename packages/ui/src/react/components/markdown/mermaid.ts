@@ -21,26 +21,33 @@ function errorMessage(error: unknown): string | null {
   return null;
 }
 
-export function renderMermaid(source: string): MermaidRenderResult {
-  const cached = mermaidCache.get(source);
+export function renderMermaid(source: string, isolated = false): MermaidRenderResult {
+  const key = (isolated ? 'image:' : 'inline:') + source;
+  const cached = mermaidCache.get(key);
   if (cached) {
     // LRU refresh.
-    mermaidCache.delete(source);
-    mermaidCache.set(source, cached);
+    mermaidCache.delete(key);
+    mermaidCache.set(key, cached);
     return cached;
   }
 
   let result: MermaidRenderResult;
   try {
-    const svg = renderMermaidSVG(source, {
-      transparent: true,
-      bg: 'var(--em-background)',
-      fg: 'var(--em-foreground)',
-      line: 'var(--em-foreground-muted)',
-      muted: 'var(--em-foreground-passive)',
-      surface: 'var(--em-background-1)',
-      border: 'var(--em-border)',
-    });
+    // An SVG rendered as an image does not inherit the page's CSS custom properties.
+    const svg = renderMermaidSVG(
+      source,
+      isolated
+        ? {}
+        : {
+            transparent: true,
+            bg: 'var(--em-background)',
+            fg: 'var(--em-foreground)',
+            line: 'var(--em-foreground-muted)',
+            muted: 'var(--em-foreground-passive)',
+            surface: 'var(--em-background-1)',
+            border: 'var(--em-border)',
+          }
+    );
     result = { kind: 'svg', svg };
   } catch (error) {
     result = { kind: 'error', message: errorMessage(error) };
@@ -49,6 +56,6 @@ export function renderMermaid(source: string): MermaidRenderResult {
   if (mermaidCache.size >= MERMAID_CACHE_MAX) {
     mermaidCache.delete(mermaidCache.keys().next().value!);
   }
-  mermaidCache.set(source, result);
+  mermaidCache.set(key, result);
   return result;
 }

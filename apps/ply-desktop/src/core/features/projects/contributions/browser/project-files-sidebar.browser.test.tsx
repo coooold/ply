@@ -52,7 +52,11 @@ function listing(entries: Record<string, 'file' | 'directory'>): FolderListing {
 
 const listingContract = defineContract({ listing: filesWireContract.listing });
 const readyHost = { state: { kind: 'ready', hostGeneration: 0 }, liveAction: { kind: 'enabled' } };
-const projectView = { openedFilePath: null, openFile: mock.openFile };
+const projectWorkbench = { activeFilePath: null, openFile: mock.openFile };
+
+vi.mock('@core/features/projects/contributions/project-stores', () => ({
+  projectWorkbenchToken: Symbol('projects.workbench'),
+}));
 
 describe('project files in the left sidebar', () => {
   let host: HTMLDivElement;
@@ -76,14 +80,14 @@ describe('project files in the left sidebar', () => {
         return {
           project: { type: 'local', id, path: firstPath, repositoryWorkspaceId: 'repo-workspace' },
           host: readyHost,
-          get: () => projectView,
+          get: () => projectWorkbench,
         };
       }
       if (id === 'b') {
         return {
           project: { type: 'local', id, path: secondPath, repositoryWorkspaceId: null },
           host: readyHost,
-          get: () => projectView,
+          get: () => projectWorkbench,
         };
       }
     });

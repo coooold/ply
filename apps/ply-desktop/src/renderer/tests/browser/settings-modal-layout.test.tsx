@@ -5,6 +5,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import { workbenchTemplatesKey } from '@core/features/orchestration/contributions/browser/use-workbench-requirements';
 import { appSettingsMetaQueryKey } from '@core/features/settings/api/browser/app-settings-client';
 import { settingsModalDef } from '@core/features/settings/browser/settings-modal';
 import { modalStore } from '@core/primitives/modals/react/modal-store';
@@ -16,8 +17,15 @@ vi.mock('@core/manifests/browser/modal-catalog', () => ({
   modalCatalog: { byId: () => settingsModalDef },
 }));
 
+const workbenchTemplates = vi.hoisted(() => vi.fn());
+vi.mock('@core/features/orchestration/api/client', () => ({
+  getOrchestrationClient: async () => ({ workbenchTemplates }),
+}));
+
 vi.mock('@core/manifests/browser/settings-page-contributions', async () => {
   const { PageLayout } = await import('@ply/ui/react/patterns');
+  const { OrchestrationSettingsPage } =
+    await import('@core/features/settings/browser/pages/orchestration-settings-page');
   const { PluginsSettingsPage } =
     await import('@core/features/settings/browser/pages/plugins-settings-page');
   const ids = [
@@ -26,6 +34,7 @@ vi.mock('@core/manifests/browser/settings-page-contributions', async () => {
     'browser',
     'repository',
     'prompts',
+    'orchestration',
     'plugins',
     'system',
     'workspaces-local',
@@ -34,22 +43,71 @@ vi.mock('@core/manifests/browser/settings-page-contributions', async () => {
     'mcp',
     'skills',
   ];
+  const customPages = new Map([
+    ['orchestration', { label: '流程编排', component: OrchestrationSettingsPage }],
+    ['plugins', { label: '插件', component: PluginsSettingsPage }],
+  ]);
   return {
     settingsPageContributions: ids.map((id) => ({
       id,
-      label: id === 'plugins' ? '插件' : id === 'general' ? '常规' : id,
-      component:
-        id === 'plugins'
-          ? PluginsSettingsPage
-          : () => (
-              <>
-                <PageLayout.Header title="常规" sticky draggable />
-                <div style={{ height: 800 }} />
-                <button type="button">最后一项</button>
-              </>
-            ),
+      ...(customPages.get(id) ?? {
+        label: id === 'general' ? '常规' : id,
+        component: () => (
+          <>
+            <PageLayout.Header title="常规" sticky draggable />
+            <div style={{ height: 800 }} />
+            <button type="button">最后一项</button>
+          </>
+        ),
+      }),
     })),
   };
+});
+
+it('opens workflow templates directly from the settings sidebar and search', async () => {
+  await page.viewport(1000, 700);
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  workbenchTemplates.mockResolvedValue([
+    {
+      id: 'workflow',
+      title: '研发流程',
+      version: 1,
+      definition: { id: 'workflow', title: '研发流程', version: 1, nodes: [] },
+    },
+  ]);
+
+  try {
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider theme="emlight" onThemeChange={vi.fn()}>
+          <ModalRenderer />
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+    void modalStore.open('settingsModal', {});
+
+    const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+    const general = dialog.getByRole('button', { name: '常规', exact: true });
+    const orchestration = dialog.getByRole('button', { name: '流程编排', exact: true });
+    const templates = dialog.getByRole('heading', { name: '工作流模板', exact: true });
+    await expect.element(templates).not.toBeInTheDocument();
+    await orchestration.click();
+    await expect.element(templates).toBeVisible();
+    await expect.element(dialog.getByRole('button', { name: '编辑 研发流程' })).toBeVisible();
+
+    await general.click();
+    await expect.element(templates).not.toBeInTheDocument();
+    await dialog.getByRole('searchbox', { name: '搜索设置' }).fill('工作流模板');
+    await expect.element(templates).toBeVisible();
+    await expect.element(general).not.toBeInTheDocument();
+  } finally {
+    for (const entry of modalStore.stack) modalStore.removeEntry(entry.key);
+    root.unmount();
+    queryClient.removeQueries({ queryKey: workbenchTemplatesKey });
+    workbenchTemplates.mockReset();
+    host.remove();
+  }
 });
 
 it('opens plugins as a top-level page and finds it by a plugin name', async () => {

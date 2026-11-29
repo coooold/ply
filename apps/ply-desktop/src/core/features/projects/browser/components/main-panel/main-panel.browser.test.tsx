@@ -24,29 +24,51 @@ const panelState = vi.hoisted(() => ({
   },
 }));
 
-const openedPath = observable.box<string | null>(null);
-const projectView = {
-  get openedFilePath() {
-    return openedPath.get();
+const hasTabs = observable.box(false);
+const projectWorkbench = {
+  get hasTabs() {
+    return hasTabs.get();
   },
-  closeFile() {
-    runInAction(() => openedPath.set(null));
-  },
+  setViewActive: vi.fn(),
+  paneLayout: {},
+  storage: {},
+  conversations: { conversations: new Map() },
 };
 
-vi.mock('@core/features/editor/contributions/browser/directory-file-editor', () => ({
-  DirectoryFileEditor: ({
-    path,
-    rootPath,
-    onClose,
-  }: {
-    path: string;
-    rootPath: string;
-    onClose: () => void;
-  }) => (
-    <button type="button" data-editor-root={rootPath} data-editor-path={path} onClick={onClose}>
-      关闭文件
+vi.mock('@core/features/projects/contributions/project-stores', () => ({
+  projectWorkbenchToken: Symbol('projects.workbench'),
+}));
+
+vi.mock('@core/features/conversations/contributions/browser/create-conversation-button', () => ({
+  CreateConversationButton: ({ taskId }: { taskId: string | null }) => (
+    <button type="button" data-project-conversation={taskId === null}>
+      新建对话
     </button>
+  ),
+  PaneNewConversationButton: ({ taskId }: { taskId: string | null }) => (
+    <button type="button" data-project-conversation={taskId === null}>
+      新建对话
+    </button>
+  ),
+}));
+
+vi.mock('@core/features/workbench/contributions/browser/tabs/workbench-pane-layout', () => ({
+  WorkbenchPaneLayout: ({
+    paneLayout,
+    storage,
+    trailingSlot,
+  }: {
+    paneLayout: unknown;
+    storage: unknown;
+    trailingSlot: ReactNode;
+  }) => (
+    <div
+      data-shared-workbench={
+        paneLayout === projectWorkbench.paneLayout && storage === projectWorkbench.storage
+      }
+    >
+      {trailingSlot}
+    </div>
   ),
 }));
 
@@ -54,7 +76,7 @@ vi.mock('@core/features/projects/api/browser/stores/project-selectors', () => ({
   asAvailableProject: () => ({
     project: { type: 'local', path: '/project' },
     host: { state: { kind: 'ready' } },
-    get: () => projectView,
+    get: () => projectWorkbench,
   }),
   getProjectManagerStore: () => ({ hydrateProjectContext: vi.fn() }),
   getProjectStore: () => panelState.store,
@@ -194,7 +216,7 @@ describe('ProjectMainPanel layout', () => {
 
   beforeEach(() => {
     panelState.kind = 'ready';
-    runInAction(() => openedPath.set(null));
+    runInAction(() => hasTabs.set(false));
     panelState.repositoryReady = true;
     panelState.store.context = undefined;
     host = document.createElement('div');
@@ -207,17 +229,19 @@ describe('ProjectMainPanel layout', () => {
     host.remove();
   });
 
-  it('opens the original file in the main panel and restores the project on close', async () => {
+  it('mounts the shared workbench and keeps the project conversation entry available', async () => {
     await act(async () => root.render(<ProjectMainPanel />));
     expect(host.querySelector('[data-project-page-content]')).not.toBeNull();
+    expect(host.querySelector('[data-project-conversation="true"]')).not.toBeNull();
 
-    await act(async () => runInAction(() => openedPath.set('/project/README.md')));
-    const editor = host.querySelector<HTMLButtonElement>('[data-editor-path]');
-    expect(editor?.dataset.editorRoot).toBe('/project');
-    expect(editor?.dataset.editorPath).toBe('/project/README.md');
+    await act(async () => runInAction(() => hasTabs.set(true)));
+    const layout = host.querySelector('[data-shared-workbench="true"]');
+    expect(layout).not.toBeNull();
+    expect(layout?.querySelector('[data-project-conversation="true"]')).not.toBeNull();
+    expect(host.querySelector('[data-project-page-content]')).toBeNull();
 
-    await act(async () => editor?.click());
-    expect(host.querySelector('[data-editor-path]')).toBeNull();
+    await act(async () => runInAction(() => hasTabs.set(false)));
+    expect(host.querySelector('[data-shared-workbench]')).toBeNull();
     expect(host.querySelector('[data-project-page-content]')).not.toBeNull();
   });
 

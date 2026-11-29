@@ -43,10 +43,10 @@ import { taskSubject } from '@core/features/tasks/contributions/subject';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
 import type { TerminalManagerStore } from '@core/features/terminals/api/browser/task-terminal/terminal-manager';
 import { TerminalTabViewStore } from '@core/features/terminals/api/browser/task-terminal/terminal-tab-view-store';
+import { deleteSplitPaneLayoutEntries } from '@core/features/workbench/api/browser/tabs/split-pane-layout-storage';
 import type { TaskTabContext } from '@core/features/workbench/api/browser/tabs/task-tab-context';
 import { taskTabView } from '@core/features/workbench/api/browser/task-tab-registry';
 import {
-  deleteSplitPaneLayoutEntries,
   resolvePaneLayoutFilePaths,
   sanitizeDiffSelection,
 } from '@core/features/workbench/browser/task-composition-state';

@@ -8,9 +8,12 @@ import {
 
 type TestConversationRow = {
   projectId: string;
-  taskId: string;
+  taskId: string | null;
   providerId: string | null;
   agentStatusSeen: number | null;
+  type: 'acp';
+  untrackedAt: null;
+  deletionTombstone: null;
 };
 
 const mocks = vi.hoisted(() => ({
@@ -60,6 +63,9 @@ function row(overrides: Partial<TestConversationRow> = {}): TestConversationRow 
     taskId: 'task-1',
     providerId: 'codex',
     agentStatusSeen: 1,
+    type: 'acp',
+    untrackedAt: null,
+    deletionTombstone: null,
     ...overrides,
   };
 }
@@ -128,6 +134,26 @@ describe('AgentStatusService', () => {
 
     expect(mocks.update).toHaveBeenCalledTimes(1);
     expect(mocks.emit).not.toHaveBeenCalled();
+  });
+
+  it('publishes project chat status without sending a task notification', async () => {
+    const service = new AgentStatusService();
+    const taskNotification = vi.fn();
+    service.on('agent:event', taskNotification);
+    mocks.updateRows.push(row({ taskId: null }));
+
+    await service.applySignal(signal('start'));
+
+    expect(mocks.emit).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({
+        type: 'agent-status-changed',
+        projectId: 'project-1',
+        taskId: null,
+        status: 'working',
+      })
+    );
+    expect(taskNotification).not.toHaveBeenCalled();
   });
 
   it('enriches delivered signals and falls back to the stored provider', async () => {

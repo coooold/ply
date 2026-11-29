@@ -1,9 +1,10 @@
 import { Code, FolderOpen, Loader2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import type { ContentStatus } from '@core/features/editor/api/browser/open-file-store/open-file-store';
+import type { FileTabContext } from '@core/features/editor/api/browser/task-editor/file-tab-context';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
 import { FileIcon } from '@core/features/editor/contributions/browser/file-icon';
-import { useTaskComposition } from '@core/features/workbench/api/browser/task-composition-context';
+import { getTaskComposition } from '@core/features/workbench/api/browser/task-composition-selectors';
 import { openModal } from '@core/manifests/browser/modal-api';
 import { useDelayedBoolean } from '@core/primitives/react-hooks/browser/use-delay-boolean';
 import type {
@@ -39,10 +40,13 @@ export const FileTabBarItem = observer(function FileTabBarItem({
   ctx,
 }: TabBarItemProps<FileTabResource>) {
   const resource = tab.resource;
-  const taskView = useTaskComposition();
+  const fileContext = ctx as FileTabContext;
+  const taskView = fileContext.taskId
+    ? getTaskComposition(fileContext.projectId, fileContext.taskId)
+    : undefined;
   const fileName = resource.path.split('/').pop() ?? 'Untitled';
   const commands: TabCommand[] = [];
-  if (resource.inWorkspace)
+  if (resource.inWorkspace && taskView)
     commands.push({
       id: 'file:reveal',
       label: '显示文件位置',

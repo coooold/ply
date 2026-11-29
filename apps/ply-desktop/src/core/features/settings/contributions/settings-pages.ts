@@ -6,6 +6,7 @@ import { AgentsSettingsPage } from '../browser/agents-page/AgentsSettingsPage';
 import { BrowserSettingsPage } from '../browser/pages/browser-settings-page';
 import { GeneralSettingsPage } from '../browser/pages/general-settings-page';
 import { InterfaceSettingsPage } from '../browser/pages/interface-settings-page';
+import { OrchestrationSettingsPage } from '../browser/pages/orchestration-settings-page';
 import { PluginsSettingsPage } from '../browser/pages/plugins-settings-page';
 import { RepositorySettingsPage } from '../browser/pages/repository-settings-page';
 import type { SettingsPageTab } from './views';
@@ -36,6 +37,13 @@ export const repositorySettingsPage = defineSettingsPageContribution({
   label: '仓库',
   icon: 'git-branch',
   component: RepositorySettingsPage,
+} satisfies SettingsPageContribution<SettingsPageTab>);
+
+export const orchestrationSettingsPage = defineSettingsPageContribution({
+  id: 'orchestration',
+  label: '流程编排',
+  icon: 'workflow',
+  component: OrchestrationSettingsPage,
 } satisfies SettingsPageContribution<SettingsPageTab>);
 
 export const pluginsSettingsPage = defineSettingsPageContribution({

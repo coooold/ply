@@ -9,12 +9,21 @@ const platform = detectPlatformContext().os;
 const isMac = platform === 'mac';
 const isLinux = platform === 'linux';
 
-export function Titlebar({ leftSlot, rightSlot }: { leftSlot?: ReactNode; rightSlot?: ReactNode }) {
+export function Titlebar({
+  leftSlot,
+  rightSlot,
+  borderless = false,
+}: {
+  leftSlot?: ReactNode;
+  rightSlot?: ReactNode;
+  borderless?: boolean;
+}) {
   const { toggleLeftSidebar, isLeftOpen } = useWorkspaceLayoutContext();
   return (
     <header
       className={cn(
-        'flex h-10 shrink-0 items-center bg-background-secondary border-b border-border [-webkit-app-region:drag]',
+        'flex h-10 shrink-0 items-center bg-background-secondary [-webkit-app-region:drag]',
+        !borderless && 'border-b border-border',
         // macOS traffic lights sit at the top-left, so clear room only there.
         !isLeftOpen && isMac && 'pl-18',
         // Linux draws its own controls flush to the right corner (no native
@@ -24,11 +33,21 @@ export function Titlebar({ leftSlot, rightSlot }: { leftSlot?: ReactNode; rightS
     >
       <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-1">
         <div className="flex w-full items-center justify-between">
-          <div className="flex items-center justify-start [-webkit-app-region:no-drag]">
+          <div
+            className={cn(
+              'flex items-center justify-start [-webkit-app-region:no-drag]',
+              borderless && 'min-w-0'
+            )}
+          >
             {!isLeftOpen && <SidebarRecoveryControls onShowSidebar={toggleLeftSidebar} />}
             {leftSlot}
           </div>
-          <div className="flex items-center justify-end gap-1 [-webkit-app-region:no-drag]">
+          <div
+            className={cn(
+              'flex items-center justify-end gap-1 [-webkit-app-region:no-drag]',
+              borderless && 'shrink-0'
+            )}
+          >
             {rightSlot}
           </div>
         </div>

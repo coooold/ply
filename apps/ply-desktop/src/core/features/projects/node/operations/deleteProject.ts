@@ -2,6 +2,10 @@ import { err, ok, type Result } from '@ply/shared';
 import type { Logger } from '@ply/shared/logger';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AutomationsService } from '@core/features/automations/api/node/automations-service';
+import {
+  conversationRegistryTable as conversations,
+  liveConversations,
+} from '@core/features/conversations/api/node/registry';
 import type { ProjectAttachmentManager } from '@core/features/projects/api/node/project-attachment-manager';
 import { projectEvents } from '@core/features/projects/api/node/project-events';
 import { projectSubject } from '@core/features/projects/contributions/subject';
@@ -46,6 +50,8 @@ export type ProjectDeletionDependencies = {
   logger: Logger;
   projects: Pick<ProjectAttachmentManager, 'invalidate'>;
   sessionCleanup: TaskSessionCleanup;
+  /** Best-effort local session stop; retains the host conversation history. */
+  stopProjectRootAcp?(conversationId: string): Promise<unknown>;
 };
 
 export async function deleteProject(
@@ -100,6 +106,27 @@ export async function deleteProject(
     location: project.repositoryLocation,
     sshConnectionId: project.repositorySshConnectionId,
   };
+
+  // Root conversations do not participate in task cleanup. Stop their active local
+  // ACP sessions before detaching the project; the host history stays discoverable.
+  if (project.repositoryLocation === 'local' && dependencies.stopProjectRootAcp) {
+    const stop = dependencies.stopProjectRootAcp;
+    const rootConversations = await db
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(
+        and(
+          eq(conversations.projectId, projectId),
+          isNull(conversations.taskId),
+          eq(conversations.type, 'acp'),
+          eq(conversations.location, 'local'),
+          isNull(conversations.sshConnectionId),
+          isNull(conversations.deletionTombstone),
+          liveConversations()
+        )
+      );
+    await Promise.allSettled(rootConversations.map(async ({ id }) => stop(id)));
+  }
 
   // Desktop-local cascade: kill each task's sessions best-effort, then purge its rows.
   // Conversation mirror rows keep their project link and die with the project row's

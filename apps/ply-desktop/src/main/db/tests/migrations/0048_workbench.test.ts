@@ -1,15 +1,11 @@
+import {
+  insertLegacyRequirement,
+  legacyRequirementFixture,
+} from '@tooling/seeds/legacy-requirement';
 import { openFixture, reopenFixture } from '@tooling/utils/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  createDefaultState,
-  createProjectRequirement,
-} from '@core/features/orchestration/api/model';
-import {
-  deleteRequirement,
-  insertRequirement,
-  updateRequirement,
-} from '@core/features/orchestration/node/requirement-store';
+import { updateRequirement } from '@core/features/orchestration/node/requirement-store';
 import {
   createWorkbenchRepository,
   type CreateWorkbenchRequirement,
@@ -174,12 +170,11 @@ describe('multi-project workbench migration from a pre-workbench fixture', () =>
     const repo = createWorkbenchRepository(db);
     expect(repo.list()).toEqual([]);
 
-    const settings = createDefaultState();
-    const old = createProjectRequirement(settings, {
+    const old = legacyRequirementFixture({
       id: 'old-legacy',
       projectId: api.projectId,
       sourceBranch: { type: 'local', branch: 'main' },
-      templateId: settings.templates[0].id,
+      templateId: 'idea',
       title: '历史需求',
       requirement: '历史需求正文',
     });
@@ -190,7 +185,7 @@ describe('multi-project workbench migration from a pre-workbench fixture', () =>
       conversationId: 'old-session',
       output: '旧报告',
     });
-    insertRequirement(db, old);
+    insertLegacyRequirement(db, old);
     repo.migrateLegacyRequirements();
     const expected = {
       id: old.id,
@@ -223,7 +218,7 @@ describe('multi-project workbench migration from a pre-workbench fixture', () =>
     db.delete(projects).where(eq(projects.id, api.projectId)).run();
     expect(repo.get(old.id)).toMatchObject(expected);
     expect(repo.get(old.id)?.state).toBeNull();
-    expect(deleteRequirement(db, api.projectId, old.id)).toBe(true);
+    db.delete(schema.requirements).where(eq(schema.requirements.id, old.id)).run();
     expect(repo.get(old.id)).toBeNull();
     expect(db.select().from(workbenchProjects).all()).toHaveLength(0);
   });

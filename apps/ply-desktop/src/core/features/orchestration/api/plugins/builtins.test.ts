@@ -142,10 +142,170 @@ const plan = {
   ],
 };
 
+describe('Markdown document nodes', () => {
+  const requirement = {
+    title: '订单取消',
+    goals: ['用户可以取消订单'],
+    successCriteria: ['未支付订单可以取消'],
+    outOfScope: ['已支付订单'],
+    questions: [],
+  };
+  const technical = {
+    summary: '通过订单接口取消',
+    modules: [{ repositoryId: 'api', path: 'service', description: '新增取消接口' }],
+    interfaces: [{ id: 'cancel-order', title: '取消', contract: '返回已取消状态' }],
+    questions: [],
+  };
+  const ctx = {
+    requirementId: 'cancel',
+    attemptId: 'attempt',
+    nodeId: 'doc',
+    repositoryIds: ['api', 'web'],
+    config: { documentInstructions: '按新规则编写文档' },
+    inputs: {},
+    signal: new AbortController().signal,
+  } satisfies AttemptContext;
+  const fixtures = [
+    ['requirements', 'requirement.doc', 'document', requirement, '# 订单取消'],
+    ['technical-design', 'technical.doc', 'document', technical, '# 技术方案'],
+    ['test-design', 'test.plan', 'plan', scenarios, '# 测试方案'],
+    ['development-plan', 'development.plan', 'plan', plan, '# 开发计划'],
+  ] as const;
+  const setup = (type: string, draftAvailable = false) => {
+    const registry = createBuiltinRegistry();
+    const { host, save, operations } = fakeHost(registry);
+    const brief = save('brief', schemaRef('requirement.brief'), {
+      title: '订单取消',
+      goal: '用户可以取消订单',
+      repositories: ['api', 'web'].map((repositoryId) => ({
+        repositoryId,
+        baselineCommit: commit('a'),
+      })),
+    });
+    const { handler, manifest } = registry.require('ply.' + type, '1.0.0');
+    if (handler.mode !== 'resumable') throw new Error('文档节点应可恢复');
+    return {
+      handler,
+      manifest,
+      operations,
+      context: { ...ctx, inputs: { brief: [brief] } },
+      host: draftAvailable ? { ...host, jobs: { ...host.jobs, has: () => true } } : host,
+    };
+  };
+
+  it.each(fixtures)(
+    'publishes Markdown and retains structured fields for %s',
+    async (type, kind, port, form, heading) => {
+      const { handler, host, context, manifest } = setup(type);
+      expect(manifest.settings?.[0]).toMatchObject({
+        key: 'documentInstructions',
+        defaultValue: expect.stringContaining('Mermaid'),
+      });
+      const waiting = await handler.run(context, host);
+      if (waiting.kind !== 'waiting') throw new Error('缺少填写入口');
+      expect(await host.artifact.read(waiting.checkpoint)).toMatchObject(context.config);
+      const result = await handler.resume(
+        context,
+        waiting.checkpoint,
+        {
+          kind: 'form',
+          id: kind,
+          eventId: 'edit',
+          value: form,
+        },
+        host
+      );
+      if (result.kind !== 'delivered') throw new Error('缺少交付物');
+      expect(await host.artifact.read(result.outputs[port][0])).toEqual({
+        ...form,
+        markdown: expect.stringContaining(heading),
+      });
+      if (type === 'technical-design') {
+        expect(await host.artifact.read(result.outputs.interfaces[0])).toEqual({
+          interfaces: technical.interfaces,
+        });
+      }
+    }
+  );
+
+  it('passes the frozen instructions to AI, keeps them after a retryable draft failure, and preserves custom Markdown', async () => {
+    const { handler, host, context, operations } = setup('requirements', true);
+    const running = await handler.run(context, host);
+    if (running.kind !== 'waiting') throw new Error('缺少草案作业');
+    expect(JSON.parse(operations.get('draft')?.request ?? '')).toEqual([
+      'authoring.draft',
+      { kind: 'requirement.doc', inputs: context.inputs, ...context.config },
+    ]);
+    const editing = await handler.resume(
+      context,
+      running.checkpoint,
+      {
+        kind: 'job',
+        id: running.request.id,
+        eventId: 'draft',
+        value: {
+          kind: 'runner-error',
+          message: '暂不可用',
+        },
+      },
+      host
+    );
+    if (editing.kind !== 'waiting') throw new Error('缺少人工回退');
+    expect(await host.artifact.read(editing.checkpoint)).toMatchObject({
+      ...context.config,
+      draftError: '暂不可用',
+    });
+    const markdown = '# 取消\n\n```mermaid\nflowchart LR\n  A --> B\n```\n';
+    const result = await handler.resume(
+      context,
+      editing.checkpoint,
+      {
+        kind: 'form',
+        id: 'requirement.doc',
+        eventId: 'edit',
+        value: { ...requirement, markdown },
+      },
+      host
+    );
+    if (result.kind !== 'delivered') throw new Error('缺少交付物');
+    expect(await host.artifact.read(result.outputs.document[0])).toEqual({
+      ...requirement,
+      markdown,
+    });
+  });
+
+  it('keeps the legacy shape for already locked attempts without document config', async () => {
+    const { handler, host, context } = setup('requirements');
+    const oldContext = { ...context, config: {} };
+    const waiting = await handler.run(oldContext, host);
+    if (waiting.kind !== 'waiting') throw new Error('缺少填写入口');
+    expect(await host.artifact.read(waiting.checkpoint)).toEqual({ formId: 'requirement.doc' });
+    const result = await handler.resume(
+      oldContext,
+      waiting.checkpoint,
+      {
+        kind: 'form',
+        id: 'requirement.doc',
+        eventId: 'edit',
+        value: requirement,
+      },
+      host
+    );
+    if (result.kind !== 'delivered') throw new Error('缺少交付物');
+    expect(await host.artifact.read(result.outputs.document[0])).toEqual(requirement);
+  });
+});
+
 describe('versioned static plugin catalog', () => {
   it('has eleven native types and a separate legacy type; extensions register without scheduler changes', () => {
     const registry = createBuiltinRegistry();
-    expect(registry.list().filter((item) => item.type !== 'ply.legacy')).toHaveLength(11);
+    const byType = new Set(registry.list().map(({ type }) => type));
+    expect(byType.has('ply.legacy')).toBe(true);
+    byType.delete('ply.legacy');
+    expect(byType.size).toBe(11);
+    for (const type of ['ply.repo-task', 'ply.manual-acceptance']) {
+      expect(registry.require(type, '2.0.0').manifest.version).toBe('2.0.0');
+    }
     expect(JSON.parse(JSON.stringify(registry.list()))).toEqual(registry.list());
     const example = registry.require('ply.requirements', '1.0.0');
     const custom = { ...example, manifest: { ...example.manifest, type: 'extension.document' } };
@@ -162,7 +322,7 @@ describe('versioned static plugin catalog', () => {
     registry.register(custom);
     expect(registry.get('extension.document', '1.0.0')?.manifest.type).toBe('extension.document');
     expect(() => registry.require('extension.document', '1.0.1')).toThrow(/未安装/);
-    const template = createDefaultTemplate();
+    const template = createDefaultTemplate('independent', { legacyRequirements: true });
     template.nodes[0].type = 'extension.document';
     expect(lockTemplate(registry, template).nodes[0].type).toBe('extension.document');
   });

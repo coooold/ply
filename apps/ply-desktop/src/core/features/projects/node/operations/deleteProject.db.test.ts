@@ -2,6 +2,7 @@ import type { Logger } from '@ply/shared/logger';
 import { openFixture } from '@tooling/utils/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createConversationRegistry } from '@core/features/conversations/api/node/registry';
 import {
   createWorkspaceRegistry,
   workspaceRegistryTable as workspaces,
@@ -192,6 +193,30 @@ describe('deleteProject', () => {
       registry.deleteWorktree.mock.invocationCallOrder[0]!
     );
     expect(automations.removeProjectDeployments).toHaveBeenCalledWith('project-1');
+  });
+
+  it('stops root ACP sessions and removes only the desktop association when deleting a project', async () => {
+    await seedProject();
+    const { runtimes } = makeRuntimes();
+    const { dependencies } = makeDependencies(runtimes);
+    const stopProjectRootAcp = vi.fn(async () => {});
+    dependencies.stopProjectRootAcp = stopProjectRootAcp;
+    const registry = createConversationRegistry(fixture.db);
+    registry.register({
+      id: 'root-chat',
+      projectId: 'project-1',
+      taskId: null,
+      title: 'Project chat',
+      provider: 'codex',
+      type: 'acp',
+      location: 'local',
+    });
+
+    await expect(deleteProject(dependencies, 'project-1')).resolves.toMatchObject({
+      success: true,
+    });
+    expect(stopProjectRootAcp).toHaveBeenCalledExactlyOnceWith('root-chat');
+    expect(registry.getLive('root-chat')).toBeUndefined();
   });
 
   it.each(['saved-ssh-host', null])(

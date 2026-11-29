@@ -59,11 +59,8 @@ export class SessionMaterializer {
     const binding = this.deps.agentHost.resolveAcp(input.providerId);
     if (!binding) return acpErr.providerUnsupported(input.providerId);
 
-    const connectionKey: AcpConnectionKey = {
-      providerId: input.providerId,
-      cwd: input.cwd,
-      env: input.env,
-    };
+    const connectionKey = sessionConnectionKey(input);
+    const restricted = input.inheritConfiguredMcp === false;
     const acquire = await acquireResourceAsResult(
       this.connections,
       connectionKey,
@@ -74,14 +71,19 @@ export class SessionMaterializer {
     const acquired = acquire.data;
     const connectionLeaseState: ConnectionLeaseState = { release: true };
     scope.add(async () => {
-      if (connectionLeaseState.release) await acquired.release();
+      if (!connectionLeaseState.release) return;
+      await acquired.release();
+      // End the isolated process before the caller deletes its temporary native profile.
+      if (restricted) await this.connections.invalidate(connectionKey);
     });
     if (!this.callbacks.isCurrent(entry, epoch)) {
       return acpErr.conversationNotFound(entry.conversationId);
     }
 
     const connection = acquired.value;
-    const mcpServers = await this.resolveSessionMcpServers(input.providerId, connection);
+    const mcpServers = restricted
+      ? []
+      : await this.resolveSessionMcpServers(input.providerId, connection);
     const mcpServerSummary = summarizeAcpMcpServers(mcpServers);
     const processOwner = routeOwnerId(connection.key, connection.generation);
     let record: SessionRecord | null = null;
@@ -434,4 +436,13 @@ function isSessionNotFound(
     error = 'cause' in error ? error.cause : undefined;
   }
   return false;
+}
+
+export function sessionConnectionKey(input: AcpStartInput): AcpConnectionKey {
+  return {
+    providerId: input.providerId,
+    cwd: input.cwd,
+    env: input.env,
+    ...(input.inheritConfiguredMcp === false && { isolatedConversation: input.conversationId }),
+  };
 }

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { validateGraph } from '../model';
+import { mergePluginSettings, pluginTextSettingsSchema } from './plugin-settings';
 import {
   type Port,
   type Ref,
@@ -12,6 +12,7 @@ import {
 } from './protocol';
 import { type NodeRegistry, portMinimum } from './registry';
 import { developmentPlanSchema, gateSchema } from './schemas';
+import { validateSimpleTemplate } from './simple-workflow';
 
 const graphIdSchema = idSchema;
 const inputSourceSchema = z.discriminatedUnion('kind', [
@@ -39,11 +40,15 @@ export const templateSchema = z.strictObject({
   version: idSchema,
   title: idSchema,
   nodes: z.array(templateNodeSchema).min(1).max(2048),
+  workflow: z.literal('simple').optional(),
   developmentPlugins: z.record(idSchema, idSchema).optional(),
   deliveryStrategy: z.enum(['independent', 'merge-main']).optional(),
 });
 export type Template = z.infer<typeof templateSchema>;
-export const lockedTemplateSchema = templateSchema.extend({ protocol: z.literal(1) });
+export const lockedTemplateSchema = templateSchema.extend({
+  protocol: z.literal(1),
+  developmentPluginSettings: pluginTextSettingsSchema.optional(),
+});
 export type LockedTemplate = z.infer<typeof lockedTemplateSchema>;
 
 function differentScope(message: string): never {
@@ -63,6 +68,25 @@ export function bindRequirement<T extends Template>(template: T, intake: Ref): T
     }
   }
   return instance;
+}
+
+/** Validate control and data edges of a workflow without depending on legacy project plans. */
+function validateGraph(nodes: ReadonlyArray<{ id: string; deps: string[] }>): void {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  if (byId.size !== nodes.length) throw new PluginError('INVALID_GRAPH', '节点 ID 不能重复');
+  const visited = new Set<string>();
+  const visiting = new Set<string>();
+  function visit(id: string) {
+    if (visiting.has(id)) throw new PluginError('INVALID_GRAPH', '编排中存在循环依赖');
+    if (visited.has(id)) return;
+    const node = byId.get(id);
+    if (!node) throw new PluginError('INVALID_GRAPH', '找不到前置节点：' + id);
+    visiting.add(id);
+    node.deps.forEach(visit);
+    visiting.delete(id);
+    visited.add(id);
+  }
+  nodes.forEach(({ id }) => visit(id));
 }
 
 export function lockTemplate(
@@ -88,8 +112,6 @@ export function lockTemplate(
         .flatMap((source) => (source.kind === 'output' ? [source.nodeId] : []));
       return {
         id: node.id,
-        title: node.id,
-        roleId: node.type,
         deps: [...new Set([...explicit, ...implicit])],
       };
     })
@@ -200,6 +222,10 @@ export const generatedPluginTypes = [
 
 export function validateInitialTemplate(registry: NodeRegistry, input: Template): LockedTemplate {
   const template = lockTemplate(registry, input);
+  if (template.workflow === 'simple') {
+    validateSimpleTemplate(template);
+    return template;
+  }
   const generated = new Set<string>(generatedPluginTypes);
   if (template.nodes.some((node) => generated.has(node.type))) {
     throw new PluginError('INVALID_PLAN', '开发和验收节点由已批准的开发计划生成，不能预先编排');
@@ -230,10 +256,30 @@ export function validateInitialTemplate(registry: NodeRegistry, input: Template)
   ) {
     throw new PluginError('INVALID_PLAN', '模板必须从需求入口绑定同一套文档、接口和测试计划');
   }
+  if (
+    registry.require(requirements.type, requirements.version).manifest.decision === 'owner' &&
+    [technical, tests, plan].some(
+      ({ deps }) =>
+        !deps.some(({ nodeId, gate }) => nodeId === requirements.id && gate === 'accepted')
+    )
+  ) {
+    throw new PluginError('INVALID_PLAN', '需求文档须经验收后才能进入方案和开发计划');
+  }
   for (const type of generatedPluginTypes) {
     const version = template.developmentPlugins?.[type];
     if (!version) throw new PluginError('MISSING_PLUGIN', '模板缺少开发插件版本：' + type);
-    registry.require(type, version);
+    const { manifest } = registry.require(type, version);
+    // These nodes also have simplified variants. Merely resolving the version
+    // is not enough: the full plan compiler always connects these ports.
+    const requiredPorts =
+      type === 'ply.repo-task'
+        ? ['scenarios', 'interfaces', 'upstream', 'base']
+        : type === 'ply.manual-acceptance'
+          ? ['bundle', 'review', 'scenarios']
+          : [];
+    if (requiredPorts.some((name) => !manifest.inputs.some((port) => port.name === name))) {
+      throw new PluginError('INVALID_PLAN', '完整流程不能使用简化流程的节点版本：' + type);
+    }
   }
   return template;
 }
@@ -282,7 +328,14 @@ export function buildPlanGraph(
     return version;
   };
   const add = (type: string, node: Omit<TemplateNode, 'type' | 'version'>): TemplateNode => {
-    const result = { ...node, type, version: versionFor(type) };
+    const settings =
+      'protocol' in template ? template.developmentPluginSettings?.[type] : undefined;
+    const result = {
+      ...node,
+      type,
+      version: versionFor(type),
+      config: mergePluginSettings(node.config, settings),
+    };
     generated.push(result);
     return result;
   };

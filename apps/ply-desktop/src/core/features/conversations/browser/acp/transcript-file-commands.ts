@@ -22,6 +22,11 @@ type TranscriptFileOpener = (
   options?: { line?: number }
 ) => Promise<void>;
 
+export type ScopedTranscriptFileOpener = (
+  filePath: string,
+  options?: { line?: number }
+) => void | Promise<void>;
+
 export type TranscriptFileCommands = {
   classifyLink: NonNullable<ChatCommands['classifyLink']>;
   onOpenFile: NonNullable<ChatCommands['onOpenFile']>;
@@ -67,14 +72,20 @@ export function createTranscriptFileCommands(
   context: TranscriptFileContext,
   openFile: TranscriptFileOpener = openFileInAdjacentPane
 ): TranscriptFileCommands {
-  const open = (filePath: string, line?: number) => {
-    if (line === undefined) {
-      void openFile(context.projectId, context.taskId, filePath);
-      return;
-    }
-    void openFile(context.projectId, context.taskId, filePath, { line });
-  };
+  return bindTranscriptFileCommands((path, options) =>
+    options
+      ? openFile(context.projectId, context.taskId, path, options)
+      : openFile(context.projectId, context.taskId, path)
+  );
+}
 
+export function bindTranscriptFileCommands(
+  openFile: ScopedTranscriptFileOpener
+): TranscriptFileCommands {
+  const open = (path: string, line?: number) => {
+    if (line === undefined) void openFile(path);
+    else void openFile(path, { line });
+  };
   return {
     classifyLink: classifyTranscriptLink,
     onOpenFile: ({ path, line }) => open(path, line),

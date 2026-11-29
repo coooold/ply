@@ -4,6 +4,7 @@ import {
   browserSettingsContribution,
 } from '@core/features/browser/contributions/settings';
 import { filesSettingsContribution } from '@core/features/editor/contributions/settings';
+import { orchestrationSettingsSchemaContribution } from '@core/features/orchestration/contributions/settings';
 import {
   localProjectSettingsSchemaContribution,
   projectSettingsContribution,
@@ -24,7 +25,7 @@ import { notificationSettingsContribution } from '@core/services/notifications/c
 /**
  * Schema-level view of every settings contribution: this manifest is shared
  * between the browser and node programs, so contributions whose defaults need
- * node APIs (localProject, remoteMachine) appear here as schema contributions
+ * node APIs appear here as schema contributions
  * only. The node settings manifest overlays the full contributions with
  * defaults for the settings store.
  */
@@ -35,6 +36,7 @@ export const appSettingsSchemaContributions = {
   files: filesSettingsContribution,
   defaultAgent: defaultAgentSettingsContribution,
   plugins: pluginSettingsContribution,
+  orchestration: orchestrationSettingsSchemaContribution,
   keyboard: keyboardSettingsContribution,
   notifications: notificationSettingsContribution,
   theme: themeSettingsContribution,

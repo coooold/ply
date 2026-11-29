@@ -1,13 +1,31 @@
 import { assertScope } from '../../../api/plugins/handler-support';
 import { PluginError } from '../../../api/plugins/protocol';
 import { testPlanSchema } from '../../../api/plugins/schemas';
-import { documentHandler } from '../_shared/document-handler';
+import { documentHandler, markdownListBlock } from '../_shared/document-handler';
 
 export const testDesignHandler = documentHandler({
   kind: 'test.plan',
   title: '测试方案',
   output: 'plan',
   form: testPlanSchema,
+  markdownFromFields: ({ scenarios }) =>
+    [
+      '# 测试方案',
+      '## 测试用例',
+      ...scenarios.map((scenario) =>
+        markdownListBlock(
+          `${scenario.id} · ${scenario.title}`,
+          [
+            `范围：${scenario.scope === 'repository' ? '单仓' : '跨仓'}（${scenario.repositoryIds.join('、')}）`,
+            `方式：${scenario.method === 'automatic' ? '自动' : '人工'}`,
+            ...scenario.steps.map((step, index) => `步骤 ${index + 1}：${step}`),
+            '预期：' + scenario.expected,
+            ...(scenario.taskIds.length ? ['任务：' + scenario.taskIds.join('、')] : []),
+          ],
+          3
+        )
+      ),
+    ].join('\n\n'),
   prepare(ctx, _host, body) {
     if (new Set(body.scenarios.map(({ id }) => id)).size !== body.scenarios.length) {
       throw new PluginError('INVALID_DOCUMENT', '测试场景 ID 不能重复');

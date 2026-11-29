@@ -1,6 +1,10 @@
 import { gitBranchRefSchema } from '@ply/core/runtimes/git/api';
 import { procedure } from '@ply/wire/rpc';
 import { z } from 'zod';
+import {
+  REQUIREMENT_ANALYSIS_VERSION,
+  requirementAnalysisManifest,
+} from '../plugins/builtin/requirements/manifest';
 import { activitySchema, cleanupSchema } from './rollback-activity';
 import type { WorkflowState, workflowActionsFor } from './workflow-state';
 
@@ -8,6 +12,10 @@ const id = z.string().trim().min(1).max(255);
 const revision = z.number().int().nonnegative();
 const title = z.string().trim().min(1).max(255);
 const goal = z.string().trim().min(1).max(128_000);
+const sourceContent = z
+  .string()
+  .max(128_000)
+  .refine((value) => Boolean(value.trim()), '请填写需求内容');
 const baselineCommit = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 const templateKey = z.object({ id, version: z.number().int().positive() });
 const strategy = z.enum(['branch', 'mainline']);
@@ -65,10 +73,43 @@ const detail = summary.extend({
   nodeTitles: z.record(z.string(), z.string()),
   nativeTaskByNode: z.record(z.string(), nativeTaskSchema),
   rollbackStatus: activitySchema,
+  requirementDocumentSaveError: z.string().optional(),
 });
 const json = z.json();
 const template = templateKey.extend({ title, definition: json });
 export type WorkbenchTemplate = z.infer<typeof template>;
+export const DEFAULT_WORKBENCH_TEMPLATE_ID = 'ply.delivery';
+
+export function isSimpleWorkbenchTemplate(definition: WorkbenchTemplate['definition']): boolean {
+  return (
+    definition !== null &&
+    typeof definition === 'object' &&
+    !Array.isArray(definition) &&
+    Object.hasOwn(definition, 'workflow') &&
+    definition.workflow === 'simple'
+  );
+}
+
+/** Published templates lock the plugin version, independent of the template's ID and revision. */
+export function isV2RequirementWorkbenchTemplate(
+  definition: WorkbenchTemplate['definition']
+): boolean {
+  return (
+    definition !== null &&
+    typeof definition === 'object' &&
+    !Array.isArray(definition) &&
+    !isSimpleWorkbenchTemplate(definition) &&
+    Array.isArray(definition.nodes) &&
+    definition.nodes.some(
+      (node) =>
+        node !== null &&
+        typeof node === 'object' &&
+        !Array.isArray(node) &&
+        node.type === requirementAnalysisManifest.type &&
+        node.version === REQUIREMENT_ANALYSIS_VERSION
+    )
+  );
+}
 
 const baselineSelection = z.object({
   projectId: id,
@@ -76,13 +117,14 @@ const baselineSelection = z.object({
   expectedBaselineCommit: baselineCommit.optional(),
 });
 const prepare = z.object({
-  content: goal,
+  content: sourceContent,
   projects: z.array(baselineSelection).min(1).max(64),
+  mode: z.enum(['simple', 'requirement-v2']).optional(),
 });
 const preparation = z.object({
   title,
   goal,
-  content: goal,
+  content: sourceContent,
   projects: z
     .array(
       z.object({ projectId: id, integrationBranch: id, expectedBaselineCommit: baselineCommit })
@@ -97,7 +139,7 @@ const create = z.object({
   id: z.uuid(),
   title,
   goal,
-  content: goal.optional(),
+  content: sourceContent.optional(),
   strategy,
   template: templateKey,
   projects: z

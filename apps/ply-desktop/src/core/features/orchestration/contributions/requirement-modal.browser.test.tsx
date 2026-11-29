@@ -7,7 +7,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import type { OrchestrationClient } from '../api/client';
+import { getOrchestrationClient, type OrchestrationClient } from '../api/client';
+import { workbenchTemplatesKey } from './browser/use-workbench-requirements';
 import { requirementIntakeModal } from './requirement-modal';
 
 type Prepare = OrchestrationClient['workbenchPrepare'];
@@ -22,8 +23,24 @@ const mock = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({
   getOrchestrationClient: async () => ({
     workbenchTemplates: async () => [
-      { id: 'default', title: '需求开发', version: 2, definition: {} },
+      { id: 'ply.simple', title: '简化流程', version: 1, definition: { workflow: 'simple' } },
+      {
+        id: 'ply.delivery',
+        title: '需求开发',
+        version: 2,
+        definition: {
+          nodes: [{ type: 'ply.requirements', version: '2.0.0' }],
+        },
+      },
       { id: 'custom', title: '自定义需求', version: 3, definition: {} },
+      {
+        id: 'custom-v2',
+        title: '自定义解析',
+        version: 10,
+        definition: {
+          nodes: [{ type: 'ply.requirements', version: '2.0.0' }],
+        },
+      },
     ],
     workbenchPrepare: mock.prepare,
     workbenchCreate: mock.create,
@@ -89,14 +106,15 @@ vi.mock('@core/primitives/keybindings/browser/confirm-button', async () => ({
 
 const Modal = requirementIntakeModal.component;
 let host: HTMLDivElement, root: Root, cache: QueryClient;
-beforeEach(() => {
+beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.resetAllMocks();
   mock.create.mockResolvedValue(undefined);
-  mock.prepare.mockImplementation(async ({ content, projects }) => ({
-    content: content.startsWith('https://')
-      ? `需求来源：${content}\n\n允许用户取消未支付的订单。`
-      : content,
+  mock.prepare.mockImplementation(async ({ content, projects, mode }) => ({
+    content:
+      !mode && content.startsWith('https://')
+        ? `需求来源：${content}\n\n允许用户取消未支付的订单。`
+        : content,
     title: '取消订单',
     goal: '可取消未支付订单',
     projects: projects.map(({ projectId, expectedBaselineCommit }) => {
@@ -111,7 +129,13 @@ beforeEach(() => {
   mock.unavailable = false;
   host = document.body.appendChild(document.createElement('div'));
   root = createRoot(host);
-  cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  cache = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  await cache.prefetchQuery({
+    queryKey: workbenchTemplatesKey,
+    queryFn: async () => (await getOrchestrationClient()).workbenchTemplates({}),
+  });
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -215,6 +239,112 @@ it('previews the generated fields and creates only on confirmation, retrying wit
   expect(mock.complete).toHaveBeenCalledOnce();
 });
 
+it('uses the default V2 workflow to prepare generated metadata before creating a requirement', async () => {
+  const answer = deferred<Awaited<ReturnType<Prepare>>>();
+  mock.prepare.mockReturnValueOnce(answer.promise);
+  await render();
+  await expect
+    .element(page.getByRole('button', { name: '需求开发 · v2' }))
+    .toHaveAttribute('aria-pressed', 'true');
+  const raw = '  用户支付前可以撤回订单，订单列表应展示撤回原因。  ';
+  const project = {
+    projectId: 'repo',
+    sourceBranch: { type: 'local', branch: 'main' },
+    expectedBaselineCommit: 'a'.repeat(40),
+  };
+  await act(async () => {
+    await content().fill(raw);
+    await submit().click();
+  });
+
+  expect(mock.prepare).toHaveBeenCalledExactlyOnceWith(
+    { mode: 'requirement-v2', content: raw, projects: [project] },
+    expect.objectContaining({ signal: expect.any(AbortSignal) })
+  );
+  await expect.element(page.getByText('Agent 正在整理需求内容…')).toBeVisible();
+  await expect.element(confirm()).not.toBeInTheDocument();
+  expect(mock.create).not.toHaveBeenCalled();
+  expect(mock.complete).not.toHaveBeenCalled();
+
+  const generated = {
+    content: raw,
+    title: '支持订单撤回',
+    goal: '允许撤回未支付订单，并在列表中展示原因。',
+    projects: [
+      {
+        projectId: project.projectId,
+        expectedBaselineCommit: project.expectedBaselineCommit,
+        integrationBranch: '261129-feat-withdraw-order',
+      },
+    ],
+  };
+  await act(async () => {
+    answer.resolve(generated);
+    await answer.promise;
+  });
+  await expect.element(page.getByRole('heading', { name: '需求预览' })).toBeVisible();
+  await expect
+    .element(page.getByRole('textbox', { name: '需求名称' }))
+    .toHaveValue(generated.title);
+  await expect.element(page.getByText(generated.goal, { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole('textbox', { name: '订单 API的需求集成分支' }))
+    .toHaveValue(generated.projects[0].integrationBranch);
+  expect(mock.create).not.toHaveBeenCalled();
+  expect(mock.complete).not.toHaveBeenCalled();
+
+  await act(async () => confirm().click());
+  expect(mock.create).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      title: generated.title,
+      goal: generated.goal,
+      content: raw,
+      template: { id: 'ply.delivery', version: 2 },
+      projects: [
+        expect.objectContaining({
+          ...project,
+          integrationBranch: generated.projects[0].integrationBranch,
+        }),
+      ],
+    })
+  );
+});
+
+it('keeps the full workflow as default but previews and creates a simple workflow without intake copy', async () => {
+  await render();
+  await expect
+    .element(page.getByRole('button', { name: '需求开发 · v2' }))
+    .toHaveAttribute('aria-pressed', 'true');
+  await act(async () => page.getByRole('button', { name: '简化流程 · v1' }).click());
+  await expect.element(page.getByRole('heading', { name: '新建简化流程' })).toBeVisible();
+  await expect.element(page.getByText(/提交后，Agent 会生成/)).not.toBeInTheDocument();
+  await act(async () => {
+    await page.getByRole('textbox', { name: '开发目标' }).fill('修复取消订单后的提示');
+    await page.getByRole('button', { name: '预览流程' }).click();
+  });
+  expect(mock.prepare).toHaveBeenCalledExactlyOnceWith(
+    {
+      content: '修复取消订单后的提示',
+      mode: 'simple',
+      projects: [
+        {
+          projectId: 'repo',
+          sourceBranch: { type: 'local', branch: 'main' },
+          expectedBaselineCommit: 'a'.repeat(40),
+        },
+      ],
+    },
+    expect.objectContaining({ signal: expect.any(AbortSignal) })
+  );
+  await expect.element(page.getByRole('heading', { name: '简化流程预览' })).toBeVisible();
+  expect(mock.create).not.toHaveBeenCalled();
+  await act(async () => confirm().click());
+  expect(mock.create).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ template: { id: 'ply.simple', version: 1 } })
+  );
+  await expect.element(page.getByText('简化流程已创建')).toBeVisible();
+});
+
 it('blocks non-Git projects and requires a target for each repo in the mainline preview', async () => {
   await render();
   await expect.element(page.getByRole('checkbox', { name: /普通目录/ })).toBeDisabled();
@@ -284,6 +414,7 @@ it('keeps the input after analysis fails and regenerates on return to editing', 
   mock.prepare.mockRejectedValueOnce(new Error('无法读取需求文档'));
   await render();
   await act(async () => {
+    await page.getByRole('button', { name: '自定义需求 · v3' }).click();
     await content().fill('https://docs.example.com/orders');
     await submit().click();
   });
@@ -305,6 +436,40 @@ it('keeps the input after analysis fails and regenerates on return to editing', 
   await expect.element(confirm()).toBeEnabled();
   expect(mock.create).not.toHaveBeenCalled();
 });
+
+it.each(['需求开发 · v2', '自定义解析 · v10'])(
+  'preserves raw private sources and editable preview metadata in %s',
+  async (template) => {
+    await render();
+    const raw = '  https://internal.example/notes?signature=private-key\n\n    附加说明\n';
+    await act(async () => {
+      await page.getByRole('button', { name: template }).click();
+      await content().fill(raw);
+      await submit().click();
+    });
+    expect(mock.prepare.mock.calls[0][0]).toMatchObject({ mode: 'requirement-v2', content: raw });
+    await expect.element(page.getByText('原始需求输入', { exact: true })).toBeVisible();
+    await expect.element(page.getByText(/确认创建后，需求分析将自动生成首稿/)).toBeVisible();
+    const name = page.getByRole('textbox', { name: '需求名称' });
+    const branch = page.getByRole('textbox', { name: '订单 API的需求集成分支' });
+    await expect.element(name).toHaveValue('取消订单');
+    await act(async () => name.fill(' '));
+    await expect.element(confirm()).toBeDisabled();
+    await act(async () => {
+      await name.fill('订单取消策略');
+      await branch.fill('feat/order-cancel');
+    });
+    await expect.element(confirm()).toBeEnabled();
+    expect(mock.create).not.toHaveBeenCalled();
+    await act(async () => confirm().click());
+    expect(mock.create.mock.calls[0][0]).toMatchObject({
+      title: '订单取消策略',
+      content: raw,
+      projects: [{ integrationBranch: 'feat/order-cancel' }],
+    });
+    expect(mock.complete).toHaveBeenCalledExactlyOnceWith();
+  }
+);
 
 it('blocks submit if the currently selected project is unavailable', async () => {
   mock.unavailable = true;

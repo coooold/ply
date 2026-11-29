@@ -1,6 +1,7 @@
 import { conversationEvents } from '@core/features/conversations/api/node/conversation-events';
 import type { ConversationRemovalBroker } from '@core/features/conversations/api/node/operations/conversation-removal';
 import { createConversationRegistry } from '@core/features/conversations/api/node/registry';
+import { isProjectRootConversation } from '@core/primitives/conversations/api';
 import type { AppDb } from '@core/services/app-db/node/db';
 import { appDbPokes } from '@core/services/app-db/node/pokes';
 import { conversationWireEvents } from './event-host';
@@ -24,7 +25,7 @@ export async function deleteHostConversation(
   await removeConversationOrTombstone(db, runtimes, row);
 
   conversationEvents._emit('conversation:deleted', conversationId);
-  if (row.projectId !== null && row.taskId !== null) {
+  if (row.projectId !== null && (row.taskId !== null || isProjectRootConversation(row))) {
     conversationWireEvents.emit(undefined, {
       type: 'deleted',
       conversationId,

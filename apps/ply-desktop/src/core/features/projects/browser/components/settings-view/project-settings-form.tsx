@@ -29,7 +29,6 @@ export interface ProjectSettingsFormProps {
   hostActionReason: string | null;
   hostObservationKind: ProjectHostObservation<unknown>['kind'];
   onSuccess: () => void;
-  active?: boolean;
   onEditStateChange?: (state: 'clean' | 'dirty' | 'saving') => void;
   save: (
     patch: ProjectSettingsDomainPatch
@@ -51,7 +50,6 @@ export const ProjectSettingsForm = observer(function ProjectSettingsForm({
   hostActionReason,
   hostObservationKind,
   onSuccess,
-  active = true,
   onEditStateChange,
   save,
   writeConfigToRepo,
@@ -123,18 +121,16 @@ export const ProjectSettingsForm = observer(function ProjectSettingsForm({
           )}
         </Field.Group>
       </div>
-      {active && (
-        <ProjectSettingsFooter
-          dirty={formModel.dirty}
-          saveStatus={formModel.saveStatus}
-          canShareConfig={formModel.canShareConfig}
-          shareDisabled={formModel.shareDisabled}
-          hostActionReason={hostActionReason}
-          onShare={formModel.openShareConfigModal}
-          onUndo={formModel.handleUndo}
-          onSave={() => void formModel.handleSave()}
-        />
-      )}
+      <ProjectSettingsFooter
+        dirty={formModel.dirty}
+        saveStatus={formModel.saveStatus}
+        canShareConfig={formModel.canShareConfig}
+        shareDisabled={formModel.shareDisabled}
+        hostActionReason={hostActionReason}
+        onShare={formModel.openShareConfigModal}
+        onUndo={formModel.handleUndo}
+        onSave={() => void formModel.handleSave()}
+      />
     </div>
   );
 });

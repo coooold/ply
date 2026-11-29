@@ -1,5 +1,6 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { createConversationRegistry } from '@core/features/conversations/api/node/registry';
+import { isProjectRootConversation } from '@core/primitives/conversations/api';
 import type { AppDb } from '@core/services/app-db/node/db';
 import { appDbPokes } from '@core/services/app-db/node/pokes';
 import { tasks } from '@core/services/app-db/node/schema';
@@ -21,6 +22,12 @@ export async function linkConversationToTask(
 
   if (row.type !== 'acp') {
     throw new Error('Only chat conversations can be linked to a task');
+  }
+  if (row.deletionTombstone !== null) {
+    throw new Error('Conversations pending deletion cannot be linked to a task');
+  }
+  if (isProjectRootConversation(row)) {
+    throw new Error('Project root conversations cannot be linked to a task');
   }
 
   const [task] = db

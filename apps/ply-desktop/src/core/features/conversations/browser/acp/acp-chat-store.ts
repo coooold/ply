@@ -140,10 +140,12 @@ export class AcpChatStore {
   constructor(
     readonly conversationId: string,
     readonly projectId: string,
-    readonly taskId: string,
+    readonly taskId: string | null,
     readonly hostAccess?: ProjectHostAccess
   ) {
-    const conversation = conversationRegistry.get(taskId)?.conversations.get(conversationId)?.data;
+    const conversation = conversationRegistry
+      .getForOwner(projectId, taskId)
+      ?.conversations.get(conversationId)?.data;
     this.historyKnown = conversation !== undefined && !conversation.sessionId;
     this.chatContext = getSharedChatContext();
     this._scope = createScope({ label: `acp-chat:${conversationId}` });
@@ -500,7 +502,7 @@ export class AcpChatStore {
   }
   get configuredOptions() {
     const conversation = conversationRegistry
-      .get(this.taskId)
+      .getForOwner(this.projectId, this.taskId)
       ?.conversations.get(this.conversationId)?.data;
     return this.session?.config.current().configuredOptions ?? conversation?.options ?? {};
   }
@@ -634,8 +636,9 @@ export class AcpChatStore {
       });
       return;
     }
-    const providerId = conversationRegistry.get(this.taskId)?.conversations.get(this.conversationId)
-      ?.data.providerId;
+    const providerId = conversationRegistry
+      .getForOwner(this.projectId, this.taskId)
+      ?.conversations.get(this.conversationId)?.data.providerId;
     let clientSession: AcpLiveSession | null = null;
     try {
       const attachedSession = await AcpLiveSession.create(this.conversationId);

@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNull, type SQL } from 'drizzle-orm';
+import { isProjectRootConversation } from '@core/primitives/conversations/api';
 import {
   tombstoneAttemptEpoch,
   type TombstoneTerminalStop,
@@ -291,11 +292,11 @@ export function liveConversations(): SQL {
 }
 
 /**
- * "Annotated" for the missing sweep = has a task link (spec §5.4) — stricter than
+ * "Annotated" for the missing sweep = has a task or project root owner — stricter than
  * workspaces; a conversation record has no recreate-from-provenance value.
  */
-export function isAnnotatedConversation(row: { taskId: string | null }): boolean {
-  return row.taskId !== null;
+export function isAnnotatedConversation(row: ConversationRow): boolean {
+  return row.taskId !== null || isProjectRootConversation(row);
 }
 
 /** Read-side table export. All mutations must go through `ConversationRegistry`. */

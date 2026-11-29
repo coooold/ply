@@ -9,6 +9,7 @@ export function createWorkflowPluginPolicy(
   const disabledIds = () => settings.getCurrent('plugins').disabledPluginIds;
   return {
     isEnabled: (id: string) => !disabledIds().includes(id),
+    readTextOverrides: () => settings.getCurrent('plugins').textOverrides ?? {},
     subscribe(changed: Changed) {
       let previous = new Set(disabledIds());
       const listener = (key: string) => {

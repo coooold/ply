@@ -51,6 +51,7 @@ export async function createAcpAgentConnection(
     providerId: string;
     spawn: AgentHostAcpSpawn;
     scope: Scope;
+    restrictedClient?: boolean;
     /** Factory called once; the runtime passes its buildAgentClient result here. */
     buildClient: (agent: AcpAgentApi, normalize: AcpSessionUpdateNormalizer) => Client;
     /** Called when a ready process exits unexpectedly. */
@@ -115,7 +116,7 @@ export async function createAcpAgentConnection(
 
   try {
     const initialized = await Promise.race([
-      initializeAgent(connection, host, hasFormElicitation),
+      initializeAgent(connection, host, hasFormElicitation, args.restrictedClient === true),
       processClosed.then(failClosedBeforeReady),
     ]);
     const supportsLoadSession = initialized.agentCapabilities?.loadSession === true;
@@ -160,7 +161,8 @@ function onceProcessClosed(handle: AcpProcessHandle, logger: Logger): Promise<Pr
 function initializeAgent(
   agent: AcpAgentApi,
   host: AcpAgentProcessHost,
-  hasFormElicitation: boolean
+  hasFormElicitation: boolean,
+  restrictedClient: boolean
 ) {
   return agent.initialize({
     protocolVersion: 1,
@@ -168,8 +170,10 @@ function initializeAgent(
     clientCapabilities: {
       ...{ session: { configOptions: { boolean: {} } } },
       ...(hasFormElicitation ? { elicitation: { form: {} } } : {}),
-      fs: { readTextFile: true, writeTextFile: true },
-      terminal: typeof host.spawnTerminal === 'function',
+      ...(!restrictedClient && {
+        fs: { readTextFile: true, writeTextFile: true },
+        terminal: typeof host.spawnTerminal === 'function',
+      }),
     },
   });
 }

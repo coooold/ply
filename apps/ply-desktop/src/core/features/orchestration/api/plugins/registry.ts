@@ -89,6 +89,14 @@ export class NodeRegistry {
       }
     }
     if (
+      manifest.revisionOutput &&
+      !manifest.outputs.some(
+        (port) => port.name === manifest.revisionOutput && port.count === 'one'
+      )
+    ) {
+      throw new PluginError('INVALID_BINDING', '修订基线必须是本插件的单值输出端口');
+    }
+    if (
       new Set(manifest.capabilities.map((item) => item.id)).size !== manifest.capabilities.length
     ) {
       throw new PluginError('DUPLICATE_SERVICE', '节点声明了重复的服务');
@@ -98,6 +106,7 @@ export class NodeRegistry {
     }
     for (const port of [...manifest.inputs, ...manifest.outputs]) Object.freeze(port);
     for (const service of manifest.capabilities) Object.freeze(service);
+    for (const setting of manifest.settings ?? []) Object.freeze(setting);
     Object.freeze(manifest.inputs);
     Object.freeze(manifest.outputs);
     Object.freeze(manifest.capabilities);

@@ -23,7 +23,7 @@ export class AcpChatTabResource implements TabResource {
 
   onClose(): void {
     const conversation = conversationRegistry
-      .get(this.store.taskId)
+      .getForOwner(this.store.projectId, this.store.taskId)
       ?.conversations.get(this.store.conversationId);
     if (conversation && !conversation.seen) conversation.markSeen();
   }
@@ -34,14 +34,14 @@ export class AcpChatTabResource implements TabResource {
     // Clear the notification indicator when
     // the user opens this tab.
     const conversation = conversationRegistry
-      .get(this.store.taskId)
+      .getForOwner(this.store.projectId, this.store.taskId)
       ?.conversations.get(this.store.conversationId);
     if (conversation && !conversation.seen) conversation.markSeen();
   }
 
   rename(name: string): void {
     void conversationRegistry
-      .get(this.store.taskId)
+      .getForOwner(this.store.projectId, this.store.taskId)
       ?.renameConversation(this.store.conversationId, name);
   }
 }

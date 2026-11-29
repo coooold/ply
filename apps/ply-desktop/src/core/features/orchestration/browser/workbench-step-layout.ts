@@ -78,7 +78,11 @@ type WorkbenchStep = { id: string; tabId: string; dependencies: string[] } & (
 
 const phaseTabId = (type: string) => 'phase:' + type;
 
-export function layoutWorkbenchSteps(nodes: readonly TemplateNode[]) {
+export function layoutWorkbenchSteps(nodes: readonly TemplateNode[], workflow?: 'simple') {
+  const stages =
+    workflow === 'simple'
+      ? plannedStages.filter(({ type }) => type !== 'ply.candidate-review')
+      : plannedStages;
   const development = nodes.filter(
     (node) => node.scope.milestoneId || developmentTypes.has(node.type)
   );
@@ -90,7 +94,7 @@ export function layoutWorkbenchSteps(nodes: readonly TemplateNode[]) {
     return id;
   }
   const materializedPhases = new Map(
-    plannedStages.map(({ type }) => [type, nodes.find((node) => node.type === type)])
+    stages.map(({ type }) => [type, nodes.find((node) => node.type === type)])
   );
   const phaseTabsByNode = new Map(
     [...materializedPhases].flatMap(([type, node]) => (node ? [[node.id, phaseTabId(type)]] : []))
@@ -110,7 +114,7 @@ export function layoutWorkbenchSteps(nodes: readonly TemplateNode[]) {
 
   // Only the placeholders use the planned sequence. Once materialized, actual edges win.
   let previous = nodes.find(({ type }) => type === 'ply.development-plan')?.id;
-  for (const stage of plannedStages) {
+  for (const stage of stages) {
     const materialized = materializedPhases.get(stage.type);
     if (stage.type === 'development' && development.length) {
       const dependencies = new Set(

@@ -35,9 +35,12 @@ const conversationRow = {
   location: 'local',
   sshConnectionId: null,
   untrackedAt: null,
+  deletionTombstone: null,
 };
 
-function fakeDatabase(options: { failInsert?: boolean } = {}) {
+function fakeDatabase(
+  options: { failInsert?: boolean; rootWorkspaceId?: () => string | null } = {}
+) {
   const inserted: unknown[] = [];
   return {
     inserted,
@@ -45,6 +48,10 @@ function fakeDatabase(options: { failInsert?: boolean } = {}) {
       from: () => ({
         where: () => ({
           limit: async () => [{ id: 'other-conv', workspaceId: 'workspace-1' }],
+          get: () => {
+            const workspaceId = options.rootWorkspaceId?.();
+            return workspaceId ? { workspaceId } : undefined;
+          },
           // Registry purge's tracked-rows check: untrack always ran first, so none remain.
           all: () => [],
         }),
@@ -103,10 +110,77 @@ const baseParams = {
   id: 'conv-1',
 };
 
+const attachedProject = {
+  host: LOCAL_HOST_REF,
+  repoPath: '/work/repo',
+  project: {
+    id: 'project-1',
+    name: 'Project',
+    type: 'local' as const,
+    path: '/work/repo',
+    baseRef: null,
+    repositoryWorkspaceId: 'workspace-root',
+    createdAt: '2026-01-01',
+    updatedAt: '2026-01-01',
+  },
+};
+
 /** Host-first additional-conversation creation (spec §6.2-6.3). */
 describe('createConversation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('registers a project-root chat at the attached root without a task', async () => {
+    const database = fakeDatabase({ rootWorkspaceId: () => 'workspace-root' });
+    const deps = dependencies({ db: database as never, attachedProject });
+    const conversation = await createConversation(
+      { ...baseParams, taskId: null, isInitialConversation: true },
+      deps
+    );
+    expect(deps.workspaceIdentity.resolve).toHaveBeenCalledExactlyOnceWith('workspace-root');
+    expect(hostConversations.create).toHaveBeenCalledWith(
+      expect.objectContaining({ cwd: '/work/repo', workspacePath: '/work/repo' })
+    );
+    expect(database.inserted).toEqual([
+      expect.objectContaining({
+        projectId: 'project-1',
+        taskId: null,
+        cwd: '/work/repo',
+        isInitialConversation: false,
+      }),
+    ]);
+    expect(conversation.taskId).toBeNull();
+  });
+
+  it('compensates the host create when the project disappears before attaching the chat', async () => {
+    const rootWorkspaceId = vi.fn().mockReturnValueOnce('workspace-root').mockReturnValue(null);
+    const database = fakeDatabase({ rootWorkspaceId });
+    await expect(
+      createConversation(
+        { ...baseParams, taskId: null },
+        dependencies({ db: database as never, attachedProject })
+      )
+    ).rejects.toThrow('project root changed');
+    expect(hostConversations.delete).toHaveBeenCalledWith({ conversationId: baseParams.id });
+    expect(database.inserted).toEqual([]);
+  });
+
+  it('rejects mismatching project-root identity rather than creating in another directory', async () => {
+    const database = fakeDatabase({ rootWorkspaceId: () => 'workspace-root' });
+    await expect(
+      createConversation(
+        { ...baseParams, taskId: null },
+        dependencies({
+          db: database as never,
+          attachedProject,
+          workspaceIdentity: {
+            resolve: async () => ({ host: LOCAL_HOST_REF, path: '/another/repo' }),
+          },
+        })
+      )
+    ).rejects.toThrow('no resolvable workspace');
+    expect(hostConversations.create).not.toHaveBeenCalled();
   });
 
   it('rejects removed providers before writing a conversation', async () => {

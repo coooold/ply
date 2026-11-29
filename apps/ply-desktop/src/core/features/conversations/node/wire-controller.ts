@@ -1,6 +1,8 @@
 import { formatHostRef } from '@ply/core/primitives/host/api';
 import {
   LOCAL_HOST_REF,
+  hostRefEquals,
+  hostRefFromParts,
   parseHostRef,
   type HostRef,
   type SerializedHostRef,
@@ -11,7 +13,7 @@ import { err, ok, type Result } from '@ply/shared';
 import { createKeyedLanes } from '@ply/shared/concurrency';
 import type { LiveSource } from '@ply/wire/rpc';
 import { createController, type CallMeta, type Controller } from '@ply/wire/rpc';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { conversationRegistryTable as conversations } from '@core/features/conversations/api/node/registry';
 import { createConversationOperations } from '@core/features/conversations/node/controller';
 import type { ProjectAttachmentError } from '@core/features/projects/api';
@@ -21,8 +23,9 @@ import {
 } from '@core/features/projects/api/node/attached-project';
 import type { ProjectAttachmentManager } from '@core/features/projects/api/node/project-attachment-manager';
 import type { TaskSessionLaunchContextResolver } from '@core/features/tasks/api/node/task-session-launch-context';
+import { isProjectRootConversation } from '@core/primitives/conversations/api';
 import type { AppDb } from '@core/services/app-db/node/db';
-import { tasks } from '@core/services/app-db/node/schema';
+import { projects, tasks } from '@core/services/app-db/node/schema';
 import { forwardLiveModel } from '@core/services/runtime-clients/node/forward-live-model';
 import { conversationsContract } from '../api';
 import {
@@ -38,7 +41,7 @@ import { getProviderSettingsService } from './provider-settings-service';
 type ConversationRuntimeTarget = Readonly<{
   conversationId: string;
   projectId: string;
-  taskId: string;
+  taskId: string | null;
   conversationType: 'pty' | 'acp';
   providerId: string | null;
   sessionId: string | null;
@@ -57,7 +60,7 @@ export type CreateConversationsWireControllerOptions = Readonly<{
   workspaceIdentity: WorkspaceIdentityResolver;
   resolveTarget?: (conversationId: string) => Promise<ConversationRuntimeTarget>;
   getProviderEnv?: (providerId: string) => Promise<Record<string, string> | undefined>;
-  sessionLaunchContexts: Pick<TaskSessionLaunchContextResolver, 'resolve'>;
+  sessionLaunchContexts: Pick<TaskSessionLaunchContextResolver, 'resolve' | 'resolveProjectRoot'>;
   projects: Pick<ProjectAttachmentManager, 'requireAttached'>;
   hostIsReachable: (hostRef: SerializedHostRef) => boolean;
 }>;
@@ -127,8 +130,8 @@ export function createConversationsWireController(
     },
     getConversations: () => conversationOperations.getConversations(),
     createConversation: (input) =>
-      withAttachedProject(options.projects, input.projectId, async () =>
-        ok(await conversationOperations.createConversation(input))
+      withAttachedProject(options.projects, input.projectId, async (project) =>
+        ok(await conversationOperations.createConversation(input, project))
       ),
     deleteConversation: ({ projectId, taskId, conversationId }) =>
       conversationOperations.deleteConversation(projectId, taskId, conversationId),
@@ -138,6 +141,8 @@ export function createConversationsWireController(
       conversationOperations.getConversationsForTask(projectId, taskId),
     getConversationsForProject: ({ projectId }) =>
       conversationOperations.getConversationsForProject(projectId),
+    getProjectRootConversations: ({ projectId }) =>
+      conversationOperations.getProjectRootConversations(projectId),
     markConversationSeen: ({ conversationId }) =>
       conversationOperations.markConversationSeen(conversationId),
     listHostConversations: (scope) => conversationOperations.listHostConversations(scope),
@@ -314,7 +319,7 @@ async function resolveConversationRuntimeTarget(
   workspaceIdentity: WorkspaceIdentityResolver,
   db: AppDb,
   getProviderEnv: ((providerId: string) => Promise<Record<string, string> | undefined>) | undefined,
-  sessionLaunchContexts: Pick<TaskSessionLaunchContextResolver, 'resolve'>
+  sessionLaunchContexts: Pick<TaskSessionLaunchContextResolver, 'resolve' | 'resolveProjectRoot'>
 ): Promise<ConversationRuntimeTarget> {
   const [row] = await db
     .select({
@@ -324,6 +329,11 @@ async function resolveConversationRuntimeTarget(
       sessionId: conversations.providerSessionId,
       config: conversations.config,
       type: conversations.type,
+      untrackedAt: conversations.untrackedAt,
+      deletionTombstone: conversations.deletionTombstone,
+      location: conversations.location,
+      sshConnectionId: conversations.sshConnectionId,
+      workspacePath: conversations.workspacePath,
       workspaceId: tasks.workspaceId,
     })
     .from(conversations)
@@ -334,12 +344,40 @@ async function resolveConversationRuntimeTarget(
     .where(eq(conversations.id, conversationId))
     .limit(1);
   if (!row) throw new Error(`Conversation '${conversationId}' was not found`);
-  if (row.projectId === null || row.taskId === null) {
-    // Sessions run inside task surfaces; unlinked mirror rows have no runtime target.
-    throw new Error(`Conversation '${conversationId}' has no task link`);
+  if (row.projectId === null || (row.taskId === null && !isProjectRootConversation(row))) {
+    // Unlinked host observations and conversations pending deletion have no root runtime target.
+    throw new Error(`Conversation '${conversationId}' has no runtime owner`);
   }
 
-  const identity = row.workspaceId ? await workspaceIdentity.resolve(row.workspaceId) : null;
+  const projectRoot =
+    row.taskId === null ? await sessionLaunchContexts.resolveProjectRoot(row.projectId) : undefined;
+  if (projectRoot && !projectRoot.success) {
+    throw new Error(
+      `Could not resolve project root session launch context: ${projectRoot.error.type}`
+    );
+  }
+  if (projectRoot?.success) {
+    const workspace = projectRoot.data.workspace;
+    const [activeProject] = await db
+      .select({ workspaceId: projects.repositoryWorkspaceId })
+      .from(projects)
+      .where(and(eq(projects.id, row.projectId), isNull(projects.deletedAt)))
+      .limit(1);
+    if (
+      workspace.workspaceId !== activeProject?.workspaceId ||
+      row.location === null ||
+      (row.location === 'remote' && !row.sshConnectionId) ||
+      !hostRefEquals(workspace.host, hostRefFromParts(row.location, row.sshConnectionId)) ||
+      workspace.path !== row.workspacePath
+    ) {
+      throw new Error(
+        `Conversation '${conversationId}' no longer belongs to the active project root`
+      );
+    }
+  }
+  const identity =
+    projectRoot?.data.workspace ??
+    (row.workspaceId ? await workspaceIdentity.resolve(row.workspaceId) : null);
   const acpConfig = row.config?.type === 'acp' ? row.config : undefined;
   // The runtime owns consumption. A provider pointer alone does not prove dispatch.
   const initialQueue = acpConfig?.initialQueue?.length ? acpConfig.initialQueue : undefined;
@@ -350,7 +388,7 @@ async function resolveConversationRuntimeTarget(
   // renderer supplies only a conversation id and cannot inject spawn variables.
   const [providerEnv, launchContext] = await Promise.all([
     supportedProvider && getProviderEnv ? getProviderEnv(providerId) : undefined,
-    row.type === 'acp' && workspacePath && supportedProvider
+    row.taskId !== null && row.type === 'acp' && workspacePath && supportedProvider
       ? sessionLaunchContexts.resolve({
           projectId: row.projectId,
           taskId: row.taskId,
@@ -363,6 +401,7 @@ async function resolveConversationRuntimeTarget(
   }
   const processEnv = {
     ...(providerEnv ?? {}),
+    ...projectRoot?.data.env,
     ...(launchContext?.success ? launchContext.data.env : {}),
   };
   const acpInput =

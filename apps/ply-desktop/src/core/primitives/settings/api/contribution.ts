@@ -14,6 +14,8 @@ export type SettingsSchemaContribution<K extends string, T> = Readonly<{
 export type SettingsContribution<K extends string, T> = SettingsSchemaContribution<K, T> &
   Readonly<{
     defaults: T | (() => T);
+    /** Optional write-only check. Must not make previously stored values unreadable. */
+    validateUpdate?(next: T, previous: T): void;
   }>;
 
 export type SettingsContributionMap<TSettings extends object> = {

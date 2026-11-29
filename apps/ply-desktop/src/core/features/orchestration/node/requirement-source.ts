@@ -53,12 +53,18 @@ export function pageText(html: string): string {
     .trim();
 }
 
-async function readPage(url: URL, signal: AbortSignal, redirects = 4): Promise<string> {
+async function readPage(
+  url: URL,
+  signal: AbortSignal,
+  redirects = 4,
+  anonymousOnly = false
+): Promise<string> {
   if (
     !['http:', 'https:'].includes(url.protocol) ||
     url.username ||
     url.password ||
     url.port ||
+    (anonymousOnly && (url.search || url.hash)) ||
     redirects < 0
   )
     throw new Error(READ_ERROR);
@@ -93,7 +99,7 @@ async function readPage(url: URL, signal: AbortSignal, redirects = 4): Promise<s
           try {
             const next = new URL(location, url);
             if (secure && next.protocol !== 'https:') throw new Error(READ_ERROR);
-            resolve(readPage(next, signal, redirects - 1));
+            resolve(readPage(next, signal, redirects - 1, anonymousOnly));
           } catch (error) {
             reject(error);
           }
@@ -138,6 +144,41 @@ async function readPage(url: URL, signal: AbortSignal, redirects = 4): Promise<s
   });
 }
 
+async function readRequirementPage(
+  url: URL,
+  cancellation?: AbortSignal,
+  anonymousOnly = false
+): Promise<string> {
+  const deadline = AbortSignal.timeout(10_000);
+  const signal = cancellation ? AbortSignal.any([deadline, cancellation]) : deadline;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      readPage(url, signal, 4, anonymousOnly),
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(new Error(READ_ERROR));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/** Read only the anonymous standalone page body, never include its source URL. */
+export async function resolvePublicRequirementLink(
+  input: string,
+  cancellation?: AbortSignal
+): Promise<string | null> {
+  cancellation?.throwIfAborted();
+  try {
+    return await readRequirementPage(new URL(input), cancellation, true);
+  } catch {
+    cancellation?.throwIfAborted();
+    return null;
+  }
+}
+
 export async function resolveRequirementSource(
   input: string,
   cancellation?: AbortSignal
@@ -146,23 +187,12 @@ export async function resolveRequirementSource(
   const value = input.trim();
   // Embedded URLs in a description remain text; only a standalone link is fetched.
   if (!/^[a-z][a-z\d+.-]*:\/\/\S+$/i.test(value)) return value.slice(0, 128_000);
-  const deadline = AbortSignal.timeout(10_000);
-  const signal = cancellation ? AbortSignal.any([deadline, cancellation]) : deadline;
-  let onAbort: (() => void) | undefined;
   try {
     const url = new URL(value);
-    const content = await Promise.race([
-      readPage(url, signal),
-      new Promise<never>((_, reject) => {
-        onAbort = () => reject(new Error(READ_ERROR));
-        signal.addEventListener('abort', onAbort, { once: true });
-      }),
-    ]);
+    const content = await readRequirementPage(url, cancellation);
     return '网页来源：' + url.origin + url.pathname + '\n\n' + content;
   } catch {
     cancellation?.throwIfAborted();
     throw new Error(READ_ERROR);
-  } finally {
-    if (onAbort) signal.removeEventListener('abort', onAbort);
   }
 }

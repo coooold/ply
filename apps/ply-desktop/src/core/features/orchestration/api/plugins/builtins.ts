@@ -3,11 +3,14 @@ import { bundleVerifyPlugin } from '../../plugins/builtin/bundle-verify';
 import { candidateReviewPlugin } from '../../plugins/builtin/candidate-review';
 import { developmentPlanPlugin } from '../../plugins/builtin/development-plan';
 import { legacyPlugin } from '../../plugins/builtin/legacy';
-import { manualAcceptancePlugin } from '../../plugins/builtin/manual-acceptance';
+import {
+  manualAcceptancePlugin,
+  simpleManualAcceptancePlugin,
+} from '../../plugins/builtin/manual-acceptance';
 import { milestoneGatePlugin } from '../../plugins/builtin/milestone-gate';
 import { repoIntegratePlugin } from '../../plugins/builtin/repo-integrate';
-import { repoTaskPlugin } from '../../plugins/builtin/repo-task';
-import { requirementsPlugin } from '../../plugins/builtin/requirements';
+import { repoTaskPlugin, simpleRepoTaskPlugin } from '../../plugins/builtin/repo-task';
+import { requirementAnalysisPlugin, requirementsPlugin } from '../../plugins/builtin/requirements';
 import { technicalDesignPlugin } from '../../plugins/builtin/technical-design';
 import { testDesignPlugin } from '../../plugins/builtin/test-design';
 import { type InputSource, type Template, generatedPluginTypes } from './graph';
@@ -19,8 +22,8 @@ const templateVersion = '1.0.0';
 
 // Defaults use these selected implementations; retain prior versions in the registry
 // separately when updating nodes with locked workflows still using an old version.
-export const builtinPlugins: readonly NodePlugin[] = [
-  requirementsPlugin,
+const defaultTemplatePlugins: readonly NodePlugin[] = [
+  requirementAnalysisPlugin,
   technicalDesignPlugin,
   testDesignPlugin,
   developmentPlanPlugin,
@@ -34,6 +37,13 @@ export const builtinPlugins: readonly NodePlugin[] = [
   legacyPlugin,
 ];
 
+export const builtinPlugins: readonly NodePlugin[] = [
+  ...defaultTemplatePlugins,
+  requirementsPlugin,
+  simpleRepoTaskPlugin,
+  simpleManualAcceptancePlugin,
+];
+
 export function createBuiltinRegistry(): NodeRegistry {
   const registry = new NodeRegistry();
   registerBuiltinSchemas(registry);
@@ -42,14 +52,18 @@ export function createBuiltinRegistry(): NodeRegistry {
 }
 
 function versionOf(type: string): string {
-  const plugin = builtinPlugins.find(({ manifest }) => manifest.type === type);
+  const plugin = defaultTemplatePlugins.find(({ manifest }) => manifest.type === type);
   if (!plugin) throw new PluginError('MISSING_PLUGIN', '缺少默认模板所需节点：' + type);
   return plugin.manifest.version;
 }
 
 export function createDefaultTemplate(
-  strategy: Template['deliveryStrategy'] = 'independent'
+  strategy: Template['deliveryStrategy'] = 'independent',
+  { legacyRequirements = false }: { legacyRequirements?: boolean } = {}
 ): Template {
+  const requirements = legacyRequirements ? requirementsPlugin : requirementAnalysisPlugin;
+  const requirementDeps = (): Template['nodes'][number]['deps'] =>
+    legacyRequirements ? [] : [{ nodeId: 'requirements', gate: 'accepted' }];
   const output = (nodeId: string, name: string): InputSource[] => [
     { kind: 'output', nodeId, port: name },
   ];
@@ -65,7 +79,7 @@ export function createDefaultTemplate(
       {
         id: 'requirements',
         type: 'ply.requirements',
-        version: requirementsPlugin.manifest.version,
+        version: requirements.manifest.version,
         config: {},
         scope: {},
         deps: [],
@@ -77,7 +91,7 @@ export function createDefaultTemplate(
         version: technicalDesignPlugin.manifest.version,
         config: {},
         scope: {},
-        deps: [],
+        deps: requirementDeps(),
         inputs: { requirements: output('requirements', 'document') },
       },
       {
@@ -86,7 +100,7 @@ export function createDefaultTemplate(
         version: testDesignPlugin.manifest.version,
         config: {},
         scope: {},
-        deps: [],
+        deps: requirementDeps(),
         inputs: {
           requirements: output('requirements', 'document'),
           technical: output('technical-design', 'document'),
@@ -98,7 +112,7 @@ export function createDefaultTemplate(
         version: developmentPlanPlugin.manifest.version,
         config: {},
         scope: {},
-        deps: [],
+        deps: requirementDeps(),
         inputs: {
           requirements: output('requirements', 'document'),
           technical: output('technical-design', 'document'),

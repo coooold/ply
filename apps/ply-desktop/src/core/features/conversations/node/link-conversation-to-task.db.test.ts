@@ -69,6 +69,29 @@ describe('linkConversationToTask', () => {
     });
   });
 
+  it('does not move a project-root conversation to a task', async () => {
+    const owner = seedProjectAndTask('owner');
+    const target = seedProjectAndTask('target');
+    const registry = createConversationRegistry(fixture.db);
+    registry.register({
+      id: 'root-chat',
+      projectId: owner.projectId,
+      taskId: null,
+      title: 'Project chat',
+      provider: 'claude',
+      type: 'acp',
+      location: 'local',
+    });
+
+    await expect(
+      linkConversationToTask(fixture.db, { conversationId: 'root-chat', ...target })
+    ).rejects.toThrow('Project root conversations cannot be linked to a task');
+    expect(registry.getLive('root-chat')).toMatchObject({
+      projectId: owner.projectId,
+      taskId: null,
+    });
+  });
+
   it('rejects links to absent or mismatched tasks and absent conversations', async () => {
     const { projectId, taskId } = seedProjectAndTask('a');
     const other = seedProjectAndTask('b');

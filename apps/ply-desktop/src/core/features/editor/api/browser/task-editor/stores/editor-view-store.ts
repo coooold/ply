@@ -6,6 +6,7 @@ import {
 } from '@ply/core/primitives/path/api';
 import { type Result } from '@ply/shared';
 import { createScope, type Run, type Scope } from '@ply/shared/concurrency';
+import { toast } from '@ply/ui/react/primitives';
 import { action, computed, makeObservable, observable, reaction, runInAction } from 'mobx';
 import { getEditorClient } from '@core/features/editor/api/browser/client';
 import { normalizeFileTreePath } from '@core/features/editor/api/browser/file-tree/tree-utils';
@@ -74,7 +75,7 @@ export class EditorViewStore {
     paneLayout: PaneLayoutStore,
     projectId: string,
     workspaceId: string,
-    private readonly treeHandle: MementoHandle<TaskEditorTreeState>,
+    private readonly treeHandle?: MementoHandle<TaskEditorTreeState>,
     private readonly hostAccess?: ProjectHostAccess
   ) {
     this.paneLayout = paneLayout;
@@ -90,6 +91,7 @@ export class EditorViewStore {
       files: observable.ref,
       expandedPaths: computed.struct,
       requestFileSearchFocus: action,
+      cancelConflict: action,
       consumeFileSearchFocus: action,
       consumeRevealFileRequest: action,
       treeHandle: false,
@@ -97,7 +99,7 @@ export class EditorViewStore {
   }
 
   get expandedPaths(): Set<string> {
-    return new Set(this.treeHandle.value.expandedPaths);
+    return new Set(this.treeHandle?.value.expandedPaths);
   }
 
   requestFileSearchFocus(): void {
@@ -213,7 +215,7 @@ export class EditorViewStore {
   }
 
   expandPaths(paths: readonly string[]): void {
-    this.treeHandle.update((current) => ({
+    this.treeHandle?.update((current) => ({
       ...current,
       expandedPaths: [...new Set([...current.expandedPaths, ...paths])],
     }));
@@ -225,7 +227,7 @@ export class EditorViewStore {
 
   collapsePaths(paths: readonly string[]): void {
     const removed = new Set(paths);
-    this.treeHandle.update((current) => ({
+    this.treeHandle?.update((current) => ({
       ...current,
       expandedPaths: current.expandedPaths.filter((candidate) => !removed.has(candidate)),
     }));
@@ -288,10 +290,17 @@ export class EditorViewStore {
           runInAction(() => {
             this.pendingConflictPath = filePath;
           });
+        } else {
+          toast.error('无法保存文件', {
+            description: result.error.type === 'write-failed' ? result.error.message : undefined,
+          });
         }
         log.error('[EditorViewStore] Failed to save file:', filePath, result.error);
       }
     } catch (error) {
+      toast.error('无法保存文件', {
+        description: error instanceof Error ? error.message : undefined,
+      });
       log.error('[EditorViewStore] Error saving file:', error);
     } finally {
       runInAction(() => {
@@ -306,17 +315,21 @@ export class EditorViewStore {
     }
   }
 
+  cancelConflict(filePath: string): void {
+    if (this.pendingConflictPath === filePath) this.pendingConflictPath = null;
+  }
+
   /**
    * Resolves a pending conflict: either reloads buffer from disk ("Accept Incoming")
    * or writes the user's buffer to disk ("Keep Mine").
    */
-  async resolveConflict(accept: boolean): Promise<void> {
-    if (this.hostAccess?.liveAction.kind === 'disabled') return;
-    const path = this.pendingConflictPath;
-    if (!path) return;
-    runInAction(() => {
-      this.pendingConflictPath = null;
-    });
+  async resolveConflict(accept: boolean, path = this.pendingConflictPath): Promise<void> {
+    if (!path || this.pendingConflictPath !== path) return;
+    this.cancelConflict(path);
+    if (this.hostAccess?.liveAction.kind === 'disabled') {
+      toast.error('文件尚未保存，已保持打开');
+      return;
+    }
     const entry = this.openEntryForPath(path);
     if (!entry) return;
 
@@ -327,7 +340,12 @@ export class EditorViewStore {
         this.isSaving = true;
       });
       try {
-        await openFileStore.save(entry, { overwrite: true });
+        const result = await openFileStore.save(entry, { overwrite: true });
+        if (!result.success) toast.error('无法保存文件');
+      } catch (error) {
+        toast.error('无法保存文件', {
+          description: error instanceof Error ? error.message : undefined,
+        });
       } finally {
         runInAction(() => {
           this.isSaving = false;
@@ -376,7 +394,7 @@ export class EditorViewStore {
   }
 
   private retargetExpandedPaths(oldPath: string, newPath: string): void {
-    this.treeHandle.update((current) => ({
+    this.treeHandle?.update((current) => ({
       ...current,
       expandedPaths: [
         ...new Set(

@@ -6,15 +6,34 @@ import {
   DELIVERY_INSPECT,
   REPO_INTEGRATE,
   REPO_TASK,
+  REPO_TASK_COMMIT,
   VERIFICATION_RUN,
 } from './capabilities';
-import { bindingsSchema, idSchema, jsonSchema, refSchema, schemaRef, textSchema } from './protocol';
+import {
+  bindingsSchema,
+  idSchema,
+  jsonSchema,
+  pluginSettingTextSchema,
+  refSchema,
+  schemaRef,
+  textSchema,
+} from './protocol';
 import type { NodeRegistry } from './registry';
 
 const items = <T extends z.ZodType>(item: T) => z.array(item).max(256);
 const ids = items(idSchema);
 const texts = items(textSchema);
 const titleSchema = z.string().trim().min(1).max(500);
+// Keep source whitespace (a leading indent can itself be Markdown syntax).
+export const markdownDocumentSchema = z
+  .string()
+  .min(1)
+  .max(128_000)
+  .refine((value) => value.trim().length > 0, 'Markdown 正文不能为空');
+export const documentAuthoringConfigSchema = z.strictObject({
+  documentInstructions: pluginSettingTextSchema.optional(),
+});
+const markdownDocumentFields = { markdown: markdownDocumentSchema.optional() };
 
 export const commitIdSchema = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 export const commitSchema = z.strictObject({ repositoryId: idSchema, commit: commitIdSchema });
@@ -40,20 +59,119 @@ const repoPath = z
 export const requirementBriefSchema = z.strictObject({
   title: titleSchema,
   goal: textSchema,
-  content: textSchema.optional(),
+  // Preserve Markdown indentation and source text exactly as submitted.
+  content: markdownDocumentSchema.optional(),
   repositories: items(
     z.strictObject({ repositoryId: idSchema, baselineCommit: commitIdSchema })
   ).min(1),
 });
 export const requirementDocumentSchema = z.strictObject({
+  ...markdownDocumentFields,
   title: titleSchema,
   goals: texts.min(1),
   successCriteria: texts.min(1),
   outOfScope: texts,
   questions: texts,
 });
+export const requirementAnalysisConfigSchema = documentAuthoringConfigSchema.extend({
+  researchMcpTools: pluginSettingTextSchema.optional(),
+});
+export const REQUIREMENT_ANALYSIS_FORM_KIND = 'ply.requirements.analysis';
+export const REQUIREMENT_ANALYSIS_DRAFT_KIND = 'ply.requirements.draft';
+const analysisQuestion = z.string().trim().min(1).max(2000);
+const analysisAnswer = z.string().trim().min(1).max(12_000);
+const uniqueQuestions = (questions: readonly string[]) =>
+  new Set(questions).size === questions.length;
+const analysisQuestions = z.array(analysisQuestion).max(32);
+export const requirementAnalysisClarificationSchema = z.strictObject({
+  kind: z.literal('clarification'),
+  questions: analysisQuestions.min(1).refine(uniqueQuestions, '澄清问题不能重复'),
+});
+const analysisAnswers = z
+  .array(z.strictObject({ question: analysisQuestion, answer: analysisAnswer }))
+  .max(128);
+export const requirementAnalysisDraftSchema = requirementDocumentSchema
+  .extend({
+    markdown: markdownDocumentSchema,
+    successCriteria: texts,
+    questions: analysisQuestions.refine(uniqueQuestions, '澄清问题不能重复'),
+  })
+  .refine(({ successCriteria, questions }) => successCriteria.length > 0 || questions.length > 0, {
+    message: '草稿未列出验收标准时必须提出澄清问题',
+    path: ['successCriteria'],
+  });
+export type RequirementAnalysisDraft = z.infer<typeof requirementAnalysisDraftSchema>;
+
+export const requirementAnalysisFormSchema = z.union([
+  z.strictObject({
+    kind: z.literal('clarify'),
+    answers: z.array(analysisAnswer).min(1).max(32),
+    markdown: markdownDocumentSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('revise'),
+    feedback: analysisAnswer,
+    markdown: markdownDocumentSchema.optional(),
+    successCriteria: texts.min(1).optional(),
+  }),
+  z.strictObject({ kind: z.literal('retry'), markdown: markdownDocumentSchema.optional() }),
+  z.strictObject({
+    kind: z.literal('save'),
+    markdown: markdownDocumentSchema,
+    successCriteria: texts.min(1).optional(),
+  }),
+  z.strictObject({ kind: z.literal('submit') }),
+  z.strictObject({
+    kind: z.literal('submit'),
+    markdown: markdownDocumentSchema,
+    successCriteria: texts.min(1),
+  }),
+]);
+
+const requirementAnalysisContextSchema = z.strictObject({
+  previous: requirementAnalysisDraftSchema.optional(),
+  sourceMaterialDraft: z.boolean().optional(),
+  researchMcpTools: pluginSettingTextSchema.optional(),
+  feedback: analysisAnswer.optional(),
+  answers: analysisAnswers.optional(),
+});
+export const requirementAnalysisCheckpointSchema = z.strictObject({
+  documentInstructions: pluginSettingTextSchema,
+  round: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  canRevise: z.boolean(),
+  suggestion: requirementAnalysisDraftSchema.optional(),
+  sourceMaterialDraft: z.boolean().optional(),
+  manualDraft: z.boolean().optional(),
+  clarificationQuestions: analysisQuestions.optional(),
+  feedback: analysisAnswer.optional(),
+  pendingFeedback: z.boolean().optional(),
+  answers: analysisAnswers.optional(),
+  draftError: textSchema.optional(),
+  formId: idSchema.optional(),
+  jobId: idSchema.optional(),
+});
+export type RequirementAnalysisCheckpoint = z.infer<typeof requirementAnalysisCheckpointSchema>;
+
+export function hasUnappliedRequirementClarifications({
+  sourceMaterialDraft,
+  suggestion,
+  clarificationQuestions,
+  answers,
+  pendingFeedback,
+}: RequirementAnalysisCheckpoint): boolean {
+  if (clarificationQuestions?.length) return false;
+  if (pendingFeedback && suggestion) return true;
+  if (sourceMaterialDraft || !answers?.length) return false;
+  return (
+    suggestion?.questions.some((question) =>
+      answers.some((answer) => answer.question === question)
+    ) ?? false
+  );
+}
+
 const interfaceSchema = z.strictObject({ id: idSchema, title: idSchema, contract: textSchema });
 export const technicalDocumentSchema = z.strictObject({
+  ...markdownDocumentFields,
   summary: textSchema,
   modules: items(
     z.strictObject({ repositoryId: idSchema, path: repoPath, description: textSchema })
@@ -74,7 +192,10 @@ export const testScenarioSchema = z.strictObject({
   taskIds: ids,
 });
 export type TestScenario = z.infer<typeof testScenarioSchema>;
-export const testPlanSchema = z.strictObject({ scenarios: items(testScenarioSchema).min(1) });
+export const testPlanSchema = z.strictObject({
+  ...markdownDocumentFields,
+  scenarios: items(testScenarioSchema).min(1),
+});
 
 export const gateSchema = z.enum(['checked', 'accepted']);
 export const developmentTaskSchema = z.strictObject({
@@ -88,6 +209,7 @@ export const developmentTaskSchema = z.strictObject({
   consumesInterfaces: z.boolean().optional(),
 });
 export const developmentPlanSchema = z.strictObject({
+  ...markdownDocumentFields,
   milestones: items(
     z.strictObject({
       id: idSchema,
@@ -196,6 +318,11 @@ export const repoTaskResultSchema = z.discriminatedUnion('kind', [
   }),
   runnerErrorSchema,
 ]);
+export const repoTaskCommitRequestSchema = commitSchema.extend({ taskId: idSchema });
+export const repoTaskCommitResultSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('validated') }),
+  runnerErrorSchema,
+]);
 export const repoIntegrateRequestSchema = z.strictObject({
   repositoryId: idSchema,
   baselineCommit: commitIdSchema.optional(),
@@ -235,25 +362,42 @@ export const deliveryInspectResultSchema = z.discriminatedUnion('kind', [
   runnerErrorSchema,
 ]);
 
-export const authoringRequestSchema = z.strictObject({
-  kind: z.enum([
-    'requirement.doc',
-    'technical.doc',
-    'test.plan',
-    'development.plan',
-    'candidate.review.form',
-  ]),
-  inputs: bindingsSchema,
-});
+export const authoringRequestSchema = z
+  .strictObject({
+    kind: z.enum([
+      'requirement.doc',
+      'technical.doc',
+      'test.plan',
+      'development.plan',
+      'candidate.review.form',
+    ]),
+    inputs: bindingsSchema,
+    documentInstructions: pluginSettingTextSchema.optional(),
+    requirementAnalysis: requirementAnalysisContextSchema.optional(),
+  })
+  .refine(
+    ({ kind, requirementAnalysis }) =>
+      requirementAnalysis === undefined || kind === 'requirement.doc',
+    '需求研判上下文只能用于需求文档'
+  );
 export type DraftKind = z.infer<typeof authoringRequestSchema>['kind'];
 export const authoringResultSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('draft'), value: jsonSchema }),
+  z.strictObject({
+    kind: z.literal('draft'),
+    value: jsonSchema,
+    origin: z.literal('source-material').optional(),
+  }),
   runnerErrorSchema,
 ]);
 
 const jobCapabilities = [
   { ...AUTHORING_DRAFT, request: authoringRequestSchema, result: authoringResultSchema },
   { ...REPO_TASK, request: repoTaskRequestSchema, result: repoTaskResultSchema },
+  {
+    ...REPO_TASK_COMMIT,
+    request: repoTaskCommitRequestSchema,
+    result: repoTaskCommitResultSchema,
+  },
   { ...REPO_INTEGRATE, request: repoIntegrateRequestSchema, result: repoIntegrateResultSchema },
   { ...VERIFICATION_RUN, request: verificationRequestSchema, result: verificationResultSchema },
   {
@@ -265,6 +409,7 @@ const jobCapabilities = [
 interface JobRequests {
   [AUTHORING_DRAFT.id]: z.input<typeof authoringRequestSchema>;
   [REPO_TASK.id]: z.input<typeof repoTaskRequestSchema>;
+  [REPO_TASK_COMMIT.id]: z.input<typeof repoTaskCommitRequestSchema>;
   [REPO_INTEGRATE.id]: z.input<typeof repoIntegrateRequestSchema>;
   [VERIFICATION_RUN.id]: z.input<typeof verificationRequestSchema>;
   [DELIVERY_INSPECT.id]: z.input<typeof deliveryInspectRequestSchema>;
@@ -291,6 +436,8 @@ export function registerBuiltinSchemas(registry: NodeRegistry): void {
     'delivery.archive': archiveSchema,
     'workbench.checkpoint': z.record(idSchema, jsonSchema),
     'config.empty': emptyConfigSchema,
+    'config.document-authoring': documentAuthoringConfigSchema,
+    'config.requirement-analysis': requirementAnalysisConfigSchema,
     'config.repo-task': taskConfigSchema,
     'config.repo-integrate': integrateConfigSchema,
     'config.milestone': milestoneConfigSchema,

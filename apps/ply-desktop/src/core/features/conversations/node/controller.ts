@@ -6,7 +6,10 @@ import { createConversation } from './createConversation';
 import { deleteHostConversation } from './delete-host-conversation';
 import { deleteConversation } from './deleteConversation';
 import { getConversations } from './getConversations';
-import { getConversationsForProject } from './getConversationsForProject';
+import {
+  getConversationsForProject,
+  getProjectRootConversations,
+} from './getConversationsForProject';
 import { getConversationsForTask } from './getConversationsForTask';
 import { linkConversationToTask } from './link-conversation-to-task';
 import { listHostConversations } from './list-host-conversations';
@@ -22,14 +25,18 @@ export function createConversationOperations(dependencies: {
   const { db } = dependencies;
   return {
     getConversations: () => getConversations(db),
-    createConversation: (params: Parameters<typeof createConversation>[0]) =>
+    createConversation: (
+      params: Parameters<typeof createConversation>[0],
+      attachedProject: Parameters<typeof createConversation>[1]['attachedProject']
+    ) =>
       createConversation(params, {
         db,
         runtimes: dependencies.runtimes,
         hostIsReachable: dependencies.hostIsReachable,
         workspaceIdentity: dependencies.workspaceIdentity,
+        attachedProject,
       }),
-    deleteConversation: (projectId: string, taskId: string, conversationId: string) =>
+    deleteConversation: (projectId: string, taskId: string | null, conversationId: string) =>
       deleteConversation(db, dependencies.runtimes, projectId, taskId, conversationId),
     renameConversation: (conversationId: string, name: string) =>
       renameConversation(
@@ -44,6 +51,7 @@ export function createConversationOperations(dependencies: {
     getConversationsForTask: (projectId: string, taskId: string) =>
       getConversationsForTask(db, projectId, taskId),
     getConversationsForProject: (projectId: string) => getConversationsForProject(db, projectId),
+    getProjectRootConversations: (projectId: string) => getProjectRootConversations(db, projectId),
     markConversationSeen: (conversationId: string) => markConversationSeen(db, conversationId),
     listHostConversations: (scope: Parameters<typeof listHostConversations>[1]) =>
       listHostConversations(db, scope),

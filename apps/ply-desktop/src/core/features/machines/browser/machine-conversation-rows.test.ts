@@ -23,14 +23,26 @@ function row(overrides: Partial<HostConversationRow> & { id: string }): HostConv
 }
 
 describe('joinMachineConversationRows', () => {
-  it('derives linked vs orphan from the client task link', () => {
+  it('distinguishes task, project-root, and orphan ownership', () => {
     const items = joinMachineConversationRows({
       conversations: [
         row({ id: 'linked', taskId: 'task-1', projectId: 'project-1' }),
+        row({ id: 'project-root', projectId: 'project-1' }),
+        row({ id: 'pending-task-deletion', projectId: 'project-1', pendingRemoval: true }),
         row({ id: 'orphan' }),
       ],
     });
-    expect(items.find((item) => item.conversation.id === 'linked')?.linked).toBe(true);
+    expect(items.find((item) => item.conversation.id === 'linked')).toMatchObject({
+      linked: true,
+      projectRoot: false,
+    });
+    expect(items.find((item) => item.conversation.id === 'project-root')).toMatchObject({
+      linked: true,
+      projectRoot: true,
+    });
+    expect(
+      items.find((item) => item.conversation.id === 'pending-task-deletion')?.projectRoot
+    ).toBe(false);
     expect(items.find((item) => item.conversation.id === 'orphan')?.linked).toBe(false);
   });
 

@@ -7,6 +7,7 @@ import {
   acpApiContract,
   acpSessionStartModeSchema,
   acpSetOptionErrorSchema,
+  providerOptionValuesSchema,
   sessionSummarySchema,
   setOptionResultSchema,
 } from '@ply/core/runtimes/acp/api/client';
@@ -39,9 +40,26 @@ import { providerSettingsContract } from './provider-settings';
 const conversationKey = z.object({ conversationId: z.string() });
 const conversationLocation = z.object({
   projectId: z.string(),
-  taskId: z.string(),
+  taskId: z.string().nullable(),
   conversationId: z.string(),
 });
+const createConversationInput = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  taskId: z.string().nullable(),
+  provider: z.string(),
+  title: z.string(),
+  options: providerOptionValuesSchema.optional(),
+  isInitialConversation: z.boolean().optional(),
+  initialQueue: z
+    .array(
+      z.object({
+        text: z.string(),
+        hiddenContext: z.string().optional(),
+      })
+    )
+    .optional(),
+}) satisfies z.ZodType<CreateConversationParams>;
 const attachmentKey = conversationKey.extend({ attachmentId: z.string() });
 const hostSessionsKey = z.object({
   host: serializedHostRefSchema,
@@ -174,10 +192,10 @@ export const conversationsContract = defineContract({
   }),
   getConversations: procedure({
     input: z.void(),
-    output: z.custom<Conversation[]>(),
+    output: z.custom<Conversation<string>[]>(),
   }),
   createConversation: fallible({
-    input: z.custom<CreateConversationParams>(),
+    input: createConversationInput,
     data: z.custom<Conversation>(),
     error: projectAttachmentErrorSchema,
   }),
@@ -191,11 +209,15 @@ export const conversationsContract = defineContract({
   }),
   getConversationsForTask: procedure({
     input: z.object({ projectId: z.string(), taskId: z.string() }),
-    output: z.custom<Conversation[]>(),
+    output: z.custom<Conversation<string>[]>(),
   }),
   getConversationsForProject: procedure({
     input: z.object({ projectId: z.string() }),
-    output: z.custom<Conversation[]>(),
+    output: z.custom<Conversation<string>[]>(),
+  }),
+  getProjectRootConversations: procedure({
+    input: z.object({ projectId: z.string() }),
+    output: z.custom<Conversation<null>[]>(),
   }),
   markConversationSeen: procedure({
     input: z.object({ conversationId: z.string() }),

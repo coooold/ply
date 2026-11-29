@@ -33,6 +33,7 @@ const SIDEBAR_ITEMS: PageSidebarMenuItem[] = [
   navItemFor('browser'),
   navItemFor('repository'),
   navItemFor('prompts'),
+  navItemFor('orchestration'),
   navItemFor('plugins'),
   LOCAL_SECTION,
   navItemFor('system'),

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultTemplate } from '../api/plugins/builtins';
 import type { TemplateNode } from '../api/plugins/graph';
+import { createSimpleTemplate } from '../api/plugins/simple-workflow';
 import {
   dependencyLanes,
   layoutWorkbenchSteps,
@@ -119,4 +120,13 @@ it('keeps generated stage-tab identities stable between the plan preview and the
   expect(actual?.tabId).toBe(placeholder?.tabId);
   expect(actual?.id).not.toBe(placeholder?.id);
   expect(new Set(materialized.map(({ tabId }) => tabId)).size).toBe(materialized.length);
+});
+
+it('only projects development, test and archive for a simple workflow', () => {
+  const template = createSimpleTemplate();
+  const { lanes, development } = layoutWorkbenchSteps(template.nodes, template.workflow);
+  expect(development.map(({ id }) => id)).toEqual(['develop']);
+  expect(
+    lanes.map((row) => row.map((step) => (step.kind === 'node' ? step.id : step.title)))
+  ).toEqual([['开发'], ['test'], ['archive']]);
 });

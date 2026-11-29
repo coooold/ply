@@ -55,12 +55,18 @@ export function buildAgentClient(
   router: InboundRouter,
   ports: AgentPorts
 ): Client {
+  const requireHostAccess = () => {
+    if (connection.restrictedClient)
+      throw new Error('Host filesystem and terminal are disabled for this ACP session');
+  };
   return {
     sessionUpdate: async (params: SessionNotification): Promise<void> => {
       router.onSessionUpdate(connection, params, connection.normalize(params.update));
     },
 
     requestPermission: (params: RequestPermissionRequest): Promise<RequestPermissionResponse> => {
+      if (connection.restrictedClient)
+        return Promise.resolve({ outcome: { outcome: 'cancelled' } });
       return router.onPermissionRequest(connection, params);
     },
 
@@ -71,32 +77,39 @@ export function buildAgentClient(
     },
 
     readTextFile: async (params: ReadTextFileRequest): Promise<ReadTextFileResponse> => {
+      requireHostAccess();
       return ports.fs.readTextFile(params);
     },
 
     writeTextFile: async (params: WriteTextFileRequest): Promise<WriteTextFileResponse> => {
+      requireHostAccess();
       return ports.fs.writeTextFile(params);
     },
 
     createTerminal: async (params: CreateTerminalRequest): Promise<CreateTerminalResponse> => {
+      requireHostAccess();
       return router.onCreateTerminal(connection, params);
     },
 
     terminalOutput: async (params: TerminalOutputRequest): Promise<TerminalOutputResponse> => {
+      requireHostAccess();
       return ports.terminals.terminalOutput(params);
     },
 
     waitForTerminalExit: async (
       params: WaitForTerminalExitRequest
     ): Promise<WaitForTerminalExitResponse> => {
+      requireHostAccess();
       return ports.terminals.waitForTerminalExit(params);
     },
 
     killTerminal: async (params: KillTerminalRequest): Promise<KillTerminalResponse> => {
+      requireHostAccess();
       return ports.terminals.killTerminal(params);
     },
 
     releaseTerminal: async (params: ReleaseTerminalRequest): Promise<ReleaseTerminalResponse> => {
+      requireHostAccess();
       return ports.terminals.releaseTerminal(params);
     },
   };

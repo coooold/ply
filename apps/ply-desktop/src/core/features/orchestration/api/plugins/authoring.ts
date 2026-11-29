@@ -7,12 +7,14 @@ import {
   type Json,
   type ResumeEvent,
   idSchema,
+  pluginSettingTextSchema,
 } from './protocol';
 import { type DraftKind, authoringResultSchema } from './schemas';
 
 export const draftCheckpointSchema = z.object({
   jobId: idSchema.optional(),
   formId: idSchema.optional(),
+  documentInstructions: pluginSettingTextSchema.optional(),
 });
 
 export function startDraft(
@@ -20,7 +22,8 @@ export function startDraft(
   host: GrantedHost,
   kind: DraftKind,
   label: string,
-  checkpoint: Record<string, Json> = {}
+  checkpoint: Record<string, Json> = {},
+  documentInstructions?: string
 ) {
   if (!host.jobs?.has(AUTHORING_DRAFT)) {
     return waitForm(host, 'edit', kind, '请填写' + label, checkpoint);
@@ -30,7 +33,11 @@ export function startDraft(
     'draft',
     AUTHORING_DRAFT,
     '等待生成只读草案：' + label,
-    { kind, inputs: ctx.inputs },
+    {
+      kind,
+      inputs: ctx.inputs,
+      ...(documentInstructions === undefined ? {} : { documentInstructions }),
+    },
     checkpoint
   );
 }

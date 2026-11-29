@@ -33,6 +33,16 @@ export const capabilityRefSchema = z.strictObject({
 });
 export type CapabilityRef = Readonly<z.infer<typeof capabilityRefSchema>>;
 const capabilityNeedSchema = capabilityRefSchema.extend({ required: z.boolean() });
+export const PLUGIN_SETTING_TEXT_MAX_LENGTH = 128_000;
+export const pluginSettingTextSchema = z.string().max(PLUGIN_SETTING_TEXT_MAX_LENGTH);
+const pluginTextSettingSchema = z.strictObject({
+  key: idSchema,
+  label: idSchema,
+  description: textSchema.optional(),
+  defaultValue: pluginSettingTextSchema,
+});
+export type PluginTextSetting = Readonly<z.infer<typeof pluginTextSettingSchema>>;
+
 export const manifestSchema = z.strictObject({
   type: idSchema,
   version: z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/),
@@ -42,8 +52,19 @@ export const manifestSchema = z.strictObject({
   inputs: z.array(portSchema),
   outputs: z.array(portSchema),
   configSchema: schemaRefSchema,
+  /** Single output port that a new attempt may read when explicitly revising its own delivery. */
+  revisionOutput: idSchema.optional(),
   capabilities: z.array(capabilityNeedSchema),
   decision: z.enum(['none', 'owner']),
+  settings: z
+    .array(pluginTextSettingSchema)
+    .max(32)
+    .refine(
+      (fields) => new Set(fields.map(({ key }) => key)).size === fields.length,
+      '设置键不能重复'
+    )
+    .readonly()
+    .optional(),
 });
 export type NodeManifest = z.infer<typeof manifestSchema>;
 
@@ -55,6 +76,7 @@ export interface PluginDescriptor {
   readonly title: string;
   readonly version: string;
   readonly protocol: number;
+  readonly settings?: readonly PluginTextSetting[];
 }
 
 export function describeNodePlugin(manifest: NodeManifest): PluginDescriptor {
@@ -64,6 +86,9 @@ export function describeNodePlugin(manifest: NodeManifest): PluginDescriptor {
     title: manifest.title,
     version: manifest.version,
     protocol: manifest.protocol,
+    ...(manifest.settings?.length && {
+      settings: Object.freeze(manifest.settings.map((field) => Object.freeze({ ...field }))),
+    }),
   });
 }
 export const requestSpecSchema = z.discriminatedUnion('kind', [
@@ -110,11 +135,12 @@ export interface AttemptContext {
   repositoryIds: string[];
   config: Json;
   inputs: Bindings;
+  revision?: { previous: Ref; reason: string };
   signal: AbortSignal;
 }
 
 export interface GrantedHost {
-  /** An attempt can only read bound inputs and artifacts it published itself. */
+  /** Read bound inputs, own artifacts and the explicitly pinned revision base, if any. */
   readonly artifact?: {
     readonly read?: (ref: Ref) => Promise<Json>;
     readonly publish?: (key: string, schema: SchemaRef, value: Json) => Promise<Ref>;

@@ -3,12 +3,13 @@ import type { HostConversationRow } from '@core/primitives/conversations/api';
 /**
  * Presentation state of one cached host conversation record on the machine page
  * (spec §8). Orphan detection is inherently client-presentational (spec §7.5): a
- * record with no local task link is an orphan *from this client's view*.
+ * record without a local owner is an orphan *from this client's view*.
  */
 export type MachineConversationItem = {
   conversation: HostConversationRow;
-  /** Has a client-side task link; orphans are rows without one. */
+  /** Has a client-side task or project-root owner. */
   linked: boolean;
+  projectRoot: boolean;
   /** The host's last successful index read no longer contained this record. */
   missing: boolean;
   /**
@@ -26,16 +27,24 @@ export function joinMachineConversationRows(input: {
   knownWorkspacePaths?: ReadonlySet<string>;
 }): MachineConversationItem[] {
   return input.conversations
-    .map((conversation) => ({
-      conversation,
-      linked: conversation.taskId !== null,
-      missing: conversation.observedStatus === 'missing',
-      dangling:
-        input.knownWorkspacePaths !== undefined &&
-        conversation.workspacePath !== null &&
-        !input.knownWorkspacePaths.has(conversation.workspacePath),
-      pendingRemoval: conversation.pendingRemoval,
-    }))
+    .map((conversation) => {
+      const projectRoot =
+        conversation.type === 'acp' &&
+        conversation.projectId !== null &&
+        conversation.taskId === null &&
+        !conversation.pendingRemoval;
+      return {
+        conversation,
+        projectRoot,
+        linked: conversation.taskId !== null || projectRoot,
+        missing: conversation.observedStatus === 'missing',
+        dangling:
+          input.knownWorkspacePaths !== undefined &&
+          conversation.workspacePath !== null &&
+          !input.knownWorkspacePaths.has(conversation.workspacePath),
+        pendingRemoval: conversation.pendingRemoval,
+      };
+    })
     .sort((a, b) => activityTimestamp(b.conversation) - activityTimestamp(a.conversation));
 }
 

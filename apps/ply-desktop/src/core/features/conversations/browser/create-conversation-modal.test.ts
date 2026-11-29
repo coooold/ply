@@ -18,7 +18,7 @@ vi.mock('@core/features/agents/contributions/browser/agent-selector', () => ({
 }));
 vi.mock('@core/features/conversations/api/browser/stores/conversation-registry', () => ({
   conversationRegistry: {
-    get: () => ({ conversations: new Map(), createConversation: mocks.createConversation }),
+    getForOwner: () => ({ conversations: new Map(), createConversation: mocks.createConversation }),
   },
 }));
 vi.mock('@core/features/conversations/api/browser/use-effective-provider', () => ({
@@ -64,10 +64,8 @@ beforeEach(() => {
   mocks.preferences = structuredClone(emptyProviderSettings);
   vi.clearAllMocks();
 });
-async function createConversation() {
-  renderToStaticMarkup(
-    createElement(CreateConversationModal, { projectId: 'project', taskId: 'task' })
-  );
+async function createConversation(taskId: string | null = 'task') {
+  renderToStaticMarkup(createElement(CreateConversationModal, { projectId: 'project', taskId }));
   mocks.confirm.mock.lastCall![0].onClick();
   await vi.waitFor(() => expect(mocks.complete).toHaveBeenCalledOnce());
 }
@@ -87,5 +85,12 @@ describe('conversation creation settings', () => {
   it('starts without provider overrides when nothing was selected', async () => {
     await createConversation();
     expect(mocks.createConversation).toHaveBeenCalledWith(expect.objectContaining({ options: {} }));
+  });
+
+  it('creates an independent project conversation using the same modal', async () => {
+    await createConversation(null);
+    expect(mocks.createConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 'project', taskId: null, provider: 'claude' })
+    );
   });
 });

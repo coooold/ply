@@ -1,3 +1,4 @@
+import { orchestrationSettingsContribution } from '@core/features/orchestration/node/settings';
 import { localProjectSettingsContribution } from '@core/features/projects/node/settings';
 import type { SettingsContributionMap } from '@core/primitives/settings/api';
 import { hostSettingsContribution } from '@core/services/hosts/node/settings';
@@ -15,6 +16,7 @@ import {
 export const appSettingsContributions: SettingsContributionMap<AppSettings> = {
   ...appSettingsSchemaContributions,
   localProject: localProjectSettingsContribution,
+  orchestration: orchestrationSettingsContribution,
   remoteMachine: hostSettingsContribution,
 };
 

@@ -14,6 +14,7 @@
 import { Spinner } from '@ply/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState, type ComponentType } from 'react';
+import type { FileTabContext } from '@core/features/editor/api/browser/task-editor/file-tab-context';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
 import { HtmlRenderer } from '@core/features/editor/contributions/browser/renderers/html-renderer';
 import { readImageFile } from '@core/features/files/api/browser/file-content';
@@ -28,7 +29,7 @@ export interface FileContentTypeDef {
   /** True when the file type supports Monaco source editing. */
   editable: boolean;
   /** Present when the file type has a rendered preview component. */
-  Preview?: ComponentType<{ tab: FileTabResource }>;
+  Preview?: ComponentType<{ tab: FileTabResource; context: FileTabContext }>;
 }
 
 // Stable wrapper components so React never sees a new reference on re-render.
@@ -37,8 +38,8 @@ function CsvPreview({ tab }: { tab: FileTabResource }) {
   return <CsvRenderer tab={tab} />;
 }
 
-function MarkdownPreview({ tab }: { tab: FileTabResource }) {
-  return <MarkdownEditorRenderer tab={tab} />;
+function MarkdownPreview({ tab, context }: { tab: FileTabResource; context: FileTabContext }) {
+  return <MarkdownEditorRenderer tab={tab} context={context} />;
 }
 
 function HtmlPreview({ tab }: { tab: FileTabResource }) {

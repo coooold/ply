@@ -6,6 +6,7 @@ import type { Conversation, ConversationEvent } from '@core/primitives/conversat
 const { client, listeners } = vi.hoisted(() => ({
   client: {
     getConversationsForTask: vi.fn(),
+    getProjectRootConversations: vi.fn(),
     createConversation: vi.fn(),
     deleteConversation: vi.fn(),
     markConversationSeen: vi.fn(),
@@ -225,6 +226,42 @@ describe('conversation membership and task attention', () => {
     pending.resolve([conversation('conversation-2')]);
     await loading;
     expect(manager.conversations.has('conversation-2')).toBe(false);
+  });
+});
+
+describe('project root conversations', () => {
+  it('loads the project inventory and only applies events belonging to that project root', async () => {
+    const projectConversation = { ...conversation(), taskId: null };
+    client.getProjectRootConversations.mockResolvedValue([projectConversation]);
+    const manager = new ConversationManagerStore('project-1', null, undefined, () =>
+      formatHostRef(LOCAL_HOST_REF)
+    );
+    managers.push(manager);
+    await manager.list.load();
+    expect(client.getProjectRootConversations).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'project-1',
+    });
+    expect(client.getConversationsForTask).not.toHaveBeenCalled();
+
+    emit({ type: 'created', conversation: conversation('task-chat') });
+    emit({ type: 'created', conversation: { ...projectConversation, id: 'root-chat' } });
+    emit({
+      type: 'changed',
+      projectId: 'other-project',
+      taskId: null,
+      conversationId: 'conversation-1',
+      changes: { title: 'Wrong title' },
+    });
+    expect(manager.conversations.get('conversation-1')?.data.title).toBe('conversation-1');
+    expect([...manager.conversations.keys()]).toEqual(['conversation-1', 'root-chat']);
+
+    await manager.deleteConversation('conversation-1');
+    expect(client.deleteConversation).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'project-1',
+      taskId: null,
+      conversationId: 'conversation-1',
+    });
+    expect([...manager.conversations.keys()]).toEqual(['root-chat']);
   });
 });
 

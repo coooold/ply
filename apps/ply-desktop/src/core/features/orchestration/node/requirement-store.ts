@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { AppDb, DrizzleTx } from '@core/services/app-db/node/db';
 import { requirements } from '@core/services/app-db/node/schema';
 import type { ProjectRequirement } from '../api/model';
@@ -9,19 +9,6 @@ function deserialize(row: typeof requirements.$inferSelect): ProjectRequirement 
   if (!row.definition) return undefined;
   const { version: _version, ...definition } = row.definition;
   return { id: row.id, projectId: row.projectId, ...definition };
-}
-
-export function listRequirements(db: Db, projectId?: string): ProjectRequirement[] {
-  return db
-    .select()
-    .from(requirements)
-    .where(projectId === undefined ? undefined : eq(requirements.projectId, projectId))
-    .orderBy(desc(requirements.createdAt), requirements.id)
-    .all()
-    .flatMap((row) => {
-      const requirement = deserialize(row);
-      return requirement ? [requirement] : [];
-    });
 }
 
 export function getRequirement(
@@ -37,13 +24,6 @@ export function getRequirement(
   return row && deserialize(row);
 }
 
-export function insertRequirement(db: Db, requirement: ProjectRequirement): void {
-  const { id, projectId, ...definition } = requirement;
-  db.insert(requirements)
-    .values({ id, projectId, createdAt: Date.now(), definition: { version: '1', ...definition } })
-    .run();
-}
-
 export function updateRequirement(db: Db, requirement: ProjectRequirement): void {
   const { id, projectId, ...definition } = requirement;
   if (
@@ -55,13 +35,4 @@ export function updateRequirement(db: Db, requirement: ProjectRequirement): void
   ) {
     throw new Error('需求不存在或已删除。');
   }
-}
-
-export function deleteRequirement(db: Db, projectId: string, id: string): boolean {
-  return (
-    db
-      .delete(requirements)
-      .where(and(eq(requirements.projectId, projectId), eq(requirements.id, id)))
-      .run().changes === 1
-  );
 }

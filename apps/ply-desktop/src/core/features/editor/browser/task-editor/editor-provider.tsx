@@ -3,6 +3,8 @@ import { observer } from 'mobx-react-lite';
 import type * as monacoNS from 'monaco-editor';
 import { createContext, useCallback, useContext, useEffect, useRef, type ReactNode } from 'react';
 import { encodeFacetUri } from '@core/features/editor/api/browser/facet-binder/facet-uri';
+import type { EditorViewStore } from '@core/features/editor/api/browser/task-editor/stores/editor-view-store';
+import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
 import { useIsActiveTask } from '@core/features/tasks/api/browser/hooks/use-is-active-task';
 import { useTaskViewContext } from '@core/features/tasks/contributions/browser/task-view-context';
 import { useTaskComposition } from '@core/features/workbench/api/browser/task-composition-context';
@@ -29,6 +31,8 @@ interface EditorContextValue {
    * given DOM element. Called by MonacoFileRenderer to position the editor host.
    */
   setEditorHost: (el: HTMLElement | null) => void;
+  canSave: boolean;
+  saveActiveFile(): void;
 }
 
 const EditorContext = createContext<EditorContextValue | null>(null);
@@ -39,18 +43,56 @@ export function useEditorContext(): EditorContextValue {
   return ctx;
 }
 
-export const EditorProvider = observer(function EditorProvider({
+export const TaskEditorProvider = observer(function TaskEditorProvider({
   children,
 }: {
   children: ReactNode;
 }) {
   const { projectId, taskId } = useTaskViewContext();
   const taskView = useTaskComposition();
-  const { editorView, paneLayout } = taskView;
+  const { paneId } = usePaneContext();
+  const isActive = useIsActiveTask(taskId);
+  return (
+    <EditorProvider
+      projectId={projectId}
+      taskId={taskId}
+      editorView={taskView.editorView}
+      onFocus={() => {
+        taskView.setFocusedRegion('main');
+        taskView.paneLayout.setActiveGroup(paneId);
+      }}
+      restoreFocus={
+        isActive && taskView.focusedRegion === 'main' && taskView.paneLayout.activePaneId === paneId
+      }
+    >
+      {children}
+    </EditorProvider>
+  );
+});
+
+export const EditorProvider = observer(function EditorProvider({
+  children,
+  projectId,
+  taskId,
+  editorView,
+  onFocus,
+  restoreFocus = false,
+}: {
+  children: ReactNode;
+  projectId: string;
+  taskId?: string;
+  editorView: EditorViewStore;
+  onFocus: () => void;
+  restoreFocus?: boolean;
+}) {
   const { paneId, pane: paneTabManager } = usePaneContext();
   const { effectiveTheme } = useTheme();
-  const isActive = useIsActiveTask(taskId);
   const liveActionDisabledReason = projectAvailabilityUi.getLiveActionDisabledReason(projectId);
+  const saveActiveFile = () => {
+    if (projectAvailabilityUi.getLiveActionDisabledReason(projectId)) return;
+    const resource = getActiveFileResource(paneTabManager);
+    if (resource && !resource.readOnly) void editorView.saveFile(resource.path);
+  };
   const editorScopeImplementation = {
     'editor.save': () => ({
       availability: () => {
@@ -59,10 +101,7 @@ export const EditorProvider = observer(function EditorProvider({
         if (!resource) return hidden;
         return resource.readOnly ? disabled('File is read-only') : enabled;
       },
-      execute: () => {
-        const resource = getActiveFileResource(paneTabManager);
-        if (resource && !resource.readOnly) void editorView.saveFile(resource.path);
-      },
+      execute: saveActiveFile,
     }),
     'editor.saveAll': () => ({
       availability: () => (liveActionDisabledReason ? disabled(liveActionDisabledReason) : enabled),
@@ -121,22 +160,18 @@ export const EditorProvider = observer(function EditorProvider({
     configureMonacoEditor(editor);
 
     const cleanupActive = registerActiveCodeEditor(editor);
-    const cleanupLanguage = getLanguageServices()?.bindEditor(editor, { projectId, taskId });
+    const cleanupLanguage = taskId
+      ? getLanguageServices()?.bindEditor(editor, { projectId, taskId })
+      : undefined;
 
     addMonacoKeyboardShortcuts(editor, m, {
-      onSave: () => {
-        const resource = getActiveFileResource(paneTabManager);
-        if (resource && !resource.readOnly) void editorView.saveFile(resource.path);
-      },
+      onSave: saveActiveFile,
       onSaveAll: () => {
         void editorView.saveAllFiles();
       },
     });
 
-    const focusDisposable = editor.onDidFocusEditorWidget(() => {
-      taskView.setFocusedRegion('main');
-      paneLayout.setActiveGroup(paneId);
-    });
+    const focusDisposable = editor.onDidFocusEditorWidget(onFocus);
 
     if (hostRef.current) {
       hostRef.current.appendChild(container);
@@ -198,6 +233,11 @@ export const EditorProvider = observer(function EditorProvider({
 
         binder.attach(editor, newBufUri, prevBufUriRef.current);
         prevBufUriRef.current = newBufUri;
+        editor.updateOptions({
+          readOnly: Boolean(
+            resource?.readOnly || projectAvailabilityUi.getLiveActionDisabledReason(projectId)
+          ),
+        });
 
         const selectionRequest = resource?.selectionRequest;
         if (selectionRequest) {
@@ -241,11 +281,18 @@ export const EditorProvider = observer(function EditorProvider({
       autorun(() => {
         const filePath = editorView.pendingConflictPath; // reactive
         if (!filePath) return;
-        if (!editorView.openFilePaths.includes(filePath)) return;
+        if (
+          !paneTabManager.resolvedTabs.some(
+            (tab) => tab.kind === 'file' && (tab.resource as FileTabResource).path === filePath
+          )
+        )
+          return;
         void (async () => {
           const outcome = await openConflictModal({ filePath });
           if (outcome.success) {
-            void editorView.resolveConflict(outcome.data);
+            void editorView.resolveConflict(outcome.data, filePath);
+          } else {
+            editorView.cancelConflict(filePath);
           }
         })();
       }),
@@ -257,18 +304,18 @@ export const EditorProvider = observer(function EditorProvider({
   // Focus restore — when this task becomes active and focusedRegion is 'main',
   // focus Monaco if a model is loaded; otherwise queue the intent.
   // ---------------------------------------------------------------------------
-  const focusedRegion = taskView.focusedRegion;
   useEffect(() => {
-    if (!isActive || focusedRegion !== 'main') return;
-    // Only the focused pane should attempt to focus.
-    if (paneLayout.activePaneId !== paneId) return;
+    if (!restoreFocus) {
+      focusPendingRef.current = false;
+      return;
+    }
     const editor = editorRef.current;
     if (editor?.getModel()) {
       editor.focus();
     } else {
       focusPendingRef.current = true;
     }
-  }, [isActive, focusedRegion, paneId, paneLayout.activePaneId]);
+  }, [restoreFocus]);
 
   // ---------------------------------------------------------------------------
   // setEditorHost — called by PaneContent to give the editor a stable DOM node.
@@ -283,9 +330,19 @@ export const EditorProvider = observer(function EditorProvider({
     }
   }, []);
 
+  const activeFile = getActiveFileResource(paneTabManager);
+  const canSave = Boolean(
+    !liveActionDisabledReason &&
+    !editorView.isSaving &&
+    activeFile?.contentStatus.kind === 'ready' &&
+    activeFile.isDirty &&
+    !activeFile.readOnly
+  );
   return (
     <ViewScopeInstanceProvider instance={editorScopeInstance}>
-      <EditorContext.Provider value={{ setEditorHost }}>{children}</EditorContext.Provider>
+      <EditorContext.Provider value={{ setEditorHost, canSave, saveActiveFile }}>
+        {children}
+      </EditorContext.Provider>
     </ViewScopeInstanceProvider>
   );
 });

@@ -144,6 +144,73 @@ describe('SettingsStore contributions', () => {
     }
   });
 
+  it('preserves multiline plugin settings, rejects unknown writes, and retains removed fields', async () => {
+    rows.clear();
+    rows.set('plugins', JSON.stringify({ textOverrides: { 'ply.removed': { rules: '旧文本' } } }));
+    const service = new AppSettingsService(new SettingsStore(db, appSettingsContributions));
+    const wire = createTestWire(
+      appSettingsContract,
+      createAppSettingsWireController(service, {
+        setTrayVisible: vi.fn(),
+        setTheme: vi.fn(),
+        setKeyboardSettings: vi.fn(),
+        setBrowserSettings: vi.fn(),
+      })
+    );
+    const value = {
+      disabledPluginIds: ['ply.requirements'],
+      textOverrides: {
+        'ply.removed': { rules: '旧文本' },
+        'ply.requirements': { documentInstructions: '  保留缩进\n\n第二段\n' },
+      },
+    };
+    try {
+      await wire.client.update({ key: 'plugins', value });
+      await expect(new SettingsStore(db, appSettingsContributions).get('plugins')).resolves.toEqual(
+        value
+      );
+      await expect(
+        wire.client.update({
+          key: 'plugins',
+          value: { ...value, textOverrides: { 'ply.missing': { rules: '不能新增' } } },
+        })
+      ).rejects.toThrow('插件未声明文本设置');
+      await expect(
+        wire.client.update({
+          key: 'plugins',
+          value: { ...value, textOverrides: { 'ply.requirements': { unknown: '不能新增' } } },
+        })
+      ).rejects.toThrow('插件未声明文本设置');
+      await expect(
+        wire.client.update({
+          key: 'plugins',
+          value: { ...value, textOverrides: { 'ply.removed': { rules: '不能修改' } } },
+        })
+      ).rejects.toThrow('插件未声明文本设置');
+      await expect(
+        wire.client.update({
+          key: 'plugins',
+          value: {
+            ...value,
+            textOverrides: { 'ply.requirements': { documentInstructions: '取'.repeat(128_001) } },
+          },
+        })
+      ).rejects.toThrow();
+      await expect(wire.client.get({ key: 'plugins' })).resolves.toEqual(value);
+      await wire.client.update({
+        key: 'plugins',
+        value: { ...value, textOverrides: {} },
+      });
+      await expect(new SettingsStore(db, appSettingsContributions).get('plugins')).resolves.toEqual(
+        {
+          disabledPluginIds: value.disabledPluginIds,
+        }
+      );
+    } finally {
+      await wire.dispose();
+    }
+  });
+
   for (const key of AppSettingsKeys) {
     it(`round-trips the ${key} contribution defaults`, async () => {
       rows.clear();

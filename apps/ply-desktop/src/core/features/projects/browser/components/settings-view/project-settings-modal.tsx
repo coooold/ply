@@ -12,9 +12,8 @@ export function ProjectSettingsModal({ projectId }: { projectId: string }) {
   const modal = useModalController('projectSettingsModal');
   const confirm = useOpenModal('confirmActionModal');
   const [projectEdit, setProjectEdit] = useState<EditState>('clean');
-  const [orchestrationEdit, setOrchestrationEdit] = useState<EditState>('clean');
-  const saving = projectEdit === 'saving' || orchestrationEdit === 'saving';
-  const dirty = projectEdit !== 'clean' || orchestrationEdit !== 'clean';
+  const saving = projectEdit === 'saving';
+  const dirty = projectEdit !== 'clean';
   useCloseGuard(dirty);
 
   async function close() {
@@ -49,11 +48,7 @@ export function ProjectSettingsModal({ projectId }: { projectId: string }) {
         </Button>
       </div>
       <Dialog.Body height="min(72dvh, 45rem)" className="min-w-0 overflow-y-auto">
-        <SettingsPanel
-          projectId={projectId}
-          onProjectEditState={setProjectEdit}
-          onOrchestrationEditState={setOrchestrationEdit}
-        />
+        <SettingsPanel projectId={projectId} onProjectEditState={setProjectEdit} />
       </Dialog.Body>
     </>
   );

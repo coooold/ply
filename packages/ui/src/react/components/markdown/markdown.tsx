@@ -26,6 +26,12 @@ export interface MarkdownProps {
    * `full` variant only; all HTML passes through the sanitize schema.
    */
   allowHtml?: boolean;
+  /** Opt out of loading images when showing unreviewed text. Defaults to true. */
+  allowImages?: boolean;
+  /** Render Mermaid as an inert image, not as SVG elements in the document. */
+  isolateMermaid?: boolean;
+  /** Suppress decorative borders without affecting authored horizontal rules. */
+  decorativeBorders?: boolean;
   /**
    * Link-opening injection point. Called on anchor click with the href; return
    * true to claim the click (default navigation is prevented). Hosts should
@@ -55,6 +61,7 @@ const FULL_REHYPE_PLUGINS: RehypePlugins = [
   rehypeKatex,
 ];
 const COMPACT_REHYPE_PLUGINS: RehypePlugins = [[rehypeSanitize, sanitizeSchema], rehypeKatex];
+const withoutImages: ReactMarkdownOptions['allowElement'] = (element) => element.tagName !== 'img';
 
 // ── Images ────────────────────────────────────────────────────────────────────
 
@@ -143,11 +150,12 @@ function HighlightedCode({ code, language }: { code: string; language: string })
 function renderMermaidCodeBlock(
   children: React.ReactNode,
   className: string | undefined,
-  compact?: boolean
+  compact: boolean,
+  isolated: boolean
 ) {
   const { code, isBlock, language } = getCodeBlock(children, className);
   if (!isBlock || language !== 'mermaid') return null;
-  return <MermaidBlock source={code} compact={compact} />;
+  return <MermaidBlock source={code} compact={compact} isolated={isolated} />;
 }
 
 function isOnlyMermaidBlockChild(children: React.ReactNode): boolean {
@@ -174,8 +182,9 @@ function handleAnchorClick(
 }
 
 function useFullComponents(
-  resolveImage?: MarkdownProps['resolveImage'],
-  onOpenLink?: MarkdownProps['onOpenLink']
+  resolveImage: MarkdownProps['resolveImage'],
+  onOpenLink: MarkdownProps['onOpenLink'],
+  isolateMermaid: boolean
 ): Components {
   return React.useMemo(
     () => ({
@@ -190,7 +199,7 @@ function useFullComponents(
       ol: ({ children }: WithChildren) => <ol className={styles.orderedListFull}>{children}</ol>,
       li: ({ children }: WithChildren) => <li className={styles.listItem}>{children}</li>,
       code: ({ children, className }: WithChildrenAndClass) => {
-        const mermaidBlock = renderMermaidCodeBlock(children, className);
+        const mermaidBlock = renderMermaidCodeBlock(children, className, false, isolateMermaid);
         if (mermaidBlock) return mermaidBlock;
 
         const { code, isBlock, language } = getCodeBlock(children, className);
@@ -272,11 +281,14 @@ function useFullComponents(
         />
       ),
     }),
-    [resolveImage, onOpenLink]
+    [resolveImage, onOpenLink, isolateMermaid]
   );
 }
 
-function useCompactComponents(onOpenLink?: MarkdownProps['onOpenLink']): Components {
+function useCompactComponents(
+  onOpenLink: MarkdownProps['onOpenLink'],
+  isolateMermaid: boolean
+): Components {
   return React.useMemo(
     () => ({
       h1: ({ children }: WithChildren) => <h2 className={styles.h1Compact}>{children}</h2>,
@@ -289,7 +301,7 @@ function useCompactComponents(onOpenLink?: MarkdownProps['onOpenLink']): Compone
       ol: ({ children }: WithChildren) => <ol className={styles.orderedListCompact}>{children}</ol>,
       li: ({ children }: WithChildren) => <li className={styles.listItem}>{children}</li>,
       code: ({ children, className }: WithChildrenAndClass) => {
-        const mermaidBlock = renderMermaidCodeBlock(children, className, true);
+        const mermaidBlock = renderMermaidCodeBlock(children, className, true, isolateMermaid);
         if (mermaidBlock) return mermaidBlock;
 
         const { isBlock } = getCodeBlock(children, className);
@@ -342,7 +354,7 @@ function useCompactComponents(onOpenLink?: MarkdownProps['onOpenLink']): Compone
         />
       ),
     }),
-    [onOpenLink]
+    [onOpenLink, isolateMermaid]
   );
 }
 
@@ -359,22 +371,26 @@ export function Markdown({
   variant = 'full',
   className,
   allowHtml = variant === 'full',
+  allowImages = true,
+  isolateMermaid = false,
+  decorativeBorders = true,
   resolveImage,
   onOpenLink,
 }: MarkdownProps) {
-  const fullComponents = useFullComponents(resolveImage, onOpenLink);
-  const compactComponents = useCompactComponents(onOpenLink);
+  const fullComponents = useFullComponents(resolveImage, onOpenLink, isolateMermaid);
+  const compactComponents = useCompactComponents(onOpenLink, isolateMermaid);
 
   const components = variant === 'full' ? fullComponents : compactComponents;
   const rehypePlugins = allowHtml ? FULL_REHYPE_PLUGINS : COMPACT_REHYPE_PLUGINS;
   const normalizedContent = React.useMemo(() => normalizeLatexDelimiters(content), [content]);
 
   return (
-    <div className={className}>
+    <div className={cx(className, !decorativeBorders && styles.borderless)}>
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={rehypePlugins}
         components={components}
+        allowElement={allowImages ? undefined : withoutImages}
       >
         {normalizedContent}
       </ReactMarkdown>

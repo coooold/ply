@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { conversationEvents } from '@core/features/conversations/api/node/conversation-events';
 import type { ConversationRemovalBroker } from '@core/features/conversations/api/node/operations/conversation-removal';
 import {
@@ -11,7 +11,7 @@ import { conversationWireEvents } from './event-host';
 import { removeConversationOrTombstone } from './remove-conversation';
 
 /**
- * User-initiated conversation deletion, task-scoped (conversation spec §4.3 as amended
+ * User-initiated conversation deletion, owner-scoped (conversation spec §4.3 as amended
  * for the reconcile sweep): a reachable host removes in the foreground — killing any
  * live session is part of the verb, then the index row deletes — and an unreachable
  * host gets a durable deletion tombstone swept on reconnect (ADR 0006).
@@ -20,7 +20,7 @@ export async function deleteConversation(
   db: AppDb,
   runtimes: ConversationRemovalBroker,
   projectId: string,
-  taskId: string,
+  taskId: string | null,
   conversationId: string
 ): Promise<void> {
   const [convRow] = await db
@@ -34,7 +34,13 @@ export async function deleteConversation(
       and(
         eq(conversations.id, conversationId),
         eq(conversations.projectId, projectId),
-        eq(conversations.taskId, taskId),
+        taskId === null
+          ? and(
+              isNull(conversations.taskId),
+              eq(conversations.type, 'acp'),
+              isNull(conversations.deletionTombstone)
+            )
+          : eq(conversations.taskId, taskId),
         liveConversations()
       )
     )
@@ -46,5 +52,5 @@ export async function deleteConversation(
 
   conversationEvents._emit('conversation:deleted', conversationId);
   conversationWireEvents.emit(undefined, { type: 'deleted', conversationId, projectId, taskId });
-  appDbPokes.conversations.poke({ projectId, taskId });
+  appDbPokes.conversations.poke({ projectId, taskId: taskId ?? undefined });
 }

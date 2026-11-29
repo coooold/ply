@@ -1,23 +1,29 @@
-import { ToggleGroup } from '@ply/ui/react/primitives';
+import { Button, ToggleGroup } from '@ply/ui/react/primitives';
+import { Save } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
-import { useWorkspace } from '@core/features/workbench/api/browser/task-composition-context';
 import { relativeToWorkspace } from '@core/features/workspaces/api/browser/workspace-path';
+import { useEditorContext } from './editor-provider';
 
 interface FileContentToolbarProps {
   tab: FileTabResource;
   canToggle: boolean;
+  editable: boolean;
+  workspacePath?: string;
 }
 
 /** Top bar shown on every file tab: file path on the left, Raw/Preview tabs on the right. */
 export const FileContentToolbar = observer(function FileContentToolbar({
   tab,
   canToggle,
+  editable,
+  workspacePath,
 }: FileContentToolbarProps) {
-  const workspace = useWorkspace();
-  const displayPath = tab.inWorkspace
-    ? relativeToWorkspace(workspace.path, tab.path)
-    : tab.displayPath;
+  const { canSave, saveActiveFile } = useEditorContext();
+  const displayPath =
+    tab.inWorkspace && workspacePath
+      ? relativeToWorkspace(workspacePath, tab.path)
+      : tab.displayPath;
   return (
     <div className="flex h-[41px] shrink-0 items-center justify-between gap-2 border-b border-border bg-(--em-surface) px-2">
       <span
@@ -26,6 +32,12 @@ export const FileContentToolbar = observer(function FileContentToolbar({
       >
         {displayPath}
       </span>
+      {editable && (
+        <Button variant="ghost" size="sm" disabled={!canSave} onClick={saveActiveFile}>
+          <Save aria-hidden="true" className="size-3.5" />
+          保存
+        </Button>
+      )}
       {canToggle && (
         <ToggleGroup.Root
           multiple={false}

@@ -96,6 +96,33 @@ it.each(['claude', 'codex'] as const)(
         hostIsReachable: () => true,
       });
 
+      async function createAndAttachProjectRoot(projectId: string): Promise<void> {
+        const conversationId = `root-conversation-${projectId}-${agent}`;
+        await expect(
+          controller.call('createConversation', {
+            id: conversationId,
+            projectId,
+            taskId: null,
+            provider: agent,
+            title: 'Project chat',
+          })
+        ).resolves.toMatchObject({ success: true, data: { taskId: null } });
+        expect(fixture.sqlite.prepare('SELECT count(*) FROM tasks').pluck().get()).toBe(0);
+        await expect(
+          controller.call('getProjectRootConversations', { projectId })
+        ).resolves.toMatchObject([{ id: conversationId, taskId: null }]);
+        await expect(controller.call('acp.attach', { conversationId })).resolves.toEqual(
+          ok({ sessionId: null })
+        );
+        expect(attach).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            cwd: directory,
+            env: { EMDASH_ROOT_PATH: directory },
+          }),
+          {}
+        );
+      }
+
       async function createAndAttachTask(projectId: string): Promise<void> {
         const taskId = `${projectId}-${agent}`;
         const conversationId = `conversation-${taskId}`;
@@ -129,8 +156,9 @@ it.each(['claude', 'codex'] as const)(
         );
       }
 
+      await createAndAttachProjectRoot('project');
       await createAndAttachTask('project');
-      expect(attach).toHaveBeenCalledTimes(1);
+      expect(attach).toHaveBeenCalledTimes(2);
 
       const deleted = await deleteProject(
         {
@@ -172,8 +200,9 @@ it.each(['claude', 'codex'] as const)(
         }).success
       ).toBe(true);
       provider.project.id = 'replacement-project';
+      await createAndAttachProjectRoot('replacement-project');
       await createAndAttachTask('replacement-project');
-      expect(attach).toHaveBeenCalledTimes(2);
+      expect(attach).toHaveBeenCalledTimes(4);
     } finally {
       await wire.dispose();
       runtime.dispose();

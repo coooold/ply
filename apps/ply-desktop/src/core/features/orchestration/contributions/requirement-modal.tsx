@@ -3,7 +3,7 @@ import { Button, Combobox, Dialog, Input, Label, Textarea, toast } from '@ply/ui
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   asAvailableProject,
   getProjectManagerStore,
@@ -18,6 +18,11 @@ import { defineModal } from '@core/primitives/modals/react';
 import { useCloseGuard } from '@core/primitives/modals/react/use-close-guard';
 import { getOrchestrationClient, type OrchestrationClient } from '../api/client';
 import {
+  DEFAULT_WORKBENCH_TEMPLATE_ID,
+  isSimpleWorkbenchTemplate,
+  isV2RequirementWorkbenchTemplate,
+} from '../api/workbench-contract';
+import {
   useWorkbenchTemplates,
   workbenchRequirementsKey,
 } from './browser/use-workbench-requirements';
@@ -27,6 +32,8 @@ type Preview = {
   input: Omit<CreateInput, 'id'>;
   projectLabels: ReadonlyMap<string, string>;
   templateLabel: string;
+  simple: boolean;
+  requirementV2: boolean;
 };
 type Draft = {
   sourceBranch?: GitBranchRef;
@@ -80,10 +87,12 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
   const [prepareError, setPrepareError] = useState<string>();
   const [preview, setPreview] = useState<Preview>();
   const [creating, setCreating] = useState(false);
+  const sourceHintId = useId();
   const request = useRef<AbortController | undefined>(undefined);
   const previewTitle = useRef<HTMLHeadingElement>(null);
   const submission = useRef<CreateInput | undefined>(undefined);
   const createPending = useRef(false);
+  const hasPreview = preview !== undefined;
   useCloseGuard(creating);
   useEffect(
     () => () => {
@@ -93,8 +102,8 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
     []
   );
   useEffect(() => {
-    if (preview) previewTitle.current?.focus();
-  }, [preview]);
+    if (hasPreview) previewTitle.current?.focus();
+  }, [hasPreview]);
 
   const candidates = Array.from(getProjectManagerStore().projects.values()).flatMap((store) => {
     const project = projectData(store);
@@ -109,7 +118,7 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
         : !context || context.host.liveAction.kind !== 'enabled'
           ? '项目当前不可用'
           : !project.repositoryWorkspaceId
-            ? '普通目录不能参与需求'
+            ? '普通目录不能参与工作流'
             : git?.loading
               ? '正在读取 Git 基线'
               : !git?.branches.length
@@ -142,7 +151,10 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
     ? templates.find(
         (item) => item.id === requestedTemplate.id && item.version === requestedTemplate.version
       )
-    : templates[0];
+    : (templates.find((item) => item.id === DEFAULT_WORKBENCH_TEMPLATE_ID) ?? templates[0]);
+  const simple = template !== undefined && isSimpleWorkbenchTemplate(template.definition);
+  const requirementV2 =
+    template !== undefined && isV2RequirementWorkbenchTemplate(template.definition);
   const selected = candidates.filter((candidate) => candidate.draft !== undefined);
   const selectedBlocked = selected.find((candidate) => candidate.blocked);
   const disabledReason = !candidates.length
@@ -193,7 +205,15 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
       const client = await getOrchestrationClient();
       if (controller.signal.aborted) return;
       const generated = await client.workbenchPrepare(
-        { content: content.trim(), projects },
+        {
+          content: requirementV2 ? content : content.trim(),
+          projects,
+          ...(simple
+            ? { mode: 'simple' as const }
+            : requirementV2
+              ? { mode: 'requirement-v2' as const }
+              : {}),
+        },
         { signal: controller.signal }
       );
       if (controller.signal.aborted) return;
@@ -201,6 +221,8 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
         generated.projects.map((project) => [project.projectId, project])
       );
       setPreview({
+        simple,
+        requirementV2,
         projectLabels: new Map(selected.map(({ id, label }) => [id, label])),
         templateLabel: `${template.title} · v${template.version}`,
         input: {
@@ -209,7 +231,7 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
           goal: generated.goal,
           projects: projects.map((project) => {
             const verified = generatedByProject.get(project.projectId);
-            if (!verified) throw new Error('未生成所有参与项目的需求集成分支。');
+            if (!verified) throw new Error('未生成所有参与项目的集成分支。');
             const targetBranch = selected.find(({ id }) => id === project.projectId)?.defaultTarget;
             return {
               ...project,
@@ -239,19 +261,30 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
     preview.input.projects.some(
       ({ projectId, targetBranch }) => !(drafts[projectId]?.targetBranch ?? targetBranch)?.trim()
     );
+  const missingMetadata =
+    preview?.requirementV2 &&
+    (!preview.input.title.trim() ||
+      preview.input.projects.some(({ integrationBranch }) => !integrationBranch.trim()));
+
+  function updatePreview(update: (input: Preview['input']) => Preview['input']) {
+    submission.current = undefined;
+    setPreview((current) => current && { ...current, input: update(current.input) });
+  }
 
   async function create() {
-    if (!preview || missingTarget || createPending.current) return;
+    if (!preview || missingTarget || missingMetadata || createPending.current) return;
     createPending.current = true;
     setCreating(true);
     try {
       submission.current ??= {
         ...preview.input,
+        title: preview.input.title.trim(),
         id: crypto.randomUUID(),
         projects: preview.input.projects.map((project) => {
           const draft = drafts[project.projectId];
           return {
             ...project,
+            integrationBranch: project.integrationBranch.trim(),
             ...(preview.input.strategy === 'mainline'
               ? { targetBranch: (draft?.targetBranch ?? project.targetBranch)?.trim() }
               : {}),
@@ -269,9 +302,11 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
       await (await getOrchestrationClient()).workbenchCreate(submission.current);
       void queries.invalidateQueries({ queryKey: workbenchRequirementsKey });
       complete();
-      toast.success('需求已新增', { description: '可在侧边栏的「进行中」查看。' });
+      toast.success(preview.simple ? '简化流程已创建' : '需求已新增', {
+        description: '可在侧边栏的「进行中」查看。',
+      });
     } catch (cause) {
-      toast.error('创建需求失败', {
+      toast.error(preview.simple ? '创建简化流程失败' : '创建需求失败', {
         description: cause instanceof Error ? cause.message : String(cause),
       });
     } finally {
@@ -285,18 +320,49 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
       <>
         <Dialog.Header showCloseButton={!creating}>
           <Dialog.Title ref={previewTitle} tabIndex={-1} className="outline-none">
-            需求预览
+            {preview.simple ? '简化流程预览' : '需求预览'}
           </Dialog.Title>
         </Dialog.Header>
         <Dialog.Body>
           <div className="flex flex-col gap-4">
             <dl className="grid gap-3 text-sm">
               <div className="grid gap-1">
-                <dt className="text-foreground-muted">需求名称</dt>
-                <dd className="font-medium break-words">{preview.input.title}</dd>
+                <dt className="text-foreground-muted">
+                  {preview.simple ? '任务名称' : '需求名称'}
+                </dt>
+                <dd className="font-medium break-words">
+                  {preview.requirementV2 ? (
+                    <Input
+                      aria-label="需求名称"
+                      className={fieldClass}
+                      maxLength={255}
+                      value={preview.input.title}
+                      disabled={creating}
+                      onChange={(event) => {
+                        const title = event.currentTarget.value;
+                        updatePreview((input) => ({ ...input, title }));
+                      }}
+                    />
+                  ) : (
+                    preview.input.title
+                  )}
+                </dd>
               </div>
+              {preview.requirementV2 && (
+                <div className="grid min-w-0 gap-1">
+                  <dt className="text-foreground-muted">原始需求输入</dt>
+                  <dd className="max-h-36 overflow-auto break-all whitespace-pre-wrap">
+                    {preview.input.content}
+                  </dd>
+                  <dd className="text-xs text-foreground-muted">
+                    保存时保留原文。确认创建后，需求分析将自动生成首稿。
+                  </dd>
+                </div>
+              )}
               <div className="grid gap-1">
-                <dt className="text-foreground-muted">需求目标简述</dt>
+                <dt className="text-foreground-muted">
+                  {preview.simple ? '开发目标' : '需求目标简述'}
+                </dt>
                 <dd className="break-words whitespace-pre-wrap">{preview.input.goal}</dd>
               </div>
             </dl>
@@ -329,9 +395,31 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
                             </code>
                           )}
                         </dd>
-                        <dt className="text-foreground-muted">需求集成分支</dt>
+                        <dt className="text-foreground-muted">
+                          {preview.simple ? '集成分支' : '需求集成分支'}
+                        </dt>
                         <dd className="break-all">
-                          <code>{integrationBranch}</code>
+                          {preview.requirementV2 ? (
+                            <Input
+                              aria-label={label + '的需求集成分支'}
+                              className={fieldClass}
+                              maxLength={255}
+                              value={integrationBranch}
+                              onChange={(event) => {
+                                const branch = event.currentTarget.value;
+                                updatePreview((input) => ({
+                                  ...input,
+                                  projects: input.projects.map((project) =>
+                                    project.projectId === projectId
+                                      ? { ...project, integrationBranch: branch }
+                                      : project
+                                  ),
+                                }));
+                              }}
+                            />
+                          ) : (
+                            <code>{integrationBranch}</code>
+                          )}
                         </dd>
                       </dl>
                       {preview.input.strategy === 'mainline' && (
@@ -397,7 +485,7 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
           <ConfirmButton
             variant="primary"
             size="sm"
-            disabled={creating || missingTarget}
+            disabled={creating || missingTarget || missingMetadata}
             onClick={() => void create()}
           >
             {creating ? '创建中…' : '确认创建'}
@@ -410,14 +498,15 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
   return (
     <>
       <Dialog.Header>
-        <Dialog.Title>新增需求</Dialog.Title>
+        <Dialog.Title>{simple ? '新建简化流程' : '新增需求'}</Dialog.Title>
       </Dialog.Header>
       <Dialog.Body>
         <fieldset disabled={preparing} className="flex min-w-0 flex-col gap-4">
           <label className="grid gap-1 text-sm">
-            需求内容
+            {simple ? '开发目标' : '需求内容'}
             <Textarea
               autoFocus
+              aria-describedby={requirementV2 ? sourceHintId : undefined}
               rows={4}
               className={fieldClass}
               value={content}
@@ -426,9 +515,18 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
                 setContent(event.target.value);
                 setPrepareError(undefined);
               }}
-              placeholder="填写需求思路，或粘贴完整的需求文档链接"
+              placeholder={
+                simple
+                  ? '填写这次要完成的改动，首行作为任务名称'
+                  : '填写需求思路，或粘贴完整的需求文档链接'
+              }
             />
           </label>
+          {requirementV2 && (
+            <p id={sourceHintId} className="-mt-2 text-xs text-foreground-muted">
+              可读取无需登录的公开文档链接；需要登录或无法访问的文档，请粘贴正文。
+            </p>
+          )}
           <fieldset className="flex min-w-0 flex-col gap-3">
             <legend className="mb-2 text-sm font-medium">参与项目</legend>
             {candidates.map(({ id, label, draft, blocked, sourceBranch, baseline }) => (
@@ -523,17 +621,21 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
             )}
           </fieldset>
           <p className="text-xs text-foreground-muted">
-            提交后，Agent 会生成需求名称、目标简述和集成分支。确认预览前不会创建需求或工作树。
+            {simple
+              ? '跳过需求分析，直接进入开发、测试和归档。确认预览前不会创建任务或工作树。'
+              : requirementV2
+                ? '提交后，只读 Agent 会生成需求名称、目标简述和集成分支。确认创建后，自动生成首份需求文档。'
+                : '提交后，Agent 会生成需求名称、目标简述和集成分支。确认预览前不会创建需求或工作树。'}
           </p>
         </fieldset>
         {preparing && (
           <p role="status" className="mt-2 text-xs text-foreground-muted">
-            Agent 正在整理需求内容…
+            {simple ? '正在校验 Git 基线并生成集成分支…' : 'Agent 正在整理需求内容…'}
           </p>
         )}
         {prepareError && (
           <p role="alert" className="mt-2 text-sm">
-            生成需求预览失败：{prepareError}
+            {simple ? '生成流程预览失败' : '生成需求预览失败'}：{prepareError}
           </p>
         )}
         {disabledReason && (
@@ -561,7 +663,7 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
           title={disabledReason}
           onClick={() => void prepare()}
         >
-          {preparing ? '生成预览中…' : '提交需求'}
+          {preparing ? '生成预览中…' : simple ? '预览流程' : '提交需求'}
         </ConfirmButton>
       </Dialog.Footer>
     </>

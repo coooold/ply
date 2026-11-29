@@ -5,7 +5,10 @@ import {
   type AgentStatus,
   type AgentStatusSignal,
 } from '@core/primitives/agents/api';
-import type { ConversationEvent } from '@core/primitives/conversations/api';
+import {
+  isProjectRootConversation,
+  type ConversationEvent,
+} from '@core/primitives/conversations/api';
 import { HookCore, type Hookable } from '@core/primitives/hooks/api/hookable';
 import { conversations } from '@core/services/app-db/node/schema';
 import { getAppDb } from '@main/db/instance';
@@ -22,7 +25,7 @@ export type ApplyAgentStatusSignalOptions = {
 
 type ConversationContext = {
   projectId: string;
-  taskId: string;
+  taskId: string | null;
   providerId: string | null;
 };
 
@@ -39,6 +42,9 @@ function conversationContextSelection() {
     projectId: conversations.projectId,
     taskId: conversations.taskId,
     providerId: conversations.provider,
+    type: conversations.type,
+    untrackedAt: conversations.untrackedAt,
+    deletionTombstone: conversations.deletionTombstone,
   };
 }
 
@@ -104,8 +110,9 @@ export class AgentStatusService implements Hookable<AgentStatusServiceHooks> {
           agentStatusSeen: conversations.agentStatusSeen,
         });
       if (!row) return;
-      // Unlinked mirror rows have no task surface to notify.
-      if (row.projectId === null || row.taskId === null) return;
+      // An unlinked host observation has no desktop conversation surface.
+      if (row.projectId === null || (row.taskId === null && !isProjectRootConversation(row)))
+        return;
 
       context = { projectId: row.projectId, taskId: row.taskId, providerId: row.providerId };
       publishConversationEvent({
@@ -127,7 +134,7 @@ export class AgentStatusService implements Hookable<AgentStatusServiceHooks> {
       context = { projectId: row.projectId, taskId: row.taskId, providerId: row.providerId };
     }
 
-    if (deliver) {
+    if (deliver && context.taskId !== null) {
       this.hooks.callHookBackground('agent:event', {
         ...signal,
         providerId: signal.providerId ?? context.providerId ?? undefined,
@@ -149,7 +156,7 @@ export class AgentStatusService implements Hookable<AgentStatusServiceHooks> {
       )
       .returning(conversationContextSelection());
     if (!row) return;
-    if (row.projectId === null || row.taskId === null) return;
+    if (row.projectId === null || (row.taskId === null && !isProjectRootConversation(row))) return;
 
     publishConversationEvent({
       type: 'agent-status-changed',

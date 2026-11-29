@@ -1,5 +1,4 @@
 import { PageLayout, SettingsSection } from '@ply/ui/react/patterns';
-import { GlobalWorkflowTemplateSettings } from '@core/features/orchestration/contributions/browser/global-workflow-template-settings';
 import NotificationSettingsCard from '../components/NotificationSettingsCard';
 import {
   AutoGenerateTaskNamesRow,
@@ -26,9 +25,6 @@ export function GeneralSettingsPage() {
         <DeleteBranchByDefaultRow />
         <PreserveTaskNameCapitalizationRow />
         <EnableTmuxRow />
-      </SettingsSection>
-      <SettingsSection title="工作流模板" bare>
-        <GlobalWorkflowTemplateSettings />
       </SettingsSection>
     </div>
   );

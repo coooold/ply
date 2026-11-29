@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executeCopyArtifacts } from './copy-artifacts';
 import { createRegistryGitContext } from './git-context';
 
@@ -39,7 +39,10 @@ describe('executeCopyArtifacts', () => {
     await fs.mkdir(repoPath, { recursive: true });
     git(repoPath, 'init', '--initial-branch=main');
     await fs.writeFile(path.join(repoPath, 'README.md'), '# repo\n');
-    await fs.writeFile(path.join(repoPath, '.gitignore'), 'node_modules/\ndist/\n.env*\n*.log\n');
+    await fs.writeFile(
+      path.join(repoPath, '.gitignore'),
+      'node_modules/\ndist/\n/vendor/\n.env*\n*.log\n'
+    );
     git(repoPath, 'add', '.');
     git(repoPath, 'commit', '-m', 'initial');
 
@@ -93,6 +96,42 @@ describe('executeCopyArtifacts', () => {
     expect(outcome).toEqual({ status: 'skipped', reason: 'No preservePatterns configured' });
     await expect(fs.access(path.join(worktreePath, '.env'))).rejects.toThrow();
   });
+
+  it.skipIf(process.platform !== 'darwin')(
+    'uses macOS system cp to preserve an independent vendor directory even with cp on PATH',
+    async () => {
+      const dependency = path.join('vendor', 'dep', 'source.go');
+      const source = path.join(repoPath, dependency);
+      const destination = path.join(worktreePath, dependency);
+      await fs.mkdir(path.dirname(source), { recursive: true });
+      await fs.writeFile(source, 'package dep\n');
+      await expect(fs.access(destination)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const bin = path.join(root, 'bin');
+      await fs.mkdir(bin);
+      // Simulates a PATH-first cp that does not accept the macOS clone flags.
+      await fs.writeFile(path.join(bin, 'cp'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      vi.stubEnv('PATH', [bin, process.env.PATH].join(path.delimiter));
+      try {
+        expect(
+          await executeCopyArtifacts({
+            git: gitContext,
+            repositoryPath: repoPath,
+            worktreePath,
+            preservePatterns: ['vendor'],
+          })
+        ).toEqual({ status: 'succeeded', engine: 'cow', entries: 1, warnings: [] });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      expect(await fs.readFile(destination, 'utf8')).toBe('package dep\n');
+      expect((await fs.stat(destination)).ino).not.toBe((await fs.stat(source)).ino);
+      await fs.writeFile(destination, 'package changed\n');
+      expect(await fs.readFile(source, 'utf8')).toBe('package dep\n');
+      expect(git(worktreePath, 'status', '--porcelain')).toBe('');
+    }
+  );
 
   it('never copies over tracked or merely-untracked files (check-ignore filter)', async () => {
     await fs.writeFile(path.join(repoPath, 'README.md'), '# diverged in source\n');

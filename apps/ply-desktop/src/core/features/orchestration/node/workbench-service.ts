@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { KeyedMutex } from '@ply/shared/concurrency';
 import { z } from 'zod';
 import type { AppDb } from '@core/services/app-db/node/db';
@@ -9,9 +10,17 @@ import {
   lockTemplate,
   templateSchema,
   validateInitialTemplate,
+  type LockedTemplate,
 } from '../api/plugins/graph';
+import { configureTemplatePlugins, type PluginTextSettings } from '../api/plugins/plugin-settings';
 import type { Json, Ref } from '../api/plugins/protocol';
-import { requirementBriefSchema } from '../api/plugins/schemas';
+import {
+  REQUIREMENT_ANALYSIS_DRAFT_KIND,
+  requirementBriefSchema,
+  testPlanSchema,
+} from '../api/plugins/schemas';
+import { bindSimpleWorkflow, createSimpleTemplate } from '../api/plugins/simple-workflow';
+import { DEFAULT_WORKBENCH_TEMPLATE_ID } from '../api/workbench-contract';
 import type {
   WorkbenchAction,
   WorkbenchCreate,
@@ -25,12 +34,17 @@ import {
   currentWorkflowArchive,
   selectedWorkflowDelivery,
   workflowActionsFor,
+  workflowAvailability,
   type WorkflowState,
 } from '../api/workflow-state';
+import {
+  REQUIREMENT_ANALYSIS_VERSION,
+  requirementAnalysisManifest,
+} from '../plugins/builtin/requirements/manifest';
 import { retainCommit } from './delivery/git-retention';
 import type { createWorkbenchRollbackService } from './delivery/workbench-rollback-service';
 import { createWorkflowActions } from './engine/actions';
-import { createWorkflowState, type EngineHost } from './engine/engine';
+import { createWorkflowState, WorkflowError, type EngineHost } from './engine/engine';
 import type { TranscriptPage } from './host/attempt-transcript';
 import type { AttemptWorkspace } from './host/jobs';
 import { bindWorkbenchProjects, type LoadWorkbenchProject } from './workbench-bindings';
@@ -40,7 +54,6 @@ import {
   type WorkbenchRequirement,
 } from './workbench-repository';
 
-const DEFAULT_ID = 'ply.delivery';
 type Record = WorkbenchRequirement<WorkflowState>;
 const createLock = new KeyedMutex();
 
@@ -51,7 +64,15 @@ function lifecycleStatus(record: Record): WorkbenchRequirementStatus {
     if (nodes.length && nodes.every((node) => node.status === 'completed')) return 'archived';
     return nodes.some((node) => node.status !== 'pending') ? 'in-progress' : 'not-started';
   }
-  if (currentWorkflowArchive(record.state)) return 'archived';
+  // A signed archive stays in history while the owner works on a new document revision.
+  if (
+    currentWorkflowArchive(record.state) &&
+    !Object.values(record.state.active).some((id) => {
+      const attempt = record.state.attempts.find((entry) => entry.id === id);
+      return attempt?.revision && !['delivered', 'cancelled'].includes(attempt.status);
+    })
+  )
+    return 'archived';
   return record.state.attempts.length ? 'in-progress' : 'not-started';
 }
 
@@ -68,7 +89,9 @@ export function createWorkbenchService(
   afterAcceptance?: (id: string) => Promise<void>,
   exportArchive?: (id: string) => Promise<string> | string,
   rollbackService?: ReturnType<typeof createWorkbenchRollbackService>,
-  isPluginEnabled: (id: string) => boolean = () => true
+  isPluginEnabled: (id: string) => boolean = () => true,
+  readPluginSettings: () => PluginTextSettings = () => ({}),
+  requirementDocumentSaveError?: (id: string) => string | undefined
 ) {
   const repo = createWorkbenchRepository<WorkflowState, Json>(db);
   const registry = createBuiltinRegistry();
@@ -93,23 +116,50 @@ export function createWorkbenchService(
     }
   }
   function seedTemplates() {
-    if (!repo.getTemplate(DEFAULT_ID))
-      repo.publishTemplate({
-        id: DEFAULT_ID,
-        title: '多项目需求交付',
-        definition: z.json().parse({
-          ...createDefaultTemplate(),
-          id: DEFAULT_ID,
-          version: '1',
-          title: '多项目需求交付',
-        }),
-      });
+    // Publish upgrades as separate versions; existing requirements continue to
+    // resolve their exact template and plug-in version. Never modify a user's
+    // published template even when it shares the built-in template ID.
+    const fullDefaults = { id: DEFAULT_WORKBENCH_TEMPLATE_ID, title: '多项目需求交付' };
+    const previousFull = {
+      ...createDefaultTemplate('independent', { legacyRequirements: true }),
+      ...fullDefaults,
+      version: '1',
+    };
+    const currentFull = repo.getTemplate(fullDefaults.id);
+    const upgradeFull =
+      currentFull?.version === 1 &&
+      currentFull.title === previousFull.title &&
+      isDeepStrictEqual(currentFull.definition, previousFull);
+    const defaults = [
+      {
+        ...createDefaultTemplate(),
+        ...fullDefaults,
+        version: upgradeFull ? '2' : '1',
+      },
+      createSimpleTemplate(),
+    ];
+    for (const template of defaults) {
+      const upgrade = template.id === fullDefaults.id && upgradeFull;
+      if (!repo.getTemplate(template.id) || upgrade) {
+        validateInitialTemplate(registry, template);
+        repo.publishTemplate({
+          id: template.id,
+          title: template.title,
+          definition: z.json().parse(template),
+          ...(upgrade && { expectedVersion: 1 }),
+        });
+      }
+    }
   }
   function summary(record: Record): WorkbenchSummary {
     const legacy = record.kind === 'legacy';
     const status = lifecycleStatus(record);
-    let stage = legacy ? '兼容工作流' : '尚未开始';
-    let nextAction = legacy ? '查看原工作流' : '开始需求分析';
+    let stage = legacy ? '历史编排' : '尚未开始';
+    let nextAction = legacy
+      ? '查看历史记录'
+      : record.state.template.workflow === 'simple'
+        ? '开始开发'
+        : '开始需求分析';
     if (status === 'archived') {
       stage = '已归档';
       nextAction = legacy ? '查看历史交付' : '查看归档报告';
@@ -130,6 +180,7 @@ export function createWorkbenchService(
         const plugin = registry.get(node.type, node.version);
         const done =
           node.type !== 'ply.archive' &&
+          !(attempt?.revision && !['delivered', 'cancelled'].includes(attempt.status)) &&
           delivery?.check === 'pass' &&
           !state.reviews.some((item) => item.nodeId === node.id) &&
           !state.decisions.some(
@@ -153,7 +204,10 @@ export function createWorkbenchService(
                   : delivery?.check === 'needs-work'
                     ? '查看报告并退修'
                     : actions[node.id]?.decide
-                      ? '签收或退回本版交付'
+                      ? node.type === requirementAnalysisManifest.type &&
+                        node.version === REQUIREMENT_ANALYSIS_VERSION
+                        ? '确认需求验收'
+                        : '签收或退回本版交付'
                       : (attempt?.failure?.message ?? '查看工作流')));
         break;
       }
@@ -211,6 +265,7 @@ export function createWorkbenchService(
         ]) ?? []
       ),
       nativeTaskByNode,
+      requirementDocumentSaveError: requirementDocumentSaveError?.(record.id),
       rollbackStatus: rollbackService
         ? await rollbackService.read(record.id)
         : { version: 1, attempts: [], cleanup: [], reverts: [] },
@@ -227,6 +282,47 @@ export function createWorkbenchService(
   function notify(record: Record) {
     for (const { projectId } of record.projects) notifyRequirementsChanged(projectId);
   }
+
+  function initialAnalysisNode(state: WorkflowState) {
+    if (state.template.workflow === 'simple' || state.attempts.length) return;
+    // Follow the locked plan input, rather than assuming a built-in node ID or display order.
+    const requirementInput = state.template.nodes.find(
+      ({ type }) => type === 'ply.development-plan'
+    )?.inputs.requirements?.[0];
+    if (requirementInput?.kind !== 'output') return;
+    const node = state.template.nodes.find(({ id }) => id === requirementInput.nodeId);
+    if (
+      !node ||
+      node.type !== requirementAnalysisManifest.type ||
+      node.version !== REQUIREMENT_ANALYSIS_VERSION ||
+      !workflowAvailability(state, node.id, true, isPluginEnabled(node.type)).start
+    )
+      return;
+    return node;
+  }
+
+  async function startInitialAnalysis(record: Record) {
+    if (!runner || !record.state?.initialAnalysisRequested) return record;
+    const node = initialAnalysisNode(record.state);
+    if (!node) return record;
+    try {
+      return await runner.run(record, { kind: 'start', nodeId: node.id });
+    } catch (error) {
+      // Creating a requirement is still allowed if the plugin is disabled during setup.
+      if (error instanceof WorkflowError) {
+        const latest = required(record.id);
+        if (
+          error.code === 'PLUGIN_DISABLED' ||
+          (error.code === 'NOT_READY' &&
+            latest.state?.attempts.some((item) => item.nodeId === node.id))
+        )
+          return latest;
+      }
+      throw error;
+    } finally {
+      notify(record);
+    }
+  }
   function seed(
     requirementId: string,
     title: string,
@@ -235,8 +331,53 @@ export function createWorkbenchService(
     definition: Json,
     version: number,
     strategy: 'branch' | 'mainline',
-    content?: string
+    content?: string,
+    previous?: LockedTemplate
   ) {
+    const repositories = projects.map((item) => item.repositoryId);
+    const template = templateSchema.parse(definition);
+    const configured = {
+      ...template,
+      version: String(version),
+      deliveryStrategy: strategy === 'branch' ? ('independent' as const) : ('merge-main' as const),
+    };
+    validateInitialTemplate(registry, configured);
+    const pluginSettings = previous ? {} : readPluginSettings();
+    if (configured.workflow === 'simple') {
+      const plan = testPlanSchema.parse({
+        scenarios: [
+          {
+            id: 'delivery-test',
+            title: '开发结果实测',
+            scope: 'bundle',
+            method: 'manual',
+            repositoryIds: repositories,
+            steps: ['在要交付的固定提交上按开发说明运行相关测试，记录测试方法和结果。'],
+            expected: '改动符合开发说明，相关测试通过。',
+            taskIds: [],
+          },
+        ],
+      });
+      const ref: Ref = {
+        kind: 'test.plan',
+        schemaVersion: 1,
+        id: requirementId,
+        revision: createHash('sha256').update(JSON.stringify(plan)).digest('hex'),
+      };
+      const graph = lockTemplate(
+        registry,
+        configureTemplatePlugins(
+          registry,
+          bindSimpleWorkflow(configured, projects, goal, ref),
+          pluginSettings,
+          previous
+        ),
+        repositories
+      );
+      const state = createWorkflowState(graph, repositories);
+      state.artifacts.push({ ref, value: plan });
+      return state;
+    }
     const brief = requirementBriefSchema.parse({
       title,
       goal,
@@ -252,15 +393,16 @@ export function createWorkbenchService(
       id: requirementId,
       revision: createHash('sha256').update(JSON.stringify(brief)).digest('hex'),
     };
-    const repositories = projects.map((item) => item.repositoryId);
-    const template = templateSchema.parse(definition);
-    const configured = {
-      ...template,
-      version: String(version),
-      deliveryStrategy: strategy === 'branch' ? ('independent' as const) : ('merge-main' as const),
-    };
-    validateInitialTemplate(registry, configured);
-    const graph = lockTemplate(registry, bindRequirement(configured, ref), repositories);
+    const graph = lockTemplate(
+      registry,
+      configureTemplatePlugins(
+        registry,
+        bindRequirement(configured, ref),
+        pluginSettings,
+        previous
+      ),
+      repositories
+    );
     const state = createWorkflowState(graph, repositories);
     state.artifacts.push({ ref, value: brief });
     return state;
@@ -334,6 +476,9 @@ export function createWorkbenchService(
           record.state &&
           (record.state.dispatchEnabled ||
             record.state.revisions.some((item) => item.kind === 'rollback') ||
+            record.state.artifacts.some(
+              ({ ref }) => ref.kind === REQUIREMENT_ANALYSIS_DRAFT_KIND
+            ) ||
             record.state.decisions.some((item) => item.kind === 'accepted') ||
             record.state.attempts.some((item) =>
               ['running', 'waiting', 'cancelling'].includes(item.status)
@@ -376,7 +521,7 @@ export function createWorkbenchService(
             // A lost acknowledgement may be retried with the same intake UUID.
             if (existing.state?.intakeDigest === digest) {
               await pinBaselines(existing);
-              return summary(existing);
+              return summary(await startInitialAnalysis(existing));
             }
             throw new Error('需求 ID 已被其他提交使用。');
           }
@@ -394,6 +539,7 @@ export function createWorkbenchService(
             request.content
           );
           state.intakeDigest = digest;
+          if (runner && initialAnalysisNode(state)) state.initialAnalysisRequested = true;
           const record = repo.create({
             ...request,
             projects,
@@ -402,7 +548,7 @@ export function createWorkbenchService(
           });
           await pinBaselines(record);
           notify(record);
-          return summary(record);
+          return summary(await startInitialAnalysis(record));
         }),
       workbenchUpdate: ({
         id,
@@ -431,12 +577,16 @@ export function createWorkbenchService(
             template.definition,
             template.version,
             current.strategy === 'independent-branch' ? 'branch' : 'mainline',
-            requirementBriefSchema.parse(
-              current.state.artifacts.find(({ ref }) => ref.kind === 'requirement.brief')?.value
-            ).content
+            current.state.template.workflow === 'simple'
+              ? undefined
+              : requirementBriefSchema.parse(
+                  current.state.artifacts.find(({ ref }) => ref.kind === 'requirement.brief')?.value
+                ).content,
+            current.state.baseTemplate
           );
         }
         if (state && current.state?.intakeDigest) state.intakeDigest = current.state.intakeDigest;
+        if (state && current.state?.initialAnalysisRequested) state.initialAnalysisRequested = true;
         if (!repo.updateDetails(id, revision, { title, goal, ...(state ? { state } : {}) }))
           throw new Error('需求已更新，请刷新后重试。');
         const record = required(id);

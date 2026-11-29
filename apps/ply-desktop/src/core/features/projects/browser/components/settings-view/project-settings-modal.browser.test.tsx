@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type * as ModalApi from '@core/manifests/browser/modal-api';
 import { ModalHostTestProvider } from '@core/primitives/modals/react';
+import type { ProjectSettingsFormProps } from './project-settings-form';
 import { ProjectSettingsModal } from './project-settings-modal';
 
 const mock = vi.hoisted(() => ({
@@ -17,21 +18,23 @@ vi.mock('@core/manifests/browser/modal-api', async (load) => ({
   useOpenModal: () => mock.confirm,
 }));
 
-vi.mock('./settings-panel', () => ({
-  SettingsPanel: ({
-    projectId,
-    onProjectEditState,
-    onOrchestrationEditState,
-  }: {
-    projectId: string;
-    onProjectEditState: (v: 'clean' | 'dirty' | 'saving') => void;
-    onOrchestrationEditState: (v: 'clean' | 'dirty' | 'saving') => void;
-  }) => (
+vi.mock('@core/features/projects/api/browser/stores/project-selectors', () => ({
+  asAvailableProject: (project: unknown) => project,
+  getProjectStore: () => ({}),
+  getProjectSettingsStore: () => ({ domains: {}, configMigrations: [] }),
+}));
+
+vi.mock('@core/features/projects/contributions/browser/project-live-action-guard', () => ({
+  getProjectLiveActionDisabledReason: () => null,
+}));
+
+vi.mock('./project-settings-form', () => ({
+  ProjectSettingsForm: ({ projectId, onEditStateChange }: ProjectSettingsFormProps) => (
     <div>
       <output>{projectId}</output>
-      <button onClick={() => onProjectEditState('dirty')}>edit config</button>
-      <button onClick={() => onOrchestrationEditState('saving')}>save orchestration</button>
-      <button onClick={() => onOrchestrationEditState('clean')}>saved</button>
+      <button onClick={() => onEditStateChange?.('dirty')}>edit config</button>
+      <button onClick={() => onEditStateChange?.('saving')}>save config</button>
+      <button onClick={() => onEditStateChange?.('clean')}>saved</button>
     </div>
   ),
 }));
@@ -77,6 +80,9 @@ const click = (label: string) =>
 it('renders settings for the supplied project and closes a clean form directly', async () => {
   expect(host.querySelector('output')?.textContent).toBe('project-from-header');
   expect(host.querySelector('[data-autofocus]')?.textContent).toBe('项目设置');
+  expect(Array.from(host.querySelectorAll('button'), (button) => button.textContent)).not.toContain(
+    '任务编排'
+  );
   await act(async () => close().click());
   expect(mock.confirm).not.toHaveBeenCalled();
   expect(mock.dismiss).toHaveBeenCalledOnce();
@@ -93,7 +99,7 @@ it('guards passive close and requires confirmation to discard unsaved changes', 
 });
 
 it('blocks dismissal during writes and re-enables it after saving', async () => {
-  await click('save orchestration');
+  await click('save config');
   expect(mock.guard).toHaveBeenLastCalledWith(true);
   expect(close().disabled).toBe(true);
   await click('saved');

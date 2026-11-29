@@ -268,7 +268,7 @@ describe('createConversationsWireController', () => {
           resolve: vi.fn(async () => ({ host: LOCAL_HOST_REF, path: target.workspacePath })),
         },
         getProviderEnv,
-        sessionLaunchContexts: { resolve: resolveLaunchContext },
+        sessionLaunchContexts: { resolve: resolveLaunchContext, resolveProjectRoot: vi.fn() },
         projects: { requireAttached: vi.fn(() => ok({} as never)) },
         hostIsReachable: () => true,
       });
@@ -296,6 +296,112 @@ describe('createConversationsWireController', () => {
         taskId: target.taskId,
         workspaceId: 'workspace-1',
       });
+    }
+  );
+
+  it.each([
+    {
+      description: 'a project-root chat',
+      projectId: target.projectId,
+      workspaceId: 'root-1',
+      path: '/work/root',
+      allowed: true,
+    },
+    {
+      description: 'an orphan',
+      projectId: null,
+      workspaceId: 'root-1',
+      path: '/work/root',
+      allowed: false,
+    },
+    {
+      description: 'a moved root chat',
+      projectId: target.projectId,
+      workspaceId: 'root-1',
+      path: '/previous/location',
+      allowed: false,
+    },
+    {
+      description: 'a deleting project',
+      projectId: target.projectId,
+      workspaceId: null,
+      path: '/work/root',
+      allowed: false,
+    },
+  ])(
+    'resolves the active root and never a task launch context for $description',
+    async ({ projectId, workspaceId, path, allowed }) => {
+      const startSession = vi.fn(async () => ok({ sessionId: 'started' }));
+      const resolve = vi.fn();
+      const resolveProjectRoot = vi.fn(async () =>
+        ok({
+          workspace: {
+            workspaceId: 'root-1',
+            projectId: target.projectId,
+            host: LOCAL_HOST_REF,
+            path: '/work/root',
+          },
+          env: { EMDASH_ROOT_PATH: '/work/root' },
+        })
+      );
+      const db = {
+        select: vi.fn(() => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => (workspaceId ? [{ workspaceId }] : []),
+            }),
+            leftJoin: () => ({
+              where: () => ({
+                limit: async () => [
+                  {
+                    projectId,
+                    taskId: null,
+                    providerId: target.providerId,
+                    sessionId: null,
+                    config: { version: '1', type: 'acp' },
+                    type: 'acp',
+                    workspaceId: null,
+                    workspacePath: path,
+                    location: 'local',
+                    sshConnectionId: null,
+                    deletionTombstone: null,
+                    untrackedAt: null,
+                  },
+                ],
+              }),
+            }),
+          }),
+        })),
+      };
+      const controller = createConversationsWireController({
+        db: db as never,
+        runtimes: { client: async () => ok({ acp: { startSession } }) } as never,
+        workspaceIdentity: { resolve: vi.fn() },
+        sessionLaunchContexts: { resolve, resolveProjectRoot },
+        projects: { requireAttached: vi.fn(() => ok({} as never)) },
+        hostIsReachable: () => true,
+      });
+
+      const result = controller.call('acp.startSession', {
+        conversationId: target.conversationId,
+        mode: 'fresh',
+      });
+      if (allowed) {
+        await expect(result).resolves.toEqual(ok({ sessionId: 'started' }));
+        expect(startSession).toHaveBeenCalledWith(
+          expect.objectContaining({
+            cwd: '/work/root',
+            env: { EMDASH_ROOT_PATH: '/work/root' },
+          }),
+          { timeoutMs: 0 }
+        );
+      } else {
+        await expect(result).rejects.toThrow(
+          /no runtime owner|no longer belongs to the active project root/
+        );
+        expect(startSession).not.toHaveBeenCalled();
+      }
+      expect(resolve).not.toHaveBeenCalled();
     }
   );
 

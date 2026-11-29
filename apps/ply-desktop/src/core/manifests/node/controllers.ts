@@ -1,6 +1,5 @@
 import { join } from 'node:path';
 import { hostRefEquals, LOCAL_HOST_REF } from '@ply/core/primitives/host/api';
-import { toBranchRef } from '@ply/core/runtimes/git/api';
 import type { RuntimeBroker } from '@ply/core/services/runtime-broker/api';
 import type { Scope } from '@ply/shared/concurrency';
 import type { Logger } from '@ply/shared/logger';
@@ -40,6 +39,8 @@ import { createPromptLibraryWireController } from '@core/features/library/node/w
 import { createMachinesWireController } from '@core/features/machines/node/wire-controller';
 import { createMcpWireController } from '@core/features/mcp/node/wire-controller';
 import { notifyRequirementsChanged } from '@core/features/orchestration/api/node/requirement-events';
+import type { WorkflowState } from '@core/features/orchestration/api/workflow-state';
+import { createRequirementDocumentSaver } from '@core/features/orchestration/node/delivery/requirement-documents';
 import { createWorkbenchDeliveryService } from '@core/features/orchestration/node/delivery/workbench-delivery-service';
 import { createWorkbenchRollbackService } from '@core/features/orchestration/node/delivery/workbench-rollback-service';
 import { createPrivateIntegrationWorkspaces } from '@core/features/orchestration/node/engine/workspace-retirement';
@@ -137,7 +138,8 @@ export type DesktopControllerContext = {
   readonly previewServerAccess: PreviewServerAccessOperations;
   readonly projectDeletion: ProjectDeletionDependencies;
   readonly promptLibrary: PromptLibraryService;
-  readonly requirementIntakeDirectory: string;
+  readonly workbenchDataDirectory: string;
+  readonly readUserShellEnvironment: () => Promise<Record<string, string>>;
   readonly projects: ProjectAttachmentManager;
   readonly projectSettings: ProjectSettingsService;
   readonly providerSettings: ProviderOverrideSettings;
@@ -185,14 +187,19 @@ export const desktopNodeControllers = {
       workspaceIdentity,
       projects,
       taskService,
-      requirementIntakeDirectory,
+      workbenchDataDirectory,
+      readUserShellEnvironment,
       scope,
       sessionLaunchContexts,
       providerSettings,
       logger,
     }) => {
       const loadProject = (id: string) => getProjectById(db, id);
-      const repo = createWorkbenchRepository(db);
+      const repo = createWorkbenchRepository<WorkflowState>(db);
+      const requirementDocuments = createRequirementDocumentSaver({
+        directory: () => appSettings.getCurrent('orchestration').requirementDocumentsDirectory,
+        state: (id) => repo.get(id)?.state,
+      });
       const delivery = createWorkbenchDeliveryService(db, loadProject);
       let closing = false;
       const recovering = new Map<string, Promise<void>>();
@@ -226,8 +233,9 @@ export const desktopNodeControllers = {
         return { ...binding, path: project.path };
       };
       const privateTrees = createPrivateIntegrationWorkspaces(
-        join(requirementIntakeDirectory, 'private-integration')
+        join(workbenchDataDirectory, 'private-integration')
       );
+      const pluginPolicy = createWorkflowPluginPolicy(appSettings);
       const host = createDesktopWorkbenchHost({
         allocateIntegration: privateTrees.allocate,
         db,
@@ -238,10 +246,19 @@ export const desktopNodeControllers = {
         workspaceIdentity,
         taskService,
         sessionLaunchContexts,
-        directory: join(requirementIntakeDirectory, 'workbench-jobs'),
+        directory: join(workbenchDataDirectory, 'workbench-jobs'),
         getProviderEnv: async (id) => (await providerSettings.getItem(id))?.env,
         resolveRepository,
-        authorDraft: createReadonlyWorkbenchAuthoring({ runtimes, resolveRepository }),
+        authorDraft: createReadonlyWorkbenchAuthoring({
+          runtimes,
+          resolveRepository,
+          readProviderEnvironment: async () => ({
+            ...(await readUserShellEnvironment()),
+            ...(await providerSettings.getItem('codex'))?.env,
+          }),
+          readApprovedRequirementTools: () =>
+            pluginPolicy.readTextOverrides()['ply.requirements']?.researchMcpTools ?? '',
+        }),
         inspectDelivery: delivery.inspect,
         onJobSettled: wake,
         onWorkspaceChanged: (id) => {
@@ -251,22 +268,26 @@ export const desktopNodeControllers = {
         },
       });
       const rollback = createWorkbenchRollbackService({
-        directory: join(requirementIntakeDirectory, 'workbench-recovery'),
+        directory: join(workbenchDataDirectory, 'workbench-recovery'),
         db,
         loadProject,
         readAttemptWorkspaces: host.readAttemptWorkspaces,
         withStoppedWorkspace: (workspace, operation) =>
           privateTrees.withStoppedWorkspace(workspace, operation, host.canRetireWorkspace),
       });
-      const pluginPolicy = createWorkflowPluginPolicy(appSettings);
       const workbench = createWorkbenchService(
         db,
         loadProject,
         host,
-        delivery.reconcileMilestones,
+        async (id) => {
+          await requirementDocuments.reconcile(id);
+          await delivery.reconcileMilestones(id);
+        },
         async (id) => delivery.exportArchive(id, await rollback.read(id)),
         rollback,
-        pluginPolicy.isEnabled
+        pluginPolicy.isEnabled,
+        pluginPolicy.readTextOverrides,
+        requirementDocuments.errorFor
       );
       const stopWatchingPlugins = pluginPolicy.subscribe((previous, next) => {
         try {
@@ -286,25 +307,8 @@ export const desktopNodeControllers = {
       for (const id of workbench.recoverableIds()) wake(id);
       return createOrchestrationWireController(
         db,
-        (id) => getProjectById(db, id),
-        (params) =>
-          createConversation(params, { db, runtimes, hostIsReachable, workspaceIdentity }),
-        {
-          directory: requirementIntakeDirectory,
-          analyze: createRequirementAnalysisAgent(runtimes),
-          createTask: (params) => taskService.createTask(params),
-          provisionWorkspace: (taskId) => taskService.provisionWorkspace(taskId),
-          async listRepositoryBranches(projectId) {
-            const attached = projects.requireAttached(projectId);
-            if (!attached.success) throw new Error('项目暂时不可用，请打开项目后重试。');
-            const project = attached.data;
-            const { data } = await project.git.repository.model
-              .state(project.repository, 'refs')
-              .snapshot();
-            if (!data) throw new Error('暂时无法读取项目分支，请重试。');
-            return data.branches.map(toBranchRef);
-          },
-        },
+        loadProject,
+        createRequirementAnalysisAgent(runtimes, { isolated: true }),
         workbench
       );
     },

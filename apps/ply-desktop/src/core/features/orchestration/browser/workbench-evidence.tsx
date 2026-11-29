@@ -1,3 +1,4 @@
+import { Button } from '@ply/ui/react/primitives';
 import type { Json, Ref } from '../api/plugins/protocol';
 import {
   archiveSchema,
@@ -10,8 +11,15 @@ import {
   type StoredArtifact,
   type WorkflowDelivery,
 } from '../api/workflow-state';
+import { workbenchMarkdownBody, WorkbenchMarkdown } from './workbench-markdown';
 
 export type ArtifactIndex = ReadonlyMap<string, StoredArtifact>;
+export type WorkbenchDocumentTarget = { id: string; tabId: string };
+export type WorkbenchDocumentNavigation = {
+  anchorId: (deliveryId: string, ref: Ref) => string;
+  target: (ref: Ref) => WorkbenchDocumentTarget | undefined;
+  open: (target: WorkbenchDocumentTarget) => void;
+};
 
 const labels: Record<string, string> = {
   'requirement.brief': '原始目标',
@@ -87,6 +95,17 @@ const values: Record<string, string> = {
   pending: '待核对',
   missing: '未找到签收版本',
 };
+
+const markdownArtifactKinds = new Set([
+  'requirement.doc',
+  'technical.doc',
+  'test.plan',
+  'development.plan',
+]);
+
+export function workbenchArtifactMarkdown(ref: Ref, value?: Json) {
+  return markdownArtifactKinds.has(ref.kind) ? workbenchMarkdownBody(value) : undefined;
+}
 
 function known(table: Record<string, string>, key: string) {
   return Object.hasOwn(table, key) ? table[key] : undefined;
@@ -165,22 +184,43 @@ function EvidenceValue({
   );
 }
 
-export function downloadWorkbenchReport(content: string) {
+function downloadMarkdown(content: string, filename: string) {
   const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = '需求归档报告.md';
+  anchor.download = filename;
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
+export function downloadWorkbenchReport(content: string) {
+  downloadMarkdown(content, '需求归档报告.md');
 }
 
 export function WorkbenchEvidence({
   value,
   projectNames,
+  artifactRef,
 }: {
   value: Json;
   projectNames: ReadonlyMap<string, string>;
+  artifactRef?: Ref;
 }) {
+  const markdown = artifactRef && workbenchArtifactMarkdown(artifactRef, value);
+  if (markdown && value && typeof value === 'object' && !Array.isArray(value)) {
+    const fields = Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'markdown'));
+    return (
+      <div className="space-y-2">
+        <WorkbenchMarkdown content={markdown} />
+        {Object.keys(fields).length > 0 && (
+          <div className="space-y-1">
+            <p className="font-medium">流程使用的结构化信息</p>
+            <EvidenceValue value={fields} projectNames={projectNames} />
+          </div>
+        )}
+      </div>
+    );
+  }
   const archive = archiveSchema.safeParse(value);
   const inspection = deliveryInspectionSchema.safeParse(value);
   if (archive.success || inspection.success) {
@@ -233,12 +273,14 @@ export function WorkbenchDeliveryEvidence({
   artifacts,
   projectNames,
   selected,
+  documents,
 }: {
   delivery: WorkflowDelivery;
   decisions: OwnerDecision[];
   artifacts: ArtifactIndex;
   projectNames: ReadonlyMap<string, string>;
   selected: boolean;
+  documents: WorkbenchDocumentNavigation;
 }) {
   const inputs = Object.values(delivery.inputs).flat();
   const outputs = [
@@ -275,11 +317,27 @@ export function WorkbenchDeliveryEvidence({
         <div>
           <p className="text-xs text-foreground-muted">依据的输入版本</p>
           <ul>
-            {inputs.map((ref, index) => (
-              <li key={index}>
-                <WorkbenchRef ref={ref} />
-              </li>
-            ))}
+            {inputs.map((ref, index) => {
+              const target = documents.target(ref);
+              return (
+                <li key={index}>
+                  {target ? (
+                    <a
+                      className="underline underline-offset-2"
+                      href={`#${encodeURIComponent(target.id)}`}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        documents.open(target);
+                      }}
+                    >
+                      <WorkbenchRef ref={ref} />
+                    </a>
+                  ) : (
+                    <WorkbenchRef ref={ref} />
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}
@@ -302,12 +360,36 @@ export function WorkbenchDeliveryEvidence({
       )}
       {outputs.map((ref) => {
         const artifact = artifacts.get(refKey(ref));
+        const markdown = workbenchArtifactMarkdown(ref, artifact?.value);
         return (
-          <section key={refKey(ref)} className="space-y-2">
-            <h5 className="font-medium">
-              <WorkbenchRef ref={ref} />
-            </h5>
-            {artifact && <WorkbenchEvidence value={artifact.value} projectNames={projectNames} />}
+          <section
+            key={refKey(ref)}
+            id={markdown ? documents.anchorId(delivery.id, ref) : undefined}
+            tabIndex={markdown ? -1 : undefined}
+            aria-label={markdown ? evidenceRefLabel(ref) : undefined}
+            className="space-y-2"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <h5 className="font-medium">
+                <WorkbenchRef ref={ref} />
+              </h5>
+              {markdown && (
+                <Button
+                  type="button"
+                  size="xs"
+                  onClick={() => downloadMarkdown(markdown, `${labels[ref.kind]}.md`)}
+                >
+                  下载 .md
+                </Button>
+              )}
+            </div>
+            {artifact && (
+              <WorkbenchEvidence
+                value={artifact.value}
+                projectNames={projectNames}
+                artifactRef={ref}
+              />
+            )}
           </section>
         );
       })}

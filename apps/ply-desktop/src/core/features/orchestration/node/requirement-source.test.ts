@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { isPublicPageAddress, pageText, resolveRequirementSource } from './requirement-source';
+import {
+  isPublicPageAddress,
+  pageText,
+  resolvePublicRequirementLink,
+  resolveRequirementSource,
+} from './requirement-source';
 
 describe('网页需求输入', () => {
   it('不把描述中的 URL 当作独立网页请求', async () => {
@@ -12,6 +17,18 @@ describe('网页需求输入', () => {
     await expect(resolveRequirementSource('https://example.org/', cancellation)).rejects.toThrow(
       '用户取消'
     );
+    await expect(
+      resolvePublicRequirementLink('https://example.org/', cancellation)
+    ).rejects.toThrow('用户取消');
+  });
+
+  it.each([
+    'https://127.0.0.1/task',
+    'https://example.invalid/requirements?sig=private',
+    'https://example.invalid/requirements#private',
+    'https://user:passwd@example.invalid/requirements',
+  ])('匿名预览不会读取局域网、签名或认证链接 %s', async (link) => {
+    await expect(resolvePublicRequirementLink(link)).resolves.toBeNull();
   });
 
   it.each([

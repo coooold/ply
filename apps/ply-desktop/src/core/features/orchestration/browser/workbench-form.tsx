@@ -11,6 +11,11 @@ import {
   type TestScenario,
 } from '../api/plugins/schemas';
 import {
+  useWorkbenchMarkdownDraft,
+  workbenchMarkdownBody,
+  WorkbenchMarkdownEditor,
+} from './workbench-markdown';
+import {
   WorkbenchField,
   WorkbenchPlanEditor,
   WorkbenchTextarea,
@@ -24,6 +29,7 @@ type Props = {
   projects: readonly PlanRepository[];
   scenarios: readonly TestScenario[];
   draft?: Json;
+  documentInstructions?: string;
   onSubmit: (value: Json) => Promise<boolean>;
 };
 
@@ -65,8 +71,9 @@ const list = (str: string) =>
     .map((item) => item.trim())
     .filter(Boolean);
 
-function RequirementForm({ title, busy, onSubmit, draft }: Props) {
+function RequirementForm({ title, busy, onSubmit, draft, documentInstructions }: Props) {
   const initial = requirementDocumentSchema.safeParse(draft).data;
+  const document = useWorkbenchMarkdownDraft(workbenchMarkdownBody(draft));
   const [name, setName] = useState(initial?.title ?? title);
   const [goals, setGoals] = useState(initial?.goals.join('\n') ?? '');
   const [criteria, setCriteria] = useState(initial?.successCriteria.join('\n') ?? '');
@@ -83,9 +90,11 @@ function RequirementForm({ title, busy, onSubmit, draft }: Props) {
           successCriteria: list(criteria),
           outOfScope: list(scope),
           questions: list(questions),
+          ...document.payload,
         })
       }
     >
+      <WorkbenchMarkdownEditor {...document} instructions={documentInstructions} />
       <WorkbenchField title="文档名称">
         <Input
           bare
@@ -275,8 +284,9 @@ function updateItem<T>(items: T[], index: number, patch: Partial<T>): T[] {
   return items.map((item, i) => (i === index ? { ...item, ...patch } : item));
 }
 
-function TechnicalForm({ projects, busy, onSubmit, draft }: Props) {
+function TechnicalForm({ projects, busy, onSubmit, draft, documentInstructions }: Props) {
   const initial = technicalDocumentSchema.safeParse(draft).data;
+  const document = useWorkbenchMarkdownDraft(workbenchMarkdownBody(draft));
   const options = projects.map(({ id, name }) => [id, name] as const);
   const newModule = () => ({ repositoryId: projects[0]?.id ?? '', path: '.', description: '' });
   const [summary, setSummary] = useState(initial?.summary ?? '');
@@ -287,8 +297,17 @@ function TechnicalForm({ projects, busy, onSubmit, draft }: Props) {
     <Form
       title="提交技术方案"
       busy={busy}
-      onSubmit={() => void onSubmit({ summary, modules, interfaces, questions: list(questions) })}
+      onSubmit={() =>
+        void onSubmit({
+          summary,
+          modules,
+          interfaces,
+          questions: list(questions),
+          ...document.payload,
+        })
+      }
     >
+      <WorkbenchMarkdownEditor {...document} instructions={documentInstructions} />
       <WorkbenchField title="方案概要">
         <WorkbenchTextarea required value={summary} onChange={setSummary} />
       </WorkbenchField>
@@ -371,8 +390,9 @@ function TechnicalForm({ projects, busy, onSubmit, draft }: Props) {
 
 type ScenarioDraft = Omit<TestScenario, 'steps' | 'taskIds'> & { steps: string; taskIds: string };
 
-function ScenarioForm({ projects, busy, onSubmit, draft }: Props) {
+function ScenarioForm({ projects, busy, onSubmit, draft, documentInstructions }: Props) {
   const initial = testPlanSchema.safeParse(draft).data;
+  const document = useWorkbenchMarkdownDraft(workbenchMarkdownBody(draft));
   const makeScenario = (): ScenarioDraft => ({
     id: '',
     title: '',
@@ -406,9 +426,11 @@ function ScenarioForm({ projects, busy, onSubmit, draft }: Props) {
             steps: list(scenario.steps),
             taskIds: list(scenario.taskIds),
           })),
+          ...document.payload,
         })
       }
     >
+      <WorkbenchMarkdownEditor {...document} instructions={documentInstructions} />
       <p className="text-xs text-foreground-muted">
         自动场景 ID 必须对应基线提交中 .ply/verification.json 的同名条目。步骤只作为说明，不会当作
         shell 命令执行。
@@ -641,6 +663,8 @@ export function WorkbenchForm(props: Props) {
         <WorkbenchPlanEditor
           projects={props.projects}
           initial={initial}
+          initialMarkdown={workbenchMarkdownBody(props.draft)}
+          documentInstructions={props.documentInstructions}
           busy={props.busy}
           onSubmit={props.onSubmit}
         />

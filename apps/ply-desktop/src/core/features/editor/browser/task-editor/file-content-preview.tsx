@@ -1,9 +1,11 @@
 import { observer } from 'mobx-react-lite';
+import type { FileTabContext } from '@core/features/editor/api/browser/task-editor/file-tab-context';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
 import { FILE_CONTENT_TYPES } from './file-content-types';
 
 interface FileContentPreviewProps {
   tab: FileTabResource;
+  context: FileTabContext;
 }
 
 /**
@@ -15,9 +17,10 @@ interface FileContentPreviewProps {
  */
 export const FileContentPreview = observer(function FileContentPreview({
   tab,
+  context,
 }: FileContentPreviewProps) {
   const def = FILE_CONTENT_TYPES[tab.fileKind];
   if (!def.Preview) return null;
   const { Preview } = def;
-  return <Preview tab={tab} />;
+  return <Preview tab={tab} context={context} />;
 });

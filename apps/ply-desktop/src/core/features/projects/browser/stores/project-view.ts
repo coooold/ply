@@ -10,7 +10,6 @@ import type { MementoHandle } from '@core/primitives/mementos/browser';
 
 export class ProjectViewStore {
   readonly taskView: TaskViewStore;
-  openedFilePath: string | null = null;
 
   constructor(private readonly handle: MementoHandle<ProjectViewState>) {
     this.taskView = new TaskViewStore(handle);
@@ -23,14 +22,6 @@ export class ProjectViewStore {
 
   get selectedIssueProvider(): IssueProviderType | null {
     return (this.handle.value.selectedIssueProvider as IssueProviderType | undefined) ?? null;
-  }
-
-  openFile(path: string): void {
-    this.openedFilePath = path;
-  }
-
-  closeFile(path: string): void {
-    if (this.openedFilePath === path) this.openedFilePath = null;
   }
 
   finishWorkspaceManagementRestore() {

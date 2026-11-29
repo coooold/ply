@@ -264,21 +264,22 @@ const ConversationsToolbar = observer(function ConversationsToolbar({
 
 function ConversationStatusCell({ item }: { item: MachineConversationItem }) {
   const { conversation } = item;
+  const owner = item.projectRoot
+    ? (conversation.projectName ?? conversation.projectId)
+    : (conversation.taskName ?? conversation.taskId);
+  const title =
+    item.projectRoot || !conversation.projectName
+      ? owner
+      : `${conversation.projectName} / ${owner}`;
   return (
     <div className={cn('flex items-center gap-2', item.pendingRemoval && 'opacity-60')}>
       {item.linked ? (
         <span
           className="inline-flex max-w-56 shrink-0 items-center gap-1 rounded-full border border-border/70 px-1.5 py-0.5 text-[10px] tracking-wide text-foreground-muted uppercase"
-          title={
-            conversation.projectName
-              ? `${conversation.projectName} / ${conversation.taskName ?? conversation.taskId}`
-              : undefined
-          }
+          title={title ?? undefined}
         >
           <Link2Icon className="size-3" />
-          <span className="truncate normal-case">
-            {conversation.taskName ?? conversation.taskId}
-          </span>
+          <span className="truncate normal-case">{owner}</span>
         </span>
       ) : (
         <Pill tone="warning">未关联</Pill>
@@ -322,7 +323,7 @@ function ConversationActionsCell({
         {busy ? <Spinner size="sm" /> : <EllipsisIcon className="size-3.5" />}
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end">
-        {item.conversation.type === 'acp' && (
+        {item.conversation.type === 'acp' && !item.projectRoot && (
           <>
             <DropdownMenu.Item onClick={onLink}>
               <Link2Icon />

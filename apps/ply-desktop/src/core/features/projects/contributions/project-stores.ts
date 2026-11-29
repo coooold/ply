@@ -13,6 +13,7 @@ import {
   type ScopedStoreContribution,
 } from '@core/primitives/scoped-stores/browser';
 import { ProjectViewStore } from '../browser/stores/project-view';
+import { ProjectWorkbench } from '../browser/stores/project-workbench';
 import { projectViewMemento } from './mementos';
 
 export type ProjectScopedStoreContext = Readonly<{
@@ -22,6 +23,9 @@ export type ProjectScopedStoreContext = Readonly<{
 }>;
 
 export const projectViewStoreToken = scopedStoreToken<ProjectViewStore>('projects.view');
+export const projectWorkbenchToken = scopedStoreToken<ProjectWorkbench | null>(
+  'projects.workbench'
+);
 export const projectSettingsStoreToken =
   scopedStoreToken<ProjectSettingsStore>('projects.settings');
 export const workspaceChromeStoreToken = scopedStoreToken<WorkspaceChromeStore>(
@@ -33,6 +37,12 @@ export const projectScopedStoreContributions: readonly ScopedStoreContribution<P
     contributeScopedStore({
       token: projectViewStoreToken,
       create: ({ space }) => new ProjectViewStore(space.handle(projectViewMemento)),
+    }),
+    contributeScopedStore({
+      token: projectWorkbenchToken,
+      create: ({ project, host }) =>
+        project.type === 'local' ? new ProjectWorkbench(project, host) : null,
+      dispose: (store) => store?.dispose(),
     }),
     contributeScopedStore({
       token: projectSettingsStoreToken,

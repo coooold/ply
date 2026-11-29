@@ -9,13 +9,19 @@ import type { AppDb } from '@core/services/app-db/node/db';
 import { projects } from '@core/services/app-db/node/schema';
 import { type Json, type Ref } from '../api/plugins/protocol';
 import { candidateSetSchema, commitSchema } from '../api/plugins/schemas';
-import type { WorkbenchAction, WorkbenchCreate } from '../api/workbench-contract';
+import { SIMPLE_WORKBENCH_TEMPLATE_ID } from '../api/plugins/simple-workflow';
+import {
+  DEFAULT_WORKBENCH_TEMPLATE_ID,
+  type WorkbenchAction,
+  type WorkbenchCreate,
+} from '../api/workbench-contract';
 import {
   activeWorkflowAttempt,
   refKey,
   selectedWorkflowDelivery,
   type WorkflowState,
 } from '../api/workflow-state';
+import { requirementAnalysisSectionTitles } from '../plugins/builtin/requirements/manifest';
 import { retentionRef } from './delivery/git-retention';
 import { createWorkbenchDeliveryService } from './delivery/workbench-delivery-service';
 import { createWorkbenchRollbackService } from './delivery/workbench-rollback-service';
@@ -246,7 +252,10 @@ describe.skipIf(process.platform !== 'darwin')('取消订单：双真实 Git 仓
         let service = launch(fixture.db);
         const id = randomUUID();
         const templates = service.procedures.workbenchTemplates();
-        const [builtin] = templates;
+        const builtin = required(
+          templates.find(({ id }) => id === DEFAULT_WORKBENCH_TEMPLATE_ID),
+          '没有完整流程模板'
+        );
         const create: WorkbenchCreate = {
           id,
           strategy,
@@ -262,7 +271,7 @@ describe.skipIf(process.platform !== 'darwin')('取消订单：双真实 Git 仓
           })),
         };
         const requirement = await service.procedures.workbenchCreate(create);
-        expect(requirement.status).toBe('not-started');
+        expect(requirement.status).toBe('in-progress');
         expect(service.procedures.workbenchList({ projectId: api.projectId })).toEqual([
           requirement,
         ]);
@@ -336,15 +345,22 @@ describe.skipIf(process.platform !== 'darwin')('取消订单：双真实 Git 仓
           commitSchema.parse(artifact(await state(), (await selected(nodeId)).outputs.commit[0]))
             .commit;
 
-        await fill(await nodeOf('ply.requirements')(), {
-          title: '取消订单',
-          goals: ['取消未支付订单'],
+        const requirementsId = await nodeOf('ply.requirements')();
+        const technicalId = await nodeOf('ply.technical-design')();
+        await fill(requirementsId, {
+          kind: 'submit',
+          markdown: [
+            '# 取消订单',
+            ...requirementAnalysisSectionTitles.map(
+              (title, i) => `## ${i + 1}. ${title}\n\n只取消未支付订单。`
+            ),
+          ].join('\n\n'),
           successCriteria: ['重复点击不再次取消', '刷新显示正确状态'],
-          outOfScope: ['已支付订单'],
-          questions: [],
         });
         expect((await get()).status).toBe('in-progress');
-        await fill(await nodeOf('ply.technical-design')(), {
+        expect((await get()).availableActions[technicalId].start).toBe(false);
+        await accept([requirementsId], '验收需求文档');
+        await fill(technicalId, {
           summary: '约定取消接口的返回值',
           modules: [api, web].map(({ repositoryId }) => ({
             repositoryId,
@@ -363,7 +379,18 @@ describe.skipIf(process.platform !== 'darwin')('取消订单：双真实 Git 仓
           ],
         });
         const planId = await nodeOf('ply.development-plan')();
-        await fill(planId, plan);
+        const planMarkdown = '# 开发计划\n\n```mermaid\ngraph LR\ncancel --> receipt\n```\n';
+        await fill(planId, { ...plan, markdown: planMarkdown });
+        const prepared = await state();
+        for (const kind of ['requirement.doc', 'technical.doc', 'test.plan']) {
+          expect(prepared.artifacts.find((item) => item.ref.kind === kind)?.value).toMatchObject({
+            markdown: expect.stringMatching(/^# /),
+          });
+        }
+        expect(artifact(prepared, (await selected(planId)).outputs.plan[0])).toEqual({
+          ...plan,
+          markdown: planMarkdown,
+        });
         await accept([planId], '批准两仓、两个串行里程碑');
         const tasks = ['cancel-api', 'audit', 'web'].map((item) => `${planId}:task:${item}`);
         const [cancelTask, auditTask, webTask] = tasks;
@@ -670,4 +697,167 @@ describe.skipIf(process.platform !== 'darwin')('取消订单：双真实 Git 仓
     },
     120_000
   );
+});
+
+describe('简化流程：真实 Git 与 SQLite', () => {
+  it('直接开发，测试失败不能归档，实测签收后保留并归档固定提交', async () => {
+    const root = await realpath(await mkdtemp(join(os.tmpdir(), 'ply-simple-workflow-')));
+    const fixture = await openFixture('empty');
+    let service: ReturnType<typeof createWorkbenchService> | undefined;
+    try {
+      const id = randomUUID();
+      const project = await createRepo(fixture.db, root, 'api');
+      const loadProject = async () => ({
+        id: project.projectId,
+        type: 'local' as const,
+        path: project.path,
+        repositoryWorkspaceId: project.repositoryId,
+      });
+      const delivery = createWorkbenchDeliveryService(fixture.db, loadProject);
+      let sha = '';
+      const host = createWorkbenchHost({
+        directory: join(root, 'jobs'),
+        resolveRepository: () => project,
+        inspectDelivery: delivery.inspect,
+        task: {
+          async allocate({ repository, branch, baselineCommit }) {
+            const path = join(root, 'checkout');
+            await workspaceGit(repository.path)([
+              'worktree',
+              'add',
+              '-b',
+              branch,
+              path,
+              baselineCommit,
+            ]);
+            return { workspaceId: randomUUID(), path };
+          },
+          async dispatch({ workspace, prompt }) {
+            expect(prompt.split('\n')[0]).toBe('补充使用说明');
+            await writeFile(join(workspace.path, 'usage.txt'), '使用说明\n');
+            const git = workspaceGit(workspace.path);
+            await git(['add', '--', 'usage.txt']);
+            await git(['commit', '-m', 'Document usage']);
+            sha = await git(['rev-parse', 'HEAD']);
+          },
+          async cancel() {},
+        },
+      });
+      const runtime = createWorkbenchService(
+        fixture.db,
+        loadProject,
+        host,
+        delivery.reconcileMilestones,
+        delivery.exportArchive
+      );
+      service = runtime;
+      const api = runtime.procedures;
+      const template = required(
+        api.workbenchTemplates().find(({ id }) => id === SIMPLE_WORKBENCH_TEMPLATE_ID),
+        '没有简化流程模板'
+      );
+      const input: WorkbenchCreate = {
+        id,
+        title: '更新文档',
+        goal: '补充使用说明',
+        template: { id: template.id, version: template.version },
+        strategy: 'branch',
+        projects: [
+          {
+            projectId: project.projectId,
+            sourceBranch: main,
+            integrationBranch,
+            expectedBaselineCommit: project.baselineCommit,
+          },
+        ],
+      };
+      await expect(api.workbenchCreate(input)).resolves.toMatchObject({
+        status: 'not-started',
+        nextAction: '开始开发',
+      });
+      const get = () => api.workbenchGet({ id });
+      const state = async () => record((await get()).state);
+      const act = (action: WorkbenchAction) => api.workbenchAct({ id, action });
+      expect((await state()).template.nodes.map(({ id }) => id)).toEqual([
+        'develop',
+        'test',
+        'archive',
+      ]);
+      expect((await state()).artifacts.map(({ ref }) => ref.kind)).toEqual(['test.plan']);
+
+      async function waitFor(nodeId: string, kind: 'form' | 'delivered') {
+        await expect
+          .poll(
+            async () => {
+              await runtime.recover(id);
+              const attempt = activeWorkflowAttempt(await state(), nodeId);
+              return kind === 'form' ? attempt?.waiting?.request.kind : attempt?.status;
+            },
+            { timeout: 5000 }
+          )
+          .toBe(kind);
+        return required(activeWorkflowAttempt(await state(), nodeId), '没有正在执行的节点');
+      }
+      async function submit(nodeId: string, value: Json) {
+        const attempt = await waitFor(nodeId, 'form');
+        await act({
+          kind: 'resume',
+          nodeId,
+          attemptId: attempt.id,
+          requestId: required(attempt.waiting, '没有测试表单').request.id,
+          eventId: randomUUID(),
+          value,
+        });
+        await waitFor(nodeId, 'delivered');
+      }
+      async function selected(nodeId: string) {
+        return required(selectedWorkflowDelivery(await state(), nodeId), '缺少交付：' + nodeId);
+      }
+      async function accept(nodeId: string) {
+        const item = await selected(nodeId);
+        return act({
+          kind: 'decide',
+          decision: 'accept',
+          note: '确认固定版本',
+          items: [{ nodeId, deliveryId: item.id, candidate: item.candidate }],
+        });
+      }
+
+      await act({ kind: 'start', nodeId: 'develop' });
+      await waitFor('develop', 'form');
+      await submit('develop', { commit: sha });
+      expect((await get()).availableActions.test.start).toBe(false);
+      await accept('develop');
+
+      const results = (status: 'fail' | 'pass') => ({
+        results: [
+          {
+            scenarioId: 'delivery-test',
+            status,
+            detail: status === 'pass' ? '实测说明可用' : '实测样例不完整',
+          },
+        ],
+      });
+      await submit('test', results('fail'));
+      expect((await selected('test')).check).toBe('needs-work');
+      expect((await get()).availableActions.archive.start).toBe(false);
+      expect((await get()).status).toBe('in-progress');
+      await act({ kind: 'revise', nodeId: 'test', reason: '补测固定提交' });
+      await act({ kind: 'start', nodeId: 'test' });
+      await submit('test', results('pass'));
+      expect((await get()).availableActions.archive.start).toBe(false);
+      await accept('test');
+      await waitFor('archive', 'delivered');
+      expect((await selected('archive')).check).toBe('pass');
+      expect((await get()).status).toBe('archived');
+      const git = workspaceGit(project.path);
+      expect(await git(['rev-parse', integrationBranch])).toBe(sha);
+      expect(await git(['rev-parse', retentionRef(id, sha)])).toBe(sha);
+      expect(await api.workbenchExport({ id })).toContain('实测说明可用');
+    } finally {
+      service?.dispose();
+      fixture.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

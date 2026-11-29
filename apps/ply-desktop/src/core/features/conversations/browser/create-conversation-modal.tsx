@@ -28,7 +28,7 @@ export const CreateConversationModal = observer(function CreateConversationModal
   taskId,
 }: {
   projectId: string;
-  taskId: string;
+  taskId: string | null;
 }) {
   const { complete } = useModalController('createConversationModal');
   const connectionId = getProjectSshConnectionId(projectId);
@@ -37,7 +37,7 @@ export const CreateConversationModal = observer(function CreateConversationModal
     undefined,
     { chatOnly: true }
   );
-  const conversationMgr = conversationRegistry.get(taskId);
+  const conversationMgr = conversationRegistry.getForOwner(projectId, taskId);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const liveActionDisabledReason = projectAvailabilityUi.getLiveActionDisabledReason(projectId);

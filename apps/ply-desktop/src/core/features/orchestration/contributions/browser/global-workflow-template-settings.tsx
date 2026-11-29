@@ -3,10 +3,12 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { z } from 'zod';
 import { getOrchestrationClient, type OrchestrationClient } from '../../api/client';
+import { isSimpleWorkbenchTemplate } from '../../api/workbench-contract';
 import { useWorkbenchTemplates, workbenchTemplatesKey } from './use-workbench-requirements';
 
 type Template = Awaited<ReturnType<OrchestrationClient['workbenchTemplates']>>[number];
 type Edit = {
+  simple: boolean;
   id: string;
   title: string;
   expectedVersion: number;
@@ -30,6 +32,7 @@ export function GlobalWorkflowTemplateSettings() {
     setError('');
     setNotice('');
     setEdit({
+      simple: isSimpleWorkbenchTemplate(template.definition),
       id: copy ? crypto.randomUUID() : template.id,
       title: copy ? `${template.title}（副本）` : template.title,
       expectedVersion: copy ? 0 : template.version,
@@ -81,7 +84,7 @@ export function GlobalWorkflowTemplateSettings() {
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <p className="text-sm text-foreground-muted">
-        这里的模板可用于所有项目。发布新版本只影响之后提交的需求，不会修改已有工作流。
+        这里的模板可用于所有项目。发布新版本只影响之后创建的流程，不会修改已有工作流。
       </p>
       {query.isPending && (
         <p role="status" className="text-sm">
@@ -140,6 +143,11 @@ export function GlobalWorkflowTemplateSettings() {
           </label>
           <label className="grid min-w-0 gap-1 text-sm">
             工作流模板 JSON
+            {edit.simple && (
+              <span className="text-foreground-muted">
+                简化流程固定为开发、测试和归档。仓库、开发目标与交付策略在创建时填写。
+              </span>
+            )}
             <Textarea
               spellCheck={false}
               className={`${inputClass} min-h-48 font-mono text-xs`}

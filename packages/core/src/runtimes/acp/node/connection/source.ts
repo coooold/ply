@@ -28,6 +28,7 @@ export interface AcpConnectionContext {
   cwd: string;
   env: Readonly<Record<string, string>>;
   normalize: AcpSessionUpdateNormalizer;
+  restrictedClient?: boolean;
   terminalCommand?: IAcpBehavior['terminalCommand'];
 }
 
@@ -53,6 +54,8 @@ export interface AcpConnectionKey {
   providerId: string;
   cwd: string;
   env?: Record<string, string>;
+  /** Non-empty only for isolated sessions; never share a process with another conversation. */
+  isolatedConversation?: string;
 }
 
 export type AcpConnectionSource = ResourceCache<AcpConnectionKey, PooledAcpProcess>;
@@ -102,7 +105,10 @@ export function acpConnectionCacheKey(key: AcpConnectionKey): string {
       )
     )
     .digest('hex');
-  return `${makeAcpConnectionKey(key.providerId, key.cwd)}:env:${envFingerprint}`;
+  const base = `${makeAcpConnectionKey(key.providerId, key.cwd)}:env:${envFingerprint}`;
+  return key.isolatedConversation === undefined
+    ? base
+    : `${base}:isolated:${key.isolatedConversation}`;
 }
 
 export function isAcpConnectionError(error: unknown): error is AcpConnectionError {
@@ -145,6 +151,7 @@ async function provisionAcpConnection(
       providerId: key.providerId,
       spawn: spawn.data,
       scope,
+      restrictedClient: key.isolatedConversation !== undefined,
       buildClient: (agent, normalize) =>
         deps.buildClient(agent, {
           key: routeKey,
@@ -153,6 +160,7 @@ async function provisionAcpConnection(
           cwd: key.cwd,
           env: spawn.data.env,
           normalize,
+          restrictedClient: key.isolatedConversation !== undefined,
           terminalCommand: binding.behavior.terminalCommand,
         }),
       onClosed: (exitCode) => onClosed(routeKey, generation, exitCode),
@@ -168,6 +176,7 @@ async function provisionAcpConnection(
     env: spawn.data.env,
     agent: connection.data.agent,
     normalize: connection.data.normalize,
+    restrictedClient: key.isolatedConversation !== undefined,
     terminalCommand: binding.behavior.terminalCommand,
     supportsLoadSession: connection.data.supportsLoadSession,
     mcpCapabilities: connection.data.mcpCapabilities,

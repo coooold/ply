@@ -246,7 +246,8 @@ async function cowClone(source: string, destination: string): Promise<void> {
   if (process.platform === 'darwin') {
     // Note: modern macOS `cp -c` silently falls back to a plain copy on non-APFS
     // volumes, so the reported 'cow' tier is best-effort on macOS.
-    await execFileAsync('cp', ['-c', '-R', '-P', source, destination]);
+    // Use the system implementation even when a different cp is first on PATH.
+    await execFileAsync('/bin/cp', ['-c', '-R', '-P', source, destination]);
     return;
   }
   if (process.platform === 'linux') {

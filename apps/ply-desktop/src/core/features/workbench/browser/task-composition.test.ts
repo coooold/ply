@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { deleteSplitPaneLayoutEntries } from '@core/features/workbench/api/browser/tabs/split-pane-layout-storage';
 import { portablePath } from '@core/primitives/desktop-runtime/api';
-import {
-  deleteSplitPaneLayoutEntries,
-  resolvePaneLayoutFilePaths,
-  sanitizeDiffSelection,
-} from './task-composition-state';
+import { resolvePaneLayoutFilePaths, sanitizeDiffSelection } from './task-composition-state';
 
 describe('task composition diff selection hydration', () => {
   it('keeps a valid working-tree selection', () => {

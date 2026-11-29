@@ -472,7 +472,7 @@ export function createWorkbenchRepository<State = Json, Definition = Json>(
           const [record] = read(tx, id);
           if (!record || record.revision !== expectedRevision) return false;
           if (record.kind === 'legacy') {
-            if (state) throw new Error('旧需求只能通过兼容流程执行。');
+            if (state) throw new Error('历史需求不支持修改编排状态。');
             if (!record.legacy) throw new Error('历史需求不可读取，请勿覆盖原记录。');
             updateRequirement(
               tx,

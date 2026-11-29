@@ -1,6 +1,7 @@
 import { Button, Checkbox, Input, Select, Textarea } from '@ply/ui/react/primitives';
 import { useState, type ReactNode } from 'react';
 import type { Json } from '../api/plugins/protocol';
+import { useWorkbenchMarkdownDraft, WorkbenchMarkdownEditor } from './workbench-markdown';
 
 type Dependency = { taskId: string; gate: 'checked' | 'accepted' };
 type TaskDraft = {
@@ -62,12 +63,14 @@ export function WorkbenchTextarea({
   value,
   onChange,
   placeholder,
+  maxLength,
   required,
   readOnly,
 }: {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  maxLength?: number;
   required?: boolean;
   readOnly?: boolean;
 }) {
@@ -75,6 +78,7 @@ export function WorkbenchTextarea({
     <Textarea
       required={required}
       readOnly={readOnly}
+      maxLength={maxLength}
       rows={2}
       className="w-full border-transparent bg-background-secondary"
       value={value}
@@ -230,15 +234,20 @@ export function WorkbenchPlanEditor({
   projects,
   busy,
   initial,
+  initialMarkdown,
+  documentInstructions,
   onSubmit,
 }: {
   projects: readonly PlanRepository[];
   busy: boolean;
   initial?: MilestoneDraft[];
+  initialMarkdown?: string;
+  documentInstructions?: string;
   onSubmit: (value: Json) => Promise<boolean>;
 }) {
   const firstProject = projects[0]?.id ?? '';
   const [milestones, setMilestones] = useState(() => initial ?? [makeMilestone(firstProject)]);
+  const document = useWorkbenchMarkdownDraft(initialMarkdown);
   function update(id: string, change: Partial<MilestoneDraft>) {
     setMilestones((current) => replace(current, id, change));
   }
@@ -263,6 +272,7 @@ export function WorkbenchPlanEditor({
         event.preventDefault();
         if (busy) return;
         void onSubmit({
+          ...document.payload,
           milestones: milestones.map((milestone) => ({
             ...milestone,
             title: milestone.title.trim(),
@@ -278,6 +288,7 @@ export function WorkbenchPlanEditor({
         });
       }}
     >
+      <WorkbenchMarkdownEditor {...document} instructions={documentInstructions} disabled={busy} />
       <p className="text-sm text-foreground-muted">
         里程碑按下列顺序交付。独立任务可并行；采用上游交付版本的任务会在该版变化时收到复核提示。
       </p>

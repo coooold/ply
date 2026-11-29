@@ -375,6 +375,7 @@ export class SearchService {
   }
 
   private upsertConversation(conversation: Conversation): void {
+    if (conversation.taskId === null) return;
     this.upsertConversationById(
       conversation.id,
       conversation.projectId,

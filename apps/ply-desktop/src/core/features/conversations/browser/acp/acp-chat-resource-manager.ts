@@ -10,7 +10,7 @@ type Entry = {
 };
 
 /**
- * Per-task ref-counted manager for AcpChatStore instances.
+ * Ref-counted manager for a task or project root's AcpChatStore instances.
  *
  * Replaces acpChatRegistry for tab-lifecycle purposes.
  * Each distinct conversationId is ref-counted; the store is disposed
@@ -21,7 +21,7 @@ export class AcpChatResourceManager {
 
   constructor(
     private readonly projectId: string,
-    private readonly taskId: string
+    private readonly taskId: string | null
   ) {}
 
   acquire(conversationId: string): AcpChatStore {
@@ -74,16 +74,24 @@ export class AcpChatResourceManager {
 }
 
 const _registry = new Map<string, AcpChatResourceManager>();
+const projectRegistry = new Map<string, AcpChatResourceManager>();
 
 export function getAcpChatResourceManager(
-  taskId: string,
+  taskId: string | null,
   projectId: string
 ): AcpChatResourceManager {
-  const existing = _registry.get(taskId);
+  const registry = taskId === null ? projectRegistry : _registry;
+  const key = taskId ?? projectId;
+  const existing = registry.get(key);
   if (existing) return existing;
   const manager = new AcpChatResourceManager(projectId, taskId);
-  _registry.set(taskId, manager);
+  registry.set(key, manager);
   return manager;
+}
+
+export function releaseProjectAcpChatResourceManager(projectId: string): void {
+  projectRegistry.get(projectId)?.dispose();
+  projectRegistry.delete(projectId);
 }
 
 export function releaseAcpChatResourceManager(taskId: string): void {

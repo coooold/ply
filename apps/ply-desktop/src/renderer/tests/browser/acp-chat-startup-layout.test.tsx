@@ -78,7 +78,7 @@ vi.mock('@core/features/conversations/api/browser/chat/shared-chat-context', () 
 }));
 vi.mock('@core/features/conversations/api/browser/stores/conversation-registry', () => ({
   conversationRegistry: {
-    get: () => ({
+    getForOwner: () => ({
       conversations: new Map([
         [
           'startup-diagnostic',
@@ -150,144 +150,153 @@ vi.mock('@core/manifests/browser/project-availability-ui', () => ({
 }));
 vi.mock('@core/manifests/browser/modal-api', () => ({ openModal: vi.fn() }));
 vi.mock('@core/features/conversations/browser/acp/transcript-file-commands', () => ({
+  bindTranscriptFileCommands: () => ({}),
   createTranscriptFileCommands: () => ({}),
 }));
 
-it('answers an ACP question in the active conversation without sending a new prompt', async () => {
-  await page.viewport(1100, 800);
-  fixture.restored = false;
-  installChatUiRuntime(chatUi);
-  const context = chatUi.createChatContext();
-  fixture.context = context;
-  const activeState: SessionState = {
-    lifecycle: 'working',
-    activeTurnId: 'current-turn',
-    transcript: null,
-    pendingPermissions: [],
-    pendingInputRequests: [],
-    lastStopReason: null,
-    lastTurnErrored: false,
-    queuedPrompts: [],
-    agentTurnActive: true,
-    backgroundAgentCount: 0,
-    isGenerating: true,
-    canSubmit: false,
-    canCancel: true,
-  };
-  const state = cell<SessionState>(activeState);
-  const contract = defineContract({
-    acp: defineContract({
-      attach: conversationsContract.acp.attach,
-      startSession: conversationsContract.acp.startSession,
-      session: conversationsContract.acp.session,
-      loadHistory: conversationsContract.acp.loadHistory,
-      resolveInputRequest: conversationsContract.acp.resolveInputRequest,
-      sendPrompt: conversationsContract.acp.sendPrompt,
-    }),
-  });
-  const session = expose(contract.acp.session, {
-    state,
-    config: cell({ availableCommands: [] }),
-    usage: cell(null),
-    plan: cell(null),
-    agents: cell([]),
-    terminals: cell([]),
-    mcpServers: cell([]),
-  });
-  const sendPrompt = vi.fn(async () => ok({ queued: true }));
-  let rejectFirst = true;
-  const resolveInputRequest = vi.fn(
-    async (_input: Parameters<typeof acp.resolveInputRequest>[0]) => {
-      if (rejectFirst) {
-        rejectFirst = false;
-        return err({ type: 'invalid_state' as const, message: 'Try again' });
+it.each([
+  { scope: 'task', taskId: 'task-1' },
+  { scope: 'project root', taskId: null },
+])(
+  'answers an ACP question in a $scope conversation without sending a new prompt',
+  async ({ taskId }) => {
+    await page.viewport(1100, 800);
+    fixture.restored = false;
+    installChatUiRuntime(chatUi);
+    const context = chatUi.createChatContext();
+    fixture.context = context;
+    const activeState: SessionState = {
+      lifecycle: 'working',
+      activeTurnId: 'current-turn',
+      transcript: null,
+      pendingPermissions: [],
+      pendingInputRequests: [],
+      lastStopReason: null,
+      lastTurnErrored: false,
+      queuedPrompts: [],
+      agentTurnActive: true,
+      backgroundAgentCount: 0,
+      isGenerating: true,
+      canSubmit: false,
+      canCancel: true,
+    };
+    const state = cell<SessionState>(activeState);
+    const contract = defineContract({
+      acp: defineContract({
+        attach: conversationsContract.acp.attach,
+        startSession: conversationsContract.acp.startSession,
+        session: conversationsContract.acp.session,
+        loadHistory: conversationsContract.acp.loadHistory,
+        resolveInputRequest: conversationsContract.acp.resolveInputRequest,
+        sendPrompt: conversationsContract.acp.sendPrompt,
+      }),
+    });
+    const session = expose(contract.acp.session, {
+      state,
+      config: cell({ availableCommands: [] }),
+      usage: cell(null),
+      plan: cell(null),
+      agents: cell([]),
+      terminals: cell([]),
+      mcpServers: cell([]),
+    });
+    const sendPrompt = vi.fn(async () => ok({ queued: true }));
+    let rejectFirst = true;
+    const resolveInputRequest = vi.fn(
+      async (_input: Parameters<typeof acp.resolveInputRequest>[0]) => {
+        if (rejectFirst) {
+          rejectFirst = false;
+          return err({ type: 'invalid_state' as const, message: 'Try again' });
+        }
+        state.set(activeState);
+        flushStateTurn();
+        return ok(undefined);
       }
-      state.set(activeState);
-      flushStateTurn();
-      return ok(undefined);
-    }
-  );
-  const hub = createWireSessionHub(
-    createController(
-      contract,
-      {
-        acp: {
-          attach: async () => ok({ sessionId: 'session-1' }),
-          startSession: async () => ok({ sessionId: 'session-1' }),
-          session,
-          loadHistory: async () => ok(availableHistory([])),
-          sendPrompt,
-          resolveInputRequest,
-        },
-      },
-      { validate: 'full' }
-    )
-  );
-  const pair = memoryTransportPair();
-  hub.open('question-card', pair.right);
-  const connection = connect(pair.left);
-  const { acp } = client(contract, connection);
-  fixture.client = { acp };
-  const store = new AcpChatStore('startup-diagnostic', 'project-1', 'task-1');
-  fixture.store = store;
-  const parent = document.createElement('div');
-  parent.style.cssText = 'width:1000px;height:700px;position:relative;font-family:system-ui';
-  parent.className = 'emlight';
-  document.body.append(parent);
-  const root = createRoot(parent);
-  try {
-    await act(async () => {
-      root.render(<AcpChatPanel />);
-      store.bootstrap();
-    });
-    await vi.waitFor(() => expect(store.liveActionsEnabled).toBe(true));
-    await act(async () => {
-      store.setDraftText('未发送的普通聊天草稿');
-      state.set({
-        ...activeState,
-        pendingInputRequests: [
-          {
-            id: 'question-1',
-            message: '确认本次发布的范围',
-            fields: [{ id: 'scope', title: '发布范围', type: 'text', required: true }],
-          },
-        ],
-      });
-      flushStateTurn();
-    });
-    const question = page.getByText('确认本次发布的范围');
-    const answer = page.getByRole('textbox', { name: /发布范围/ });
-    const submit = page.getByRole('button', { name: '提交回答' });
-    await expect.element(question).toBeVisible();
-    await act(async () => answer.fill('仅内部试点'));
-    await act(async () => submit.click());
-    await expect.element(page.getByText('未能提交问询，请重试。')).toBeVisible();
-    await expect.element(answer).toHaveValue('仅内部试点');
-    await act(async () => submit.click());
-    await expect.element(question).not.toBeInTheDocument();
-    expect(resolveInputRequest).toHaveBeenCalledTimes(2);
-    expect(resolveInputRequest).toHaveBeenLastCalledWith(
-      {
-        conversationId: 'startup-diagnostic',
-        requestId: 'question-1',
-        action: 'accept',
-        content: { scope: '仅内部试点' },
-      },
-      expect.anything()
     );
-    expect(store.session?.sessionState.current().activeTurnId).toBe('current-turn');
-    expect(store.draftText).toBe('未发送的普通聊天草稿');
-    expect(sendPrompt).not.toHaveBeenCalled();
-  } finally {
-    await act(async () => root.unmount());
-    store.dispose();
-    context.dispose();
-    connection.dispose();
-    await hub.dispose();
-    await session.dispose();
-    parent.remove();
+    const hub = createWireSessionHub(
+      createController(
+        contract,
+        {
+          acp: {
+            attach: async () => ok({ sessionId: 'session-1' }),
+            startSession: async () => ok({ sessionId: 'session-1' }),
+            session,
+            loadHistory: async () => ok(availableHistory([])),
+            sendPrompt,
+            resolveInputRequest,
+          },
+        },
+        { validate: 'full' }
+      )
+    );
+    const pair = memoryTransportPair();
+    hub.open('question-card', pair.right);
+    const connection = connect(pair.left);
+    const { acp } = client(contract, connection);
+    fixture.client = { acp };
+    const store = new AcpChatStore('startup-diagnostic', 'project-1', taskId);
+    fixture.store = store;
+    const parent = document.createElement('div');
+    parent.style.cssText = 'width:1000px;height:700px;position:relative;font-family:system-ui';
+    parent.className = 'emlight';
+    document.body.append(parent);
+    const root = createRoot(parent);
+    try {
+      await act(async () => {
+        root.render(
+          <AcpChatPanel projectWorkspaceId={taskId === null ? 'repository-root' : undefined} />
+        );
+        store.bootstrap();
+      });
+      await vi.waitFor(() => expect(store.liveActionsEnabled).toBe(true));
+      await act(async () => {
+        store.setDraftText('未发送的普通聊天草稿');
+        state.set({
+          ...activeState,
+          pendingInputRequests: [
+            {
+              id: 'question-1',
+              message: '确认本次发布的范围',
+              fields: [{ id: 'scope', title: '发布范围', type: 'text', required: true }],
+            },
+          ],
+        });
+        flushStateTurn();
+      });
+      const question = page.getByText('确认本次发布的范围');
+      const answer = page.getByRole('textbox', { name: /发布范围/ });
+      const submit = page.getByRole('button', { name: '提交回答' });
+      await expect.element(question).toBeVisible();
+      await act(async () => answer.fill('仅内部试点'));
+      await act(async () => submit.click());
+      await expect.element(page.getByText('未能提交问询，请重试。')).toBeVisible();
+      await expect.element(answer).toHaveValue('仅内部试点');
+      await act(async () => submit.click());
+      await expect.element(question).not.toBeInTheDocument();
+      expect(resolveInputRequest).toHaveBeenCalledTimes(2);
+      expect(resolveInputRequest).toHaveBeenLastCalledWith(
+        {
+          conversationId: 'startup-diagnostic',
+          requestId: 'question-1',
+          action: 'accept',
+          content: { scope: '仅内部试点' },
+        },
+        expect.anything()
+      );
+      expect(store.session?.sessionState.current().activeTurnId).toBe('current-turn');
+      expect(store.draftText).toBe('未发送的普通聊天草稿');
+      expect(sendPrompt).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      store.dispose();
+      context.dispose();
+      connection.dispose();
+      await hub.dispose();
+      await session.dispose();
+      parent.remove();
+    }
   }
-});
+);
 
 it('attaches diff comments only through the mention menu and preserves unsent drafts', async () => {
   await page.viewport(1100, 800);

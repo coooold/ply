@@ -61,7 +61,11 @@ import {
 import { AcpInputRequestCard } from './acp-input-request-card';
 import { appendDraftCommentsContext } from './draft-comments-context';
 import { buildIssueMentionHiddenContext } from './issue-mention-context';
-import { createTranscriptFileCommands } from './transcript-file-commands';
+import {
+  bindTranscriptFileCommands,
+  createTranscriptFileCommands,
+  type ScopedTranscriptFileOpener,
+} from './transcript-file-commands';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -197,10 +201,12 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 const ComposerForStore = observer(function ComposerForStore({
   store,
+  projectWorkspaceId,
   composerSlot,
   onViewerOpen,
 }: {
   store: AcpChatStore;
+  projectWorkspaceId?: string;
   composerSlot: HTMLElement;
   onViewerOpen: (src?: string, alt?: string) => void;
 }) {
@@ -209,7 +215,10 @@ const ComposerForStore = observer(function ComposerForStore({
   const attachments = store.draftAttachments.map(toComposerAttachment);
   const { value: promptLibrary } = usePromptLibrary();
   const disabledReason = projectAvailabilityUi.getLiveActionDisabledReason(store.projectId);
-  const draftComments = getTaskStore(store.projectId, store.taskId)?.get(draftCommentsStoreToken);
+  const draftComments =
+    store.taskId === null
+      ? undefined
+      : getTaskStore(store.projectId, store.taskId)?.get(draftCommentsStoreToken);
 
   // Autofocus when the slot becomes available.
   useEffect(() => {
@@ -219,6 +228,7 @@ const ComposerForStore = observer(function ComposerForStore({
   const buildHiddenIssueContext = useCallback(
     (value: string) =>
       buildIssueMentionHiddenContext(value, async (target) => {
+        if (store.taskId === null) return null;
         const issue = getRegisteredTaskData(store.projectId, store.taskId)?.linkedIssue;
         if (issue?.provider !== target.provider || issue.identifier !== target.identifier) {
           return null;
@@ -371,11 +381,15 @@ const ComposerForStore = observer(function ComposerForStore({
     [addFileMentions, addImageFiles]
   );
 
-  const workspaceId = useObserver(
-    () => asProvisioned(getTaskStore(store.projectId, store.taskId))?.workspaceId
+  const workspaceId = useObserver(() =>
+    store.taskId === null
+      ? projectWorkspaceId
+      : asProvisioned(getTaskStore(store.projectId, store.taskId))?.workspaceId
   );
-  const linkedIssue = useObserver(
-    () => getRegisteredTaskData(store.projectId, store.taskId)?.linkedIssue
+  const linkedIssue = useObserver(() =>
+    store.taskId === null
+      ? undefined
+      : getRegisteredTaskData(store.projectId, store.taskId)?.linkedIssue
   );
   const mentionProvider = useMemo<ContextMentionProvider | undefined>(() => {
     if (!workspaceId && !linkedIssue && !draftComments) return undefined;
@@ -428,8 +442,9 @@ const ComposerForStore = observer(function ComposerForStore({
   );
 
   const providerId =
-    conversationRegistry.get(store.taskId)?.conversations.get(store.conversationId)?.data
-      .providerId ?? null;
+    conversationRegistry
+      .getForOwner(store.projectId, store.taskId)
+      ?.conversations.get(store.conversationId)?.data.providerId ?? null;
   const providerOptions = store.providerOptions;
   const { settings } = useProviderSettings(
     providerOptions === undefined && providerId
@@ -590,7 +605,13 @@ const ComposerForStore = observer(function ComposerForStore({
 // The composer subtree is keyed by conversationId; each store retains its own
 // editor model while only the active conversation has a mounted editor view.
 
-export const AcpChatPanel = observer(function AcpChatPanel() {
+export const AcpChatPanel = observer(function AcpChatPanel({
+  projectWorkspaceId,
+  openProjectFile,
+}: {
+  projectWorkspaceId?: string;
+  openProjectFile?: ScopedTranscriptFileOpener;
+}) {
   const { pane } = usePaneContext();
 
   const activeTab = pane.resolvedTabs.find((t) => t.isActive && t.kind === 'acp-chat');
@@ -646,7 +667,9 @@ export const AcpChatPanel = observer(function AcpChatPanel() {
   // where the same tab stays active and onActivate() does not re-fire.
   const conversationStore = useObserver(() =>
     store
-      ? conversationRegistry.get(store.taskId)?.conversations.get(store.conversationId)
+      ? conversationRegistry
+          .getForOwner(store.projectId, store.taskId)
+          ?.conversations.get(store.conversationId)
       : undefined
   );
   const conversationSeen = conversationStore?.seen;
@@ -681,9 +704,12 @@ export const AcpChatPanel = observer(function AcpChatPanel() {
   }, []);
 
   const transcriptCommands = useMemo<ChatCommands>(() => {
-    const fileCommands = store
-      ? createTranscriptFileCommands({ projectId: store.projectId, taskId: store.taskId })
-      : null;
+    const fileCommands =
+      store?.taskId != null
+        ? createTranscriptFileCommands({ projectId: store.projectId, taskId: store.taskId })
+        : openProjectFile
+          ? bindTranscriptFileCommands(openProjectFile)
+          : null;
     return {
       onViewImage: (arg) => {
         if (arg.attachment.dataUrl || !store) {
@@ -709,7 +735,7 @@ export const AcpChatPanel = observer(function AcpChatPanel() {
           fileCommands?.openMentionFile(arg.id);
           return;
         }
-        if (arg.kind === 'issue') {
+        if (arg.kind === 'issue' && store.taskId !== null) {
           const target = parseIssueMentionToken(arg.id);
           if (!target) return;
           const source = resolveIssueMentionSource(
@@ -721,7 +747,7 @@ export const AcpChatPanel = observer(function AcpChatPanel() {
         }
       },
     };
-  }, [store, handleViewerOpen]);
+  }, [store, handleViewerOpen, openProjectFile]);
 
   if (!store) return null;
 
@@ -813,6 +839,7 @@ export const AcpChatPanel = observer(function AcpChatPanel() {
         <ComposerForStore
           key={store.conversationId}
           store={store}
+          projectWorkspaceId={projectWorkspaceId}
           composerSlot={composerSlot}
           onViewerOpen={handleViewerOpen}
         />

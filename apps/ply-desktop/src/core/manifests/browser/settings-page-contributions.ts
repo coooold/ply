@@ -10,6 +10,7 @@ import {
   browserSettingsPage,
   generalSettingsPage,
   interfaceSettingsPage,
+  orchestrationSettingsPage,
   pluginsSettingsPage,
   repositorySettingsPage,
 } from '@core/features/settings/contributions/settings-pages';
@@ -23,6 +24,7 @@ export const settingsPageContributions = [
   browserSettingsPage,
   repositorySettingsPage,
   promptsSettingsPage,
+  orchestrationSettingsPage,
   pluginsSettingsPage,
   systemSettingsPage,
   localWorkspacesSettingsPage,

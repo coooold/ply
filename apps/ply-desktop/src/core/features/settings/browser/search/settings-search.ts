@@ -19,13 +19,6 @@ const isMac = detectPlatformContext().os === 'mac';
 export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   // General
   {
-    id: 'workflow-templates',
-    label: '工作流模板',
-    tab: 'general',
-    description: '查看、编辑和发布适用于所有项目的工作流模板。',
-    keywords: ['workflow templates', 'orchestration', '编排', '需求'],
-  },
-  {
     id: 'version',
     label: '版本',
     tab: 'general',
@@ -174,18 +167,40 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     keywords: ['prompts', 'prompt library', 'snippets'],
   },
 
+  // Orchestration
+  {
+    id: 'workflow-templates',
+    label: '工作流模板',
+    tab: 'orchestration',
+    description: '查看、编辑和发布适用于所有项目的工作流模板。',
+    keywords: ['workflow templates', 'orchestration', '流程编排', '需求'],
+  },
+
+  {
+    id: 'requirement-documents-directory',
+    label: '需求文档保存目录',
+    tab: 'orchestration',
+    description: '选择自动保存需求草稿和签收版 Markdown 的本机目录。',
+    keywords: ['需求文档', '保存目录', 'markdown', 'requirement documents'],
+  },
+
   // Plugins
   {
     id: 'plugins',
     label: '插件',
     tab: 'plugins',
-    description: '查看插件类型，启用或停用流程节点插件。',
+    description: '查看、启停流程节点插件并编辑插件声明的文本设置。',
     keywords: [
       'plugins',
       'extensions',
       'workflow nodes',
       '禁用',
-      ...builtinPluginDescriptors.flatMap(({ id, title }) => [id, title]),
+      '文本设置',
+      ...builtinPluginDescriptors.flatMap(({ id, title, settings }) => [
+        id,
+        title,
+        ...(settings ?? []).map(({ label }) => label),
+      ]),
     ],
   },
 

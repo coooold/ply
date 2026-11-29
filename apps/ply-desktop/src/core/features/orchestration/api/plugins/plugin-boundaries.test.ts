@@ -19,6 +19,7 @@ const metadataModules = [
   join(api, 'protocol'),
   join(root, '_shared', 'ports'),
   join(root, '_shared', 'define-builtin-node'),
+  join(root, '_shared', 'document-settings'),
 ];
 
 function filesUnder(directory: string): string[] {
@@ -69,8 +70,12 @@ function disallowedImports(path: string, directory: string): string[] {
 
 describe('workflow plugin catalog and SDK boundary', () => {
   it('lists metadata for every registered plugin and every plugin directory', () => {
-    expect(builtinPluginDescriptors).toEqual(createBuiltinRegistry().listPlugins());
+    const registered = createBuiltinRegistry().listPlugins();
     const ids = new Set(builtinPluginDescriptors.map(({ id }) => id));
+    expect(ids.size).toBe(builtinPluginDescriptors.length);
+    expect(ids).toEqual(new Set(registered.map(({ id }) => id)));
+    for (const descriptor of builtinPluginDescriptors)
+      expect(registered).toContainEqual(descriptor);
     expect([...ids].sort()).toEqual(
       workDirs
         .filter((name) => !name.startsWith('_'))

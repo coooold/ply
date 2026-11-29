@@ -2,7 +2,6 @@ import { AgentStatus } from '@ply/ui/react/components';
 import { observer } from 'mobx-react-lite';
 import { formatConversationTitleForDisplay } from '@core/features/conversations/api/browser/conversation-title-utils';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
-import type { TaskTabContext } from '@core/features/workbench/api/browser/tabs/task-tab-context';
 import { MAX_CONVERSATION_TITLE_LENGTH } from '@core/primitives/conversations/api';
 import type {
   TabEntry,
@@ -10,6 +9,7 @@ import type {
   TabProvider,
   TabViewContext,
   TabBarItemProps,
+  TabContentProps,
   ResolvedTab,
 } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider';
 import { createTabProvider } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider-registry';
@@ -21,6 +21,14 @@ import { ConversationAgentIcon } from '../conversation-agent-icon';
 import { AcpChatPanel } from './acp-chat-panel';
 import { getAcpChatResourceManager } from './acp-chat-resource-manager';
 import { AcpChatTabResource } from './acp-chat-tab-resource';
+import type { ScopedTranscriptFileOpener } from './transcript-file-commands';
+
+interface AcpChatTabContext extends TabViewContext {
+  projectId: string;
+  taskId: string | null;
+  workspaceId?: string;
+  openConversationFile?: ScopedTranscriptFileOpener;
+}
 
 export interface AcpChatState {
   conversationId: string;
@@ -37,7 +45,7 @@ export const AcpChatTabBarItem = observer(function AcpChatTabBarItem({
 }: TabBarItemProps<AcpChatTabResource>) {
   const store = tab.resource.store;
   const conversation = conversationRegistry
-    .get(store.taskId)
+    .getForOwner(store.projectId, store.taskId)
     ?.conversations.get(store.conversationId);
   const providerId = conversation?.data.providerId ?? '';
   const rawTitle = conversation?.data.title ?? '';
@@ -81,7 +89,7 @@ export const AcpChatTabBarItemDragPreview = observer(function AcpChatTabBarItemD
 }) {
   const store = tab.resource.store;
   const conversation = conversationRegistry
-    .get(store.taskId)
+    .getForOwner(store.projectId, store.taskId)
     ?.conversations.get(store.conversationId);
   const providerId = conversation?.data.providerId ?? '';
   const label = conversation
@@ -96,9 +104,16 @@ export const AcpChatTabBarItemDragPreview = observer(function AcpChatTabBarItemD
   );
 });
 
-const AcpChatTabContent = observer(function AcpChatTabContent() {
-  return <AcpChatPanel />;
-});
+function AcpChatTabContent({ ctx }: TabContentProps) {
+  const context = ctx as AcpChatTabContext;
+  if (context.taskId !== null) return <AcpChatPanel />;
+  return (
+    <AcpChatPanel
+      projectWorkspaceId={context.workspaceId}
+      openProjectFile={context.openConversationFile}
+    />
+  );
+}
 
 export const acpChatTabProvider: TabProvider<
   'acp-chat',
@@ -119,15 +134,15 @@ export const acpChatTabProvider: TabProvider<
     _handle: TabHandle,
     ctx: TabViewContext
   ): AcpChatTabResource {
-    const taskCtx = ctx as TaskTabContext;
-    const manager = getAcpChatResourceManager(taskCtx.taskId, taskCtx.projectId);
+    const context = ctx as AcpChatTabContext;
+    const manager = getAcpChatResourceManager(context.taskId, context.projectId);
     const store = manager.acquire(entry.state.conversationId);
     return new AcpChatTabResource(store);
   },
 
   dispose(entry: TabEntry<AcpChatState>, _resource: AcpChatTabResource, ctx: TabViewContext): void {
-    const taskCtx = ctx as TaskTabContext;
-    getAcpChatResourceManager(taskCtx.taskId, taskCtx.projectId).release(
+    const context = ctx as AcpChatTabContext;
+    getAcpChatResourceManager(context.taskId, context.projectId).release(
       entry.state.conversationId
     );
   },

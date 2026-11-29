@@ -15,6 +15,9 @@ export const acpStartInputSchema = z.object({
   options: providerOptionValuesSchema.optional(),
   initialQueue: z.array(promptInputSchema).optional(),
   env: z.record(z.string(), z.string()).optional(),
+  // Host-only opt-in: per-conversation process, no host MCP/client FS/terminal, no durable intent.
+  // Callers must separately isolate the provider-native profile and credential configuration.
+  inheritConfiguredMcp: z.literal(false).optional(),
 });
 export type AcpStartInputWire = z.infer<typeof acpStartInputSchema>;
 

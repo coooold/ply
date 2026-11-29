@@ -1,5 +1,13 @@
 import type { LockedTemplate, TemplateNode } from './plugins/graph';
-import type { Bindings, Json, Ref, RequestSpec, ResumeEvent, SchemaRef } from './plugins/protocol';
+import type {
+  AttemptContext,
+  Bindings,
+  Json,
+  Ref,
+  RequestSpec,
+  ResumeEvent,
+  SchemaRef,
+} from './plugins/protocol';
 
 export type WorkflowAttemptStatus =
   | 'running'
@@ -21,6 +29,8 @@ export interface WorkflowAttempt {
   nodeId: string;
   status: WorkflowAttemptStatus;
   inputs: Bindings;
+  /** Frozen at start, never recomputed from the latest delivery on recovery. */
+  revision?: AttemptContext['revision'];
   startedAt: string;
   finishedAt?: string;
   waiting?: { reason: string; checkpoint: Ref; request: RequestSpec };
@@ -92,6 +102,8 @@ export interface WorkflowOperation {
 export interface WorkflowState {
   /** Original intake key; identical acknowledgement retries never allocate a second workflow. */
   intakeDigest?: string;
+  /** A matching creation replay may start the initial analysis if no attempt was persisted. */
+  initialAnalysisRequested?: true;
   protocol: 1;
   template: LockedTemplate;
   baseTemplate: LockedTemplate;

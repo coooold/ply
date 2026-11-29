@@ -6,6 +6,7 @@ import {
   type AttemptContext,
   type Bindings,
   type GrantedHost,
+  type Json,
   type NodePlugin,
   type Ref,
   type ResumeEvent,
@@ -185,6 +186,38 @@ function approved(
   if (!delivery) throw new Error('test delivery missing');
   return engine.decide('req', '负责人', [{ nodeId, deliveryId: delivery.id }], 'accept', '');
 }
+
+describe('explicit revision baselines', () => {
+  it('pins just the selected output and the owner feedback when a signed document is revised', async () => {
+    const plugin = simplePlugin();
+    plugin.manifest.revisionOutput = 'doc';
+    const seen: AttemptContext['revision'][] = [];
+    const baselineValues: Json[] = [];
+    let notAllowed: Ref | undefined;
+    plugin.handler.run = async (ctx, host) => {
+      seen.push(ctx.revision);
+      if (ctx.revision && notAllowed) {
+        baselineValues.push(await host.artifact!.read!(ctx.revision.previous));
+        await expect(host.artifact!.read!(notAllowed)).rejects.toMatchObject({
+          code: 'SCOPE_DENIED',
+        });
+      }
+      return publishDoc(ctx, host, ctx.attemptId);
+    };
+    const { engine, latest, fresh } = setup([node('analysis')], [plugin]);
+    await engine.start('req', 'analysis');
+    await approved(engine, latest(), 'analysis');
+    const prior = selectedWorkflowDelivery(latest(), 'analysis')!;
+    notAllowed = prior.report;
+    await engine.revise('req', 'analysis', '补充回滚条件');
+    await fresh().start('req', 'analysis');
+    expect(seen).toEqual([undefined, { previous: prior.outputs.doc[0], reason: '补充回滚条件' }]);
+    expect(baselineValues).toEqual([prior.attemptId]);
+    expect(activeWorkflowAttempt(latest(), 'analysis')?.revision).toEqual(seen[1]);
+    expect(selectedWorkflowDelivery(latest(), 'analysis')?.id).not.toBe(prior.id);
+    expect(latest().decisions.map(({ deliveryId }) => deliveryId)).toEqual([prior.id]);
+  });
+});
 
 describe('workflow plugin enablement', () => {
   it('blocks manual, batch and automatic starts without writing failed attempts', async () => {

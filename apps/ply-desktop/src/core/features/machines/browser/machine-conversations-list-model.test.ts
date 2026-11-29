@@ -63,6 +63,7 @@ function item(overrides: Partial<HostConversationRow>): MachineConversationItem 
       ...overrides,
     },
     linked: false,
+    projectRoot: false,
     missing: false,
     dangling: false,
     pendingRemoval: false,

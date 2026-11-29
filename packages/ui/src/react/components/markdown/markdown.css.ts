@@ -1,4 +1,4 @@
-import { globalStyle, style } from '@vanilla-extract/css';
+import { createVar, fallbackVar, globalStyle, style } from '@vanilla-extract/css';
 import { vars } from '@theme/core/contract/contract.css';
 import { tokenVars } from '@theme/tokens.css';
 
@@ -8,6 +8,10 @@ import { tokenVars } from '@theme/tokens.css';
 
 const mutedTint = (percent: number) =>
   `color-mix(in srgb, ${vars.background2} ${percent}%, transparent)`;
+
+const decorativeBorderColor = createVar();
+const decorativeBorder = `1px solid ${fallbackVar(decorativeBorderColor, vars.border)}`;
+export const borderless = style({ vars: { [decorativeBorderColor]: 'transparent' } });
 
 // ── Shared ────────────────────────────────────────────────────────────────────
 
@@ -53,7 +57,7 @@ export const h1Full = style({
   ...headingBase,
   marginTop: '1.5rem',
   marginBottom: '1rem',
-  borderBottom: `1px solid ${vars.border}`,
+  borderBottom: decorativeBorder,
   paddingBottom: '0.5rem',
   fontSize: '1.5rem',
   lineHeight: 1.33,
@@ -64,7 +68,7 @@ export const h2Full = style({
   ...headingBase,
   marginTop: '1.5rem',
   marginBottom: '0.75rem',
-  borderBottom: `1px solid ${vars.border}`,
+  borderBottom: decorativeBorder,
   paddingBottom: '0.5rem',
   fontSize: '1.25rem',
   lineHeight: 1.4,
@@ -138,7 +142,7 @@ export const preFull = style({
   marginBottom: '0.75rem',
   overflowX: 'auto',
   borderRadius: tokenVars.radiusMd,
-  border: `1px solid ${vars.border}`,
+  border: decorativeBorder,
   backgroundColor: vars.background1,
 });
 
@@ -152,7 +156,7 @@ export const codeBlockFull = style({
 
 export const blockquoteFull = style({
   marginBottom: '0.75rem',
-  borderLeft: `4px solid ${vars.border}`,
+  borderLeft: `4px solid ${fallbackVar(decorativeBorderColor, vars.border)}`,
   backgroundColor: mutedTint(30),
   paddingBlock: '0.25rem',
   paddingLeft: '1rem',
@@ -174,7 +178,7 @@ export const tableFull = style({
 
 export const tableHeadFull = style({
   backgroundColor: mutedTint(30),
-  borderBottom: `1px solid ${vars.border}`,
+  borderBottom: decorativeBorder,
 });
 
 export const tableHeaderCellFull = style({
@@ -186,7 +190,7 @@ export const tableHeaderCellFull = style({
 });
 
 export const tableCellFull = style({
-  borderTop: `1px solid ${vars.border}`,
+  borderTop: decorativeBorder,
   paddingInline: '0.75rem',
   paddingBlock: '0.5rem',
   color: vars.foreground,
@@ -267,7 +271,7 @@ export const codeBlockCompact = style({
   display: 'block',
   overflowX: 'auto',
   borderRadius: tokenVars.radiusMd,
-  border: `1px solid ${vars.border}`,
+  border: decorativeBorder,
   backgroundColor: mutedTint(60),
   padding: '0.5rem',
   fontFamily: tokenVars.fontMono,
@@ -282,7 +286,7 @@ export const preCompact = style({
 
 export const blockquoteCompact = style({
   marginBottom: '0.5rem',
-  borderLeft: `2px solid ${vars.border}`,
+  borderLeft: `2px solid ${fallbackVar(decorativeBorderColor, vars.border)}`,
   paddingLeft: '0.75rem',
   fontStyle: 'italic',
   color: vars.foregroundMuted,
@@ -292,7 +296,7 @@ export const tableWrapperCompact = style({
   marginBlock: '0.75rem',
   overflowX: 'auto',
   borderRadius: tokenVars.radiusMd,
-  border: `1px solid ${vars.border}`,
+  border: decorativeBorder,
 });
 
 export const tableCompact = style({
@@ -306,12 +310,12 @@ export const tableCompact = style({
 
 export const tableHeadCompact = style({
   backgroundColor: mutedTint(50),
-  borderBottom: `1px solid ${vars.border}`,
+  borderBottom: decorativeBorder,
   color: vars.foreground,
 });
 
 export const tableHeaderCellCompact = style({
-  borderRight: `1px solid ${vars.border}`,
+  borderRight: decorativeBorder,
   paddingInline: '0.625rem',
   paddingBlock: '0.375rem',
   fontWeight: 600,
@@ -319,8 +323,8 @@ export const tableHeaderCellCompact = style({
 });
 
 export const tableCellCompact = style({
-  borderTop: `1px solid ${vars.border}`,
-  borderRight: `1px solid ${vars.border}`,
+  borderTop: decorativeBorder,
+  borderRight: decorativeBorder,
   paddingInline: '0.625rem',
   paddingBlock: '0.375rem',
   verticalAlign: 'top',
@@ -355,7 +359,7 @@ export const mermaidPreviewContainer = style({
   position: 'relative',
   overflowX: 'auto',
   borderRadius: tokenVars.radiusMd,
-  border: `1px solid ${vars.border}`,
+  border: decorativeBorder,
   backgroundColor: vars.background,
 });
 
@@ -389,15 +393,25 @@ export const mermaidDialogContent = style({
   color: vars.foreground,
 });
 
-// The SVG markup is injected by this component via dangerouslySetInnerHTML,
-// so these descendant rules do not cross a component boundary.
-globalStyle(`${mermaidPreview} svg`, { display: 'block', height: 'auto', maxWidth: '100%' });
-globalStyle(`${mermaidDialogContent} svg`, { display: 'block', height: 'auto', maxWidth: 'none' });
+// The SVG and its isolated image equivalent are both owned by MermaidBlock.
+globalStyle(`${mermaidPreview} :is(svg, img)`, {
+  display: 'block',
+  height: 'auto',
+  maxWidth: '100%',
+});
+globalStyle(`${mermaidDialogContent} :is(svg, img)`, {
+  display: 'block',
+  height: 'auto',
+  maxWidth: 'none',
+});
 
 export const mermaidError = style({
   marginBlock: '0.75rem',
   borderRadius: tokenVars.radiusMd,
-  border: `1px solid color-mix(in srgb, ${vars.borderDestructive} 30%, transparent)`,
+  border: `1px solid ${fallbackVar(
+    decorativeBorderColor,
+    `color-mix(in srgb, ${vars.borderDestructive} 30%, transparent)`
+  )}`,
   backgroundColor: `color-mix(in srgb, ${vars.backgroundDestructive} 40%, transparent)`,
   padding: '0.75rem',
   fontSize: tokenVars.textXs,

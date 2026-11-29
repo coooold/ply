@@ -2,6 +2,10 @@ import type { ConversationRecord } from '@ply/core/runtimes/conversations/api';
 import { openFixture } from '@tooling/utils/db';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createConversationRegistry } from '@core/features/conversations/api/node/registry';
+import {
+  getConversationsForProject,
+  getProjectRootConversations,
+} from '../getConversationsForProject';
 import { applyConversationSnapshot } from './apply-conversation-snapshot';
 
 const LOCAL_HOST = { location: 'local', sshConnectionId: null } as const;
@@ -52,6 +56,35 @@ describe('applyConversationSnapshot', () => {
       .prepare(`INSERT INTO tasks (id, project_id, name, status) VALUES (?, ?, ?, 'running')`)
       .run(taskId, projectId, `task-${taskId}`);
   }
+
+  it('retains missing project-root chats without adopting unlinked records into a project', async () => {
+    seedTask('project-1', 'task-1');
+    const registry = createConversationRegistry(fixture.db);
+    const fields = {
+      title: 'Chat',
+      provider: 'claude',
+      type: 'acp',
+      location: 'local' as const,
+    };
+    registry.register({ ...fields, id: 'root-chat', projectId: 'project-1', taskId: null });
+    registry.register({ ...fields, id: 'task-chat', projectId: 'project-1', taskId: 'task-1' });
+    registry.adopt({ ...fields, id: 'unlinked-chat' });
+
+    await expect(
+      applyConversationSnapshot({
+        db: fixture.db,
+        host: LOCAL_HOST,
+        records: {},
+      })
+    ).resolves.toMatchObject({ markedMissing: 2, untracked: 1 });
+    expect(registry.getLive('root-chat')?.observedStatus).toBe('missing');
+    await expect(getProjectRootConversations(fixture.db, 'project-1')).resolves.toMatchObject([
+      { id: 'root-chat', taskId: null },
+    ]);
+    await expect(getConversationsForProject(fixture.db, 'project-1')).resolves.toMatchObject([
+      { id: 'task-chat', taskId: 'task-1' },
+    ]);
+  });
 
   it('adopts unknown host records unlinked with observations populated (wiped-client reconvergence)', async () => {
     const result = await applyConversationSnapshot({

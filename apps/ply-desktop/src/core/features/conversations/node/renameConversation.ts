@@ -1,6 +1,9 @@
 import { conversationEvents } from '@core/features/conversations/api/node/conversation-events';
 import { createConversationRegistry } from '@core/features/conversations/api/node/registry';
-import { MAX_CONVERSATION_TITLE_LENGTH } from '@core/primitives/conversations/api';
+import {
+  isProjectRootConversation,
+  MAX_CONVERSATION_TITLE_LENGTH,
+} from '@core/primitives/conversations/api';
 import { appDbPokes } from '@core/services/app-db/node/pokes';
 import { conversationWireEvents } from './event-host';
 import type { HostConversationMutationDeps } from './host-mutation';
@@ -40,6 +43,8 @@ export async function renameConversation(
       row.taskId,
       renamed.data.title
     );
+  }
+  if (row.projectId !== null && (row.taskId !== null || isProjectRootConversation(row))) {
     conversationWireEvents.emit(undefined, {
       type: 'changed',
       conversationId,

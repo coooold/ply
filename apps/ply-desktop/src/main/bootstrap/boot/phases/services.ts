@@ -349,6 +349,7 @@ export async function bootServices(
     logger: log,
     projects: projectManager,
     sessionCleanup: lifecycleSessions,
+    stopProjectRootAcp: (conversationId) => clients.acp.terminate({ conversationId }),
   };
   // Push-based mirror of each host's workspace registry (ADR 0005).
   const workspaceRegistrySync = new WorkspaceRegistrySyncService({

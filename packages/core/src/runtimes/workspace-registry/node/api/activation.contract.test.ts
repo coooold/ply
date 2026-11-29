@@ -174,6 +174,83 @@ describe('workspace registry activation lifecycle', () => {
     );
   });
 
+  it.each([
+    { cachedLock: 'current', rebuild: false },
+    { cachedLock: 'outdated', rebuild: true },
+  ])(
+    'rebuilds preserved vendor only when its dependency stamp differs ($cachedLock)',
+    async ({ cachedLock, rebuild }) => {
+      const repoPath = path.join(root, 'repo');
+      const worktreePath = path.join(root, 'task');
+      const stamp = path.join('vendor', '.deps.lock');
+      await execFileAsync('git', ['init', '--quiet', repoPath]);
+      await fs.mkdir(path.join(repoPath, 'vendor'));
+      await fs.writeFile(path.join(repoPath, '.gitignore'), '/vendor/\n');
+      await fs.writeFile(path.join(repoPath, 'deps.lock'), 'current\n');
+      await fs.writeFile(path.join(repoPath, stamp), `${cachedLock}\n`);
+      await fs.writeFile(
+        path.join(repoPath, '.emdash.json'),
+        JSON.stringify({
+          preservePatterns: ['vendor'],
+          scripts: {
+            prepare:
+              'cmp -s deps.lock vendor/.deps.lock || ' +
+              '(mkdir -p vendor && cp deps.lock vendor/.deps.lock && touch vendor/rebuilt)',
+          },
+        })
+      );
+      await execFileAsync('git', [
+        '-C',
+        repoPath,
+        'add',
+        '.emdash.json',
+        '.gitignore',
+        'deps.lock',
+      ]);
+      await execFileAsync('git', [
+        '-C',
+        repoPath,
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.test',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '-qm',
+        'Add dependency inputs',
+      ]);
+      expect(
+        (await wire.client.createWorkspace({ workspaceId: 'ws-repo', path: repoPath })).success
+      ).toBe(true);
+      expect(
+        (
+          await wire.client.createWorktree({
+            workspaceId: 'ws-task',
+            repositoryId: 'ws-repo',
+            path: worktreePath,
+            branch: 'task',
+            baseRef: 'HEAD',
+            preservePatterns: [],
+          })
+        ).success
+      ).toBe(true);
+
+      const activated = await wire.client.activateWorkspace({ workspaceId: 'ws-task' });
+      expect(activated).toMatchObject({
+        success: true,
+        data: { runtime: { activation: { scripts: { prepare: 'succeeded' } } } },
+      });
+      await expect(fs.readFile(path.join(worktreePath, stamp), 'utf8')).resolves.toBe('current\n');
+      await expect(fs.readFile(path.join(repoPath, stamp), 'utf8')).resolves.toBe(
+        `${cachedLock}\n`
+      );
+      const marker = fs.access(path.join(worktreePath, 'vendor', 'rebuilt'));
+      if (rebuild) await expect(marker).resolves.toBeUndefined();
+      else await expect(marker).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  );
+
   it('a failing prepare script yields a notice, never a verb error', async () => {
     await makeWorkspace('broken', { prepare: 'echo broken >&2; exit 7' });
 
