@@ -13,14 +13,10 @@ import { createWorkspaceRegistry } from '@core/features/workspaces/api/node/regi
 import { appSettingsContributions } from '@core/manifests/node/settings-contributions';
 import { projects } from '@core/services/app-db/node/schema';
 import { createAppSettingsService } from '@core/services/settings/node';
-import { builtinPluginDescriptors } from '../api/plugins/builtin-catalog';
+import { createDefaultTemplate } from '../api/plugins/builtins';
 import type { Json, Ref } from '../api/plugins/protocol';
 import { authoringRequestSchema, requirementAnalysisDraftSchema } from '../api/plugins/schemas';
-import {
-  DEFAULT_WORKBENCH_TEMPLATE_ID,
-  type WorkbenchAction,
-  type WorkbenchDetail,
-} from '../api/workbench-contract';
+import { type WorkbenchAction, type WorkbenchDetail } from '../api/workbench-contract';
 import {
   activeWorkflowAttempt,
   refKey,
@@ -39,6 +35,7 @@ import { createWorkbenchService } from './workbench-service';
 const nodeId = 'requirements';
 const technical = 'technical-design';
 const pluginId = 'ply.requirements';
+const lockedV2TemplateId = 'test.requirements-v2';
 const projectId = 'orders';
 const repositoryId = 'orders-repository';
 const fullDescription = '# 需求原文\n\n为未支付订单增加幂等取消。';
@@ -87,17 +84,6 @@ function artifact(detail: WorkbenchDetail, ref: Ref) {
 }
 
 describe('需求分析插件：SQLite、应用设置和宿主草稿作业', () => {
-  it('在最新版插件设置公开可编辑的 13 节默认 Harness', () => {
-    const plugin = required(
-      builtinPluginDescriptors.find(({ id, version }) => id === pluginId && version === '2.0.0')
-    );
-    const field = required(plugin.settings?.find(({ key }) => key === 'documentInstructions'));
-    expect(field.label).toContain('Harness');
-    for (const [index, section] of sections.entries()) {
-      expect(field.defaultValue).toContain(`## ${index + 1}. ${section}`);
-    }
-  });
-
   it(
     '锁定自定义 Harness，完成澄清与修订，签收后仍可基于原版发起变更',
     { timeout: 60_000 },
@@ -148,6 +134,16 @@ describe('需求分析插件：SQLite、应用设置和宿主草稿作业', () =
         const settingsForFixture = () =>
           createAppSettingsService({ db: fixture.db, contributions: appSettingsContributions });
         const settings = settingsForFixture();
+        const templateRepository = createWorkbenchRepository<WorkflowState, Json>(fixture.db);
+        templateRepository.publishTemplate({
+          id: lockedV2TemplateId,
+          title: '已发布的 v2 需求流程',
+          definition: {
+            ...createDefaultTemplate('independent', { requirementAnalysisVersion: '2.0.0' }),
+            id: lockedV2TemplateId,
+            version: '1',
+          },
+        });
         await settings.update('plugins', {
           disabledPluginIds: [],
           textOverrides: { [pluginId]: { documentInstructions: harness } },
@@ -240,9 +236,7 @@ describe('需求分析插件：SQLite、应用设置和宿主草稿作业', () =
         };
         service = open(settings);
         const template = required(
-          service.procedures
-            .workbenchTemplates()
-            .find(({ id }) => id === DEFAULT_WORKBENCH_TEMPLATE_ID)
+          service.procedures.workbenchTemplates().find(({ id }) => id === lockedV2TemplateId)
         );
         const id = crypto.randomUUID();
         const createRequest = {

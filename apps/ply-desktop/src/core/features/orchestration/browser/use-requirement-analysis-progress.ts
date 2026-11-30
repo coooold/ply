@@ -7,6 +7,7 @@ const activities = {
   analyzing: '正在分析需求和澄清说明',
   writing: '正在更新需求文档',
   repairing: '正在校正需求文档结构',
+  reviewing: 'Agent 验收中…',
   validating: '正在校验文档和验收条件',
 } satisfies Record<RequirementAnalysisProgress['phase'], string>;
 

@@ -8,7 +8,7 @@ import { page, userEvent } from 'vitest/browser';
 import type * as modalApi from '@core/manifests/browser/modal-api';
 import type * as navigationHooks from '@core/primitives/navigation/browser/navigation-hooks';
 import { createDefaultTemplate } from '../api/plugins/builtins';
-import type { TemplateNode } from '../api/plugins/graph';
+import { bindRequirement, type TemplateNode } from '../api/plugins/graph';
 import type { Json, Ref } from '../api/plugins/protocol';
 import { REQUIREMENT_ANALYSIS_FORM_KIND } from '../api/plugins/schemas';
 import type { WorkbenchAction, WorkbenchDetail } from '../api/workbench-contract';
@@ -188,14 +188,11 @@ async function render() {
   );
 }
 
-it('identifies the disabled plugin without hiding the checkpoint or cancellation action', async () => {
+it('blocks editing a disabled plugin without hiding its checkpoint or cancellation action', async () => {
   const detail = makeDetail();
   detail.availableActions = workflowActionsFor(initialWorkflow, undefined, () => false);
   wire.get.mockResolvedValue(detail);
   await render();
-  await expect
-    .element(page.getByText('此插件已禁用。要执行此节点，请在设置中启用「开发计划」。'))
-    .toBeVisible();
   await expect.element(page.getByText('请补齐计划', { exact: true })).toBeVisible();
   await expect.element(page.getByRole('form', { name: '编辑开发计划' })).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: '停止本轮' })).toBeVisible();
@@ -228,7 +225,7 @@ it('keeps requirement details in the titlebar without moving plugin controls out
   const titlebar = operations.element().closest('header');
   if (!titlebar) throw new Error('Missing requirement titlebar');
   expect(titlebar.contains(heading.element())).toBe(true);
-  expect(titlebar.contains(page.getByText('进行中', { exact: true }).element())).toBe(true);
+  await expect.element(main.getByRole('tab', { name: '开发计划' })).toBeVisible();
   expect(titlebar.contains(main.element())).toBe(false);
   expect(titlebar.scrollWidth).toBe(titlebar.clientWidth);
   expect(getComputedStyle(titlebar).borderBottomWidth).toBe('0px');
@@ -241,7 +238,7 @@ it('keeps requirement details in the titlebar without moving plugin controls out
     .not.toBeInTheDocument();
   expect(wire.subscribe).toHaveBeenCalledOnce();
 
-  const body = main.element().firstElementChild;
+  const body = main.getByRole('tabpanel').element().closest('.overflow-y-auto');
   if (!body) throw new Error('Missing requirement body');
   const fixedTop = titlebar.getBoundingClientRect().top;
   body.scrollTop = body.scrollHeight;
@@ -810,7 +807,7 @@ it('keeps an unsaved inline draft available for retry after a save fails', async
   await act(async () => page.getByRole('button', { name: detail.title }).click());
   const editor = page.getByRole('textbox', { name: '需求标题' });
   await act(async () => editor.fill(newTitle));
-  await act(async () => page.getByText('进行中', { exact: true }).click());
+  await act(async () => page.getByRole('tab', { name: '开发计划' }).click());
   await expect.element(page.getByText('保存暂时失败，请重试。', { exact: true })).toBeVisible();
   const draft = page.getByRole('button', { name: newTitle });
   await expect.element(draft).toBeVisible();
@@ -838,9 +835,11 @@ it('preserves a failed goal draft when clicking outside the titlebar details', a
   const editor = popup.getByRole('textbox', { name: '交付目标' });
   const draft = '允许取消订单\n保留取消记录';
   await act(async () => editor.fill(draft));
-  await act(async () => page.getByText('进行中', { exact: true }).hover());
+  // Use the titlebar separator: unlike the flow tab, it cannot be covered by the card.
+  const outsideTrigger = page.getByText('/', { exact: true });
+  await act(async () => outsideTrigger.hover());
   await expect.element(editor).toHaveFocus();
-  await act(async () => page.getByText('进行中', { exact: true }).click());
+  await act(async () => outsideTrigger.click());
   await expect.element(popup).not.toBeInTheDocument();
   await expect.element(page.getByText('暂时无法保存交付目标')).toBeVisible();
   expect(wire.update).toHaveBeenCalledExactlyOnceWith({
@@ -1004,7 +1003,6 @@ it('shows the dependency flow and only switches to reached plugin pages', async 
   expect(list.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
     requirementPanel.element().getBoundingClientRect().top
   );
-  await expect.element(page.getByText('尚未开始')).toBeVisible();
 
   container.tabIndex = -1;
   container.focus();
@@ -1146,8 +1144,13 @@ it('initially selects the next actionable step instead of already verified work'
   await expect.element(page.getByRole('tabpanel', { name: '技术方案', exact: true })).toBeVisible();
 });
 
-it('keeps the eight default stages in one compact row at the top while the plugin page scrolls', async () => {
-  const locked = { ...createDefaultTemplate(), protocol: 1 as const };
+it('fixes the compact workflow directly below the titlebar on the body surface', async () => {
+  const locked = {
+    ...createDefaultTemplate(undefined, {
+      requirementAnalysisVersion: REQUIREMENT_ANALYSIS_VERSION,
+    }),
+    protocol: 1 as const,
+  };
   const state = analysisDelivered('delivered-analysis');
   const detail = analysisDetail(
     {
@@ -1178,6 +1181,19 @@ it('keeps the eight default stages in one compact row at the top while the plugi
   const list = page.getByRole('tablist', { name: '需求步骤' });
   const analysisTab = list.getByRole('tab', { name: '需求分析' });
   await expect.element(analysisTab.getByText('待验收')).toBeVisible();
+  const titlebar = container.querySelector('header');
+  const flowHeader = list.element().closest('header');
+  const bodySurface = flowHeader?.closest('section');
+  if (!titlebar || !flowHeader || !bodySurface) throw new Error('Missing workbench headers');
+  const checkJoinedHeader = () => {
+    expect(flowHeader.getBoundingClientRect().top).toBe(titlebar.getBoundingClientRect().bottom);
+    expect(flowHeader.getBoundingClientRect().left).toBe(titlebar.getBoundingClientRect().left);
+    expect(flowHeader.getBoundingClientRect().right).toBe(titlebar.getBoundingClientRect().right);
+    expect(getComputedStyle(flowHeader).backgroundColor).toBe(
+      getComputedStyle(bodySurface).backgroundColor
+    );
+  };
+  checkJoinedHeader();
   const graph = list.element().getBoundingClientRect();
   const tabBounds = list
     .getByRole('tab')
@@ -1185,8 +1201,21 @@ it('keeps the eight default stages in one compact row at the top while the plugi
     .map((tab) => tab.getBoundingClientRect());
   expect(tabBounds).toHaveLength(8);
   expect(graph.height).toBeLessThan(64);
-  expect(new Set(tabBounds.map(({ top }) => top)).size).toBe(1);
+  expect(new Set(tabBounds.map(({ top, height }) => Math.round(top + height / 2))).size).toBe(1);
   expect(tabBounds.at(-1)?.right).toBeLessThanOrEqual(container.getBoundingClientRect().right);
+  const content = analysisTab.element().lastElementChild;
+  if (!content) throw new Error('Missing workflow step content');
+  expect(Number.parseFloat(getComputedStyle(content).paddingInlineStart)).toBeGreaterThanOrEqual(4);
+  const { top, bottom } = content.getBoundingClientRect();
+  const title = analysisTab
+    .getByText('需求分析', { exact: true })
+    .element()
+    .getBoundingClientRect();
+  const status = analysisTab.getByText('待验收', { exact: true }).element().getBoundingClientRect();
+  expect(title.top).toBeGreaterThan(top);
+  expect(status.bottom).toBeLessThan(bottom);
+  const reviewTitle = list.getByText('需求级代码审查', { exact: true }).element();
+  expect(reviewTitle.scrollWidth).toBe(reviewTitle.clientWidth);
   const captureDir = import.meta.env.VITE_PLY_REQUIREMENT_DETAIL_CAPTURE_DIR;
   if (captureDir) {
     await page.screenshot({
@@ -1195,11 +1224,66 @@ it('keeps the eight default stages in one compact row at the top while the plugi
     });
   }
 
-  const scrollHost = list.element().closest('.overflow-y-auto');
+  const panel = page.getByRole('tabpanel', { name: '需求分析' }).element();
+  const scrollHost = panel.closest('.overflow-y-auto');
   if (!scrollHost) throw new Error('Missing workbench scroll host');
+  expect(scrollHost.contains(flowHeader)).toBe(false);
+  const panelTop = panel.getBoundingClientRect().top;
   scrollHost.scrollTop = 160;
   expect(scrollHost.scrollTop).toBeGreaterThan(0);
+  expect(panel.getBoundingClientRect().top).toBeLessThan(panelTop);
   expect(list.element().getBoundingClientRect().top).toBe(graph.top);
+  checkJoinedHeader();
+
+  const light = getComputedStyle(flowHeader).backgroundColor;
+  container.classList.replace('emlight', 'emdark');
+  checkJoinedHeader();
+  expect(getComputedStyle(flowHeader).backgroundColor).not.toBe(light);
+  if (captureDir) {
+    await page.screenshot({
+      element: container,
+      path: `${captureDir}/requirement-flow-fixed-dark.png`,
+    });
+  }
+  await page.viewport(1440, 550);
+  container.style.width = '1400px';
+  checkJoinedHeader();
+});
+
+it('keeps the plugin page usable when many parallel stages exceed the fixed header height', async () => {
+  const branches = Array.from({ length: 12 }, (_, i) => ({
+    ...node,
+    id: `branch-${i}`,
+    type: 'ply.technical-design',
+  }));
+  const state = { ...initialWorkflow, template: { ...template, nodes: [...branches, node] } };
+  const detail = makeDetail(state);
+  detail.availableActions = workflowActionsFor(
+    state,
+    undefined,
+    (type) => type !== 'ply.technical-design'
+  );
+  wire.get.mockResolvedValue(detail);
+  container.className = 'emlight bg-background text-foreground';
+  container.style.cssText = 'width: 740px; height: 500px';
+  await page.viewport(800, 550);
+  await render();
+
+  const selected = page.getByRole('tab', { name: '开发计划', exact: true });
+  await expect.element(selected).toHaveAttribute('aria-selected', 'true');
+  const canvas = page.getByRole('tablist', { name: '需求步骤' }).element();
+  const graphViewport = canvas.parentElement;
+  const panel = page.getByRole('tabpanel', { name: '开发计划' }).element();
+  const body = panel.closest('.overflow-y-auto');
+  if (!graphViewport || !body) throw new Error('Missing workflow scroll viewports');
+  expect(graphViewport.scrollHeight).toBeGreaterThan(graphViewport.clientHeight);
+  await expect.poll(() => graphViewport.scrollTop).toBeGreaterThan(0);
+  expect(selected.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    graphViewport.getBoundingClientRect().bottom
+  );
+  expect(body.clientHeight).toBeGreaterThan(200);
+  expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+  await expect.element(page.getByRole('form', { name: '编辑开发计划' })).toBeVisible();
 });
 
 it('allows reaching a ready but disabled plugin and inspecting history after rollback', async () => {
@@ -1353,7 +1437,8 @@ it('offers an export only for the selected and still-current archive', async () 
   const archived = { ...makeDetail(state), status: 'archived' } satisfies WorkbenchDetail;
   wire.get.mockResolvedValue(archived);
   await render();
-  await expect.element(page.getByText('已归档', { exact: true })).toBeVisible();
+  const archiveStep = page.getByRole('tab', { name: '归档' });
+  await expect.element(archiveStep.getByText('归档完成', { exact: true })).toBeVisible();
   const button = page.getByRole('button', { name: '导出归档报告' });
   await expect.element(button).toBeVisible();
 
@@ -1365,7 +1450,6 @@ it('offers an export only for the selected and still-current archive', async () 
     availableActions: { ...archived.availableActions, archive: { start: true } },
   };
   await act(async () => queryClient.setQueryData(['orchestration-workflow', 'req-1'], reopened));
-  await expect.element(page.getByText('进行中', { exact: true })).toBeVisible();
   await expect.element(button).not.toBeInTheDocument();
   await expect
     .element(page.getByRole('tab', { name: '归档' }).getByText('待重新核对', { exact: true }))
@@ -1565,7 +1649,7 @@ it('updates one read-only editor from the matching live job and unlocks the same
   const editor = draft.getByRole('textbox', { name: 'Markdown 正文' });
   await expect.element(editor).toHaveAttribute('aria-readonly', 'true');
   await expect.element(draft.getByRole('heading', { name: '过期版本' })).not.toBeInTheDocument();
-  await expect.element(page.getByRole('button', { name: '中断' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: '停止' })).toBeVisible();
   const editorElement = editor.element();
   await vi.waitFor(() => expect(wire.progressSubscribe).toHaveBeenCalledOnce());
   await act(async () =>
@@ -1574,18 +1658,48 @@ it('updates one read-only editor from the matching live job and unlocks the same
       jobId: 'draft-job',
       sequence: 2,
       phase: 'writing',
+      provider: 'claude',
       markdown: '# 取消订单需求文档\n\n正在补写正文。',
     })
   );
   await expect.element(page.getByText('正在更新需求文档')).toBeVisible();
+  await expect.element(page.getByText('Claude', { exact: true })).toBeVisible();
   await expect.element(draft.getByText('正在补写正文。')).toBeVisible();
+  await act(async () =>
+    wire.progressSubscribe.mock.calls[0]?.[1].onEvent({
+      attemptId: analysisAttempt.id,
+      jobId: 'draft-job',
+      sequence: 3,
+      phase: 'writing',
+      provider: 'claude',
+      markdown: '# 取消订单需求文档\n\n已经更新第一段。\n\n正在新增第二段。',
+    })
+  );
+  await expect.element(draft.getByText('已经更新第一段。')).toBeVisible();
+  await expect.element(draft.getByText('正在新增第二段。')).toBeVisible();
 
   wire.get.mockResolvedValue(analysisDetail(ready, 3));
   await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
 
   const clarificationDialog = page.getByRole('dialog', { name: '需求澄清' });
   await expect.element(clarificationDialog).toBeVisible();
-  await act(async () => clarificationDialog.getByRole('button', { name: '稍后回答' }).click());
+  wire.act.mockImplementationOnce(async () => {
+    const completed = analysisWaiting({
+      requestId: 'draft-review-completed',
+      checkpointValue: {
+        ...initialCheckpoint,
+        suggestion: { ...firstAnalysis, markdown, questions: [] },
+        answers: [{ question: questions[0], answer: null }],
+      },
+    });
+    const detail = analysisDetail(completed, 4);
+    wire.get.mockResolvedValue(detail);
+    return detail;
+  });
+  await act(async () =>
+    clarificationDialog.getByRole('button', { name: '跳过，由 Agent 补全' }).click()
+  );
+  await expect.element(clarificationDialog).not.toBeInTheDocument();
   await expect.element(draft.getByRole('heading', { name: headings[12] })).toBeVisible();
   expect(draft.element().querySelectorAll('h2')).toHaveLength(13);
   expect(
@@ -1593,26 +1707,29 @@ it('updates one read-only editor from the matching live job and unlocks the same
   ).toEqual(headings);
   for (const body of bodies)
     await expect.element(draft.getByText(body, { exact: true })).toBeVisible();
-  await expect.element(page.getByRole('button', { name: '回答澄清问题' })).toBeVisible();
   await expect.element(editor).toHaveAttribute('aria-readonly', 'false');
   expect(editor.element()).toBe(editorElement);
-  await expect.element(page.getByRole('button', { name: '中断' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: '停止' })).not.toBeInTheDocument();
   const panel = page.getByRole('tabpanel', { name: '需求分析' });
   await expect
     .element(panel.getByRole('heading', { name: '需求分析', exact: true }))
     .not.toBeInTheDocument();
-  await expect.element(panel.getByText('待核对草稿')).not.toBeInTheDocument();
-  await expect.element(panel.getByText('请核对需求分析')).not.toBeInTheDocument();
-  await expect.element(panel.getByText('ply.requirements@2.0.0')).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: '停止本轮' })).not.toBeInTheDocument();
-  await expect.element(page.getByText(/暂未生成需求草稿/)).not.toBeInTheDocument();
   expect(wire.act.mock.calls.map(([call]) => call.action)).toEqual([
     { kind: 'start', nodeId: analysisNode.id },
+    {
+      kind: 'resume',
+      nodeId: analysisNode.id,
+      attemptId: analysisAttempt.id,
+      requestId: 'draft-review',
+      eventId: expect.any(String),
+      value: { kind: 'clarify', answers: [null] },
+    },
   ]);
 });
 
 it.each([
-  ['中断', 'interrupt-requirement-analysis'],
+  ['停止', 'interrupt-requirement-analysis'],
   ['结束澄清', 'finish-requirement-analysis'],
 ] as const)('targets only the active analysis job when selecting %s', async (label, kind) => {
   const running = analysisWaiting({
@@ -1656,7 +1773,7 @@ it.each([
     .element(page.getByLabelText('Markdown 正文'))
     .toHaveAttribute('aria-readonly', 'false');
   await expect.element(page.getByRole('button', { name: '开始验收' })).toBeVisible();
-  await expect.element(page.getByRole('button', { name: '中断' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: '停止' })).not.toBeInTheDocument();
 });
 
 it.each([true, false])(
@@ -1696,27 +1813,54 @@ it.each([true, false])(
     const promptNode = prompt.element();
     await vi.waitFor(() => expect(wire.progressSubscribe).toHaveBeenCalledOnce());
 
-    await act(async () => page.getByRole('button', { name: '中断' }).click());
-    await expect.element(page.getByText('正在停止本轮分析…')).toBeVisible();
+    const stop = page.getByRole('button', { name: '停止', exact: true });
+    await expect.element(stop).toHaveAttribute('aria-keyshortcuts', 'Escape');
+    if (hasDraft) {
+      await act(async () => prompt.click());
+      await act(async () => userEvent.keyboard('{Escape}'));
+    } else {
+      await act(async () => stop.click());
+    }
     await expect.element(editor).toHaveAttribute('aria-readonly', 'true');
     expect(editor.element()).toBe(editorNode);
     expect(prompt.element()).toBe(promptNode);
     await expect.element(prompt).toHaveAttribute('readonly');
     await expect.element(page.getByRole('button', { name: '发送', exact: true })).toBeDisabled();
     if (hasDraft) await expect.element(editor).toHaveTextContent('需求草稿一');
-    await expect.element(page.getByRole('button', { name: '中断' })).not.toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: '停止' })).not.toBeInTheDocument();
     await expect.element(page.getByRole('button', { name: '结束澄清' })).not.toBeInTheDocument();
-    await vi.waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce());
+    expect(unsubscribe).not.toHaveBeenCalled();
     expect(wire.progressSubscribe).toHaveBeenCalledOnce();
     expect(wire.act).toHaveBeenCalledOnce();
 
     wire.get.mockResolvedValue(analysisDetail(stopped, 3));
     await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
-    await expect.element(page.getByText('正在停止本轮分析…')).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce());
     if (hasDraft) {
       await expect.element(editor).toHaveAttribute('aria-readonly', 'false');
+      await expect.element(prompt).not.toHaveAttribute('readonly');
       expect(editor.element()).toBe(editorNode);
       await expect.element(page.getByRole('button', { name: '开始验收' })).toBeVisible();
+
+      const revised = analysisWaiting({
+        requestId: 'next-clarification-job',
+        checkpointValue: { ...checkpointValue, round: 2, pendingFeedback: true },
+        job: true,
+      });
+      wire.act.mockImplementationOnce(async () => {
+        const next = analysisDetail(revised, 4);
+        wire.get.mockResolvedValue(next);
+        return next;
+      });
+      const feedback = '补充撤销后的操作记录';
+      await act(async () => prompt.fill(feedback));
+      await act(async () => userEvent.keyboard('{Shift>}{Enter}{/Shift}'));
+      expect(wire.act.mock.lastCall?.[0].action).toMatchObject({
+        kind: 'resume',
+        requestId: 'stopped-form',
+        value: { kind: 'revise', feedback },
+      });
+      await expect.element(prompt).toHaveAttribute('readonly');
     } else {
       await expect.element(page.getByRole('button', { name: '重新生成草稿' })).toBeVisible();
     }
@@ -2047,7 +2191,13 @@ it('shows the first requirements draft and resumes only after all clarification 
 it('keeps the source-material draft visible and editable after a clarification job fails', async () => {
   const question = '如何验收取消成功？';
   const instruction = '保留需求资料的验收信息。';
-  const suggestion = { ...firstAnalysis, successCriteria: [], questions: [question] };
+  const outcome = '\n\n## 可验证结果\n\n- 订单显示已取消';
+  const suggestion = {
+    ...firstAnalysis,
+    markdown: firstAnalysis.markdown + outcome,
+    successCriteria: [],
+    questions: [question],
+  };
   const failed = analysisWaiting({
     requestId: 'source-review',
     checkpointValue: {
@@ -2074,11 +2224,11 @@ it('keeps the source-material draft visible and editable after a clarification j
   await expect.element(editor.getByText(instruction)).not.toBeInTheDocument();
 
   const approve = page.getByRole('button', { name: '开始验收' });
-  await expect.element(approve).toBeDisabled();
-  const revised = '# 需求草稿一 revised\n\n原始背景';
+  await expect.element(approve).toBeEnabled();
+  const revised = '# 需求草稿一 revised\n\n原始背景' + outcome;
   await appendToRequirementHeading(' revised');
   await expect.element(draft.getByRole('heading', { name: '需求草稿一 revised' })).toBeVisible();
-  await act(async () => page.getByLabelText('验收标准（每行一项）').fill('订单显示已取消'));
+  await expect.element(page.getByLabelText('验收标准（每行一项）')).not.toBeInTheDocument();
   await act(async () => approve.click());
   expect(wire.act.mock.calls[0]?.[0].action).toMatchObject({
     kind: 'resume',
@@ -2351,8 +2501,7 @@ it('serializes a pending auto-save and immediately accepts using its new form pl
   await expect.element(editor).toHaveTextContent('需求草稿一 first');
   await expect.element(page.getByText('正在生成需求文档…')).not.toBeInTheDocument();
   await appendToRequirementHeading(' newer', '需求草稿一 first');
-  const criteria = page.getByLabelText('验收标准（每行一项）');
-  await act(async () => criteria.fill('连续取消只成功一次'));
+  await expect.element(page.getByLabelText('验收标准（每行一项）')).not.toBeInTheDocument();
   await act(async () => page.getByRole('button', { name: '开始验收' }).click());
   expect(wire.act).toHaveBeenCalledOnce();
   await expect.element(editor).toHaveAttribute('aria-readonly', 'false');
@@ -2380,7 +2529,7 @@ it('serializes a pending auto-save and immediately accepts using its new form pl
       value: {
         kind: 'submit',
         markdown: '# 需求草稿一 first newer\n\n原始背景',
-        successCriteria: ['连续取消只成功一次'],
+        successCriteria: firstAnalysis.successCriteria,
       },
     }),
   ]);
@@ -2468,4 +2617,320 @@ it('shows document write failures and lets the owner retry saving without anothe
   await act(async () => error.getByRole('button', { name: '重试保存' }).click());
   await expect.element(error.getByText('需求文档保存失败：目录不可写')).not.toBeInTheDocument();
   expect(wire.act).toHaveBeenCalledOnce();
+});
+
+it('places the v3 start action beneath the flow and leaves later steps disabled', async () => {
+  const brief = { kind: 'requirement.brief', schemaVersion: 1, id: 'brief', revision: '1' };
+  const locked = bindRequirement({ ...createDefaultTemplate(), protocol: 1 as const }, brief);
+  wire.get.mockResolvedValue(
+    analysisDetail(
+      {
+        ...analysisWorkflow,
+        template: locked,
+        baseTemplate: locked,
+        artifacts: [{ ref: brief, value: {} }],
+      },
+      1
+    )
+  );
+  wire.act.mockResolvedValue(analysisDetail(analysisWorkflow, 2));
+  await render();
+
+  const diagram = page.getByRole('tablist', { name: '需求步骤' });
+  const controls = page.getByRole('group', { name: '需求分析操作' });
+  const start = controls.getByRole('button', { name: '启动分析' });
+  await expect
+    .element(diagram.getByRole('tab', { name: '需求分析' }))
+    .toHaveAttribute('aria-selected', 'true');
+  await expect.element(diagram.getByRole('tab', { name: '归档' })).toBeDisabled();
+  await expect.element(start).toBeEnabled();
+  const composer = controls.getByRole('textbox', { name: '补充澄清' });
+  await expect.element(composer).toBeVisible();
+  await expect.element(composer).toHaveAttribute('readonly');
+  expect(
+    diagram.element().compareDocumentPosition(controls.element()) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).not.toBe(0);
+  expect(wire.act).not.toHaveBeenCalled();
+  await act(async () => start.click());
+  expect(wire.act.mock.calls[0]?.[0].action).toEqual({ kind: 'start', nodeId: analysisNode.id });
+});
+
+it('fixes v3 controls at the top, reviews the latest draft, and advances only after renewed review and sign-off', async () => {
+  const locked = { ...createDefaultTemplate(), protocol: 1 as const };
+  const state = { ...analysisWorkflow, template: locked, baseTemplate: locked };
+  const body = Array.from({ length: 35 }, (_, i) => `取消条件 ${i + 1}。`).join('\n\n');
+  const markdown = `# 需求草稿一\n\n${body}`;
+  const edited = `# 需求草稿一 已更新\n\n${body}`;
+  const clarified = `${edited}\n\n重复请求应返回原取消结果。`;
+  const rules = ['范围清楚', '处理重复提交'];
+  const checkpointValue = {
+    documentInstructions: requirementAnalysisHarness,
+    canRevise: true,
+    round: 0,
+    qualityGate: rules,
+    suggestion: { ...firstAnalysis, markdown },
+  };
+  const failedReport: Json = {
+    rules,
+    result: {
+      summary: '还有一条规则未通过',
+      checks: [
+        { ruleIndex: 0, passed: true, score: 90, evidence: '只覆盖未支付订单' },
+        {
+          ruleIndex: 1,
+          passed: false,
+          score: 45,
+          evidence: '没有写重复操作',
+          suggestion: '说明重复取消的行为',
+        },
+      ],
+    },
+  };
+  const passedReport = {
+    rules,
+    result: {
+      summary: '所有规则通过',
+      goals: ['取消条件 1。'],
+      successCriteria: ['取消条件 2。'],
+      outOfScope: [],
+      checks: [
+        { ruleIndex: 0, passed: true, score: 96, evidence: '只覆盖未支付订单' },
+        { ruleIndex: 1, passed: true, score: 100, evidence: '规定了重复请求的返回值' },
+      ],
+    },
+  };
+  const initial = analysisWaiting({ state, requestId: 'quality-form-1', checkpointValue });
+  const afterSave = {
+    ...checkpointValue,
+    suggestion: { ...firstAnalysis, markdown: edited },
+  };
+  const saved = analysisWaiting({ state, requestId: 'quality-form-2', checkpointValue: afterSave });
+  const working = analysisWaiting({
+    state,
+    requestId: 'quality-job',
+    checkpointValue: { ...afterSave, qualityReviewPending: true },
+    job: true,
+  });
+  const failed = analysisWaiting({
+    state,
+    requestId: 'quality-form-3',
+    checkpointValue: { ...afterSave, qualityReview: failedReport, qualityReviewAttempted: true },
+  });
+  const passing = analysisWaiting({
+    state,
+    requestId: 'quality-pass-1',
+    checkpointValue: { ...afterSave, qualityReview: passedReport, qualityReviewAttempted: true },
+  });
+  const revised = {
+    ...afterSave,
+    suggestion: { ...firstAnalysis, markdown: clarified },
+    qualityReviewAttempted: true,
+  } satisfies Json;
+  const afterClarification = analysisWaiting({
+    state,
+    requestId: 'quality-form-4',
+    checkpointValue: revised,
+  });
+  const passingAfterClarification = analysisWaiting({
+    state,
+    requestId: 'quality-pass-2',
+    checkpointValue: { ...revised, qualityReview: passedReport },
+  });
+  const formal = analysisDelivered(analysisAttempt.id);
+  const proof: Ref = {
+    kind: 'ply.requirements.quality',
+    schemaVersion: 1,
+    id: 'proof',
+    revision: '1',
+  };
+  const delivered = {
+    ...formal,
+    template: locked,
+    baseTemplate: locked,
+    deliveries: formal.deliveries.map((delivery) => ({
+      ...delivery,
+      outputs: { ...delivery.outputs, quality: [proof] },
+    })),
+    artifacts: [
+      {
+        ref: analysisRef,
+        value: {
+          ...firstAnalysis,
+          markdown: clarified,
+        },
+      },
+      { ref: proof, value: { ...passedReport, document: analysisRef } },
+    ],
+  };
+  const accepted: WorkflowState = {
+    ...delivered,
+    decisions: [
+      {
+        kind: 'accepted',
+        ownerId: 'owner',
+        deliveryId: analysisDelivery.id,
+        nodeId: analysisNode.id,
+        note: '',
+        createdAt: analysisDelivery.createdAt,
+      },
+    ],
+  };
+  const ack = deferred<WorkbenchDetail>();
+  const detailFor = (step: WorkflowState, revision: number) => ({
+    ...analysisDetail(step, revision),
+    stage: step === accepted ? '技术方案' : '需求分析',
+  });
+  wire.get.mockResolvedValue(detailFor(initial, 1));
+  wire.act
+    .mockImplementationOnce(async () => {
+      const detail = await ack.promise;
+      wire.get.mockResolvedValue(detail);
+      return detail;
+    })
+    .mockImplementationOnce(async () => {
+      const detail = detailFor(working, 3);
+      wire.get.mockResolvedValue(detail);
+      return detail;
+    })
+    .mockImplementationOnce(async () => {
+      const detail = detailFor(passing, 5);
+      wire.get.mockResolvedValue(detail);
+      return detail;
+    })
+    .mockImplementationOnce(async () => {
+      const detail = detailFor(afterClarification, 6);
+      wire.get.mockResolvedValue(detail);
+      return detail;
+    })
+    .mockImplementationOnce(async () => {
+      const detail = detailFor(passingAfterClarification, 7);
+      wire.get.mockResolvedValue(detail);
+      return detail;
+    })
+    .mockImplementationOnce(async () => {
+      const detail = detailFor(accepted, 8);
+      wire.get.mockResolvedValue(detail);
+      return detail;
+    });
+  container.className = 'emlight bg-background text-foreground';
+  container.style.cssText = 'width: 900px; max-width: 100%; height: 420px';
+  await page.viewport(950, 600);
+  await render();
+
+  const panel = page.getByRole('tabpanel', { name: '需求分析' });
+  const diagram = page.getByRole('tablist', { name: '需求步骤' });
+  const editor = panel.getByRole('textbox', { name: 'Markdown 正文' });
+  const composer = page.getByRole('textbox', { name: '补充澄清' });
+  const startReview = page.getByRole('button', { name: '开始验收', exact: true });
+  const sign = page.getByRole('button', { name: '签收', exact: true });
+  const next = page.getByRole('tab', { name: '技术方案' });
+  await expect.element(editor).toBeVisible();
+  await expect.element(page.getByRole('button', { name: '发送', exact: true })).toBeVisible();
+  await expect.element(startReview).toBeEnabled();
+  await expect.element(sign).not.toBeInTheDocument();
+  await expect.element(next).toBeDisabled();
+
+  const scrollHost = panel.element().closest('.overflow-y-auto');
+  if (!(scrollHost instanceof HTMLElement)) throw new Error('未找到正文滚动容器');
+  expect(scrollHost.contains(composer.element())).toBe(false);
+  const diagramPosition = diagram.element().getBoundingClientRect();
+  const composerPosition = composer.element().getBoundingClientRect();
+  scrollHost.scrollTop = scrollHost.scrollHeight;
+  expect(scrollHost.scrollTop).toBeGreaterThan(0);
+  expect(diagram.element().getBoundingClientRect().top).toBe(diagramPosition.top);
+  expect(composer.element().getBoundingClientRect().top).toBe(composerPosition.top);
+  expect(composerPosition.top).toBeGreaterThanOrEqual(diagramPosition.bottom);
+  expect(composerPosition.bottom).toBeLessThanOrEqual(scrollHost.getBoundingClientRect().top);
+
+  await appendToRequirementHeading(' 已更新');
+  await vi.waitFor(() => expect(wire.act).toHaveBeenCalledOnce());
+  await act(async () => startReview.click());
+  expect(wire.act).toHaveBeenCalledOnce();
+  await expect.element(editor).toHaveAttribute('aria-readonly', 'true');
+  await act(async () => ack.resolve(detailFor(saved, 2)));
+  await vi.waitFor(() =>
+    expect(wire.act.mock.calls[1]?.[0].action).toMatchObject({
+      kind: 'resume',
+      requestId: 'quality-form-2',
+      value: { kind: 'review-quality', markdown: edited },
+    })
+  );
+  await expect.element(editor).toHaveAttribute('aria-readonly', 'true');
+  await expect.element(composer).toHaveAttribute('readonly');
+  await expect.element(sign).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: '结束澄清' })).not.toBeInTheDocument();
+
+  wire.get.mockResolvedValue(detailFor(failed, 4));
+  await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
+  const reportHeading = panel.getByRole('heading', { name: '验收结果' });
+  const overall = panel.getByRole('complementary', { name: '整体验收' });
+  const rereview = page.getByRole('button', { name: '重新验收', exact: true });
+  await expect.element(reportHeading).toBeVisible();
+  await expect.element(panel.getByText(/说明重复取消的行为/)).toBeVisible();
+  await expect.element(panel.getByText('45/100', { exact: true })).toBeVisible();
+  const ruleResults = panel.getByRole('region', { name: '逐项验收结果' });
+  const [firstRule, secondRule] = ruleResults.getByRole('listitem').elements();
+  const firstBounds = firstRule.getBoundingClientRect();
+  const secondBounds = secondRule.getBoundingClientRect();
+  expect(firstBounds.left).toBe(secondBounds.left);
+  expect(secondBounds.top).toBeGreaterThanOrEqual(firstBounds.bottom);
+  expect(overall.element().getBoundingClientRect().left).toBeGreaterThan(firstBounds.right);
+  expect(
+    reportHeading.element().compareDocumentPosition(editor.element()) &
+      Node.DOCUMENT_POSITION_FOLLOWING
+  ).not.toBe(0);
+  await expect.element(editor).toHaveAttribute('aria-readonly', 'false');
+  await expect.element(sign).not.toBeInTheDocument();
+  await expect.element(next).toBeDisabled();
+
+  await act(async () => rereview.click());
+  await expect.element(sign).toBeEnabled();
+  await expect.element(composer).not.toHaveAttribute('readonly');
+  await expect.element(next).toBeDisabled();
+  await act(async () => composer.fill('补充重复提交时的行为'));
+  const sendClarification = page.getByRole('button', { name: '发送', exact: true });
+  expect(sendClarification.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+    sign.element().getBoundingClientRect().left
+  );
+  await act(async () => sendClarification.click());
+  expect(wire.act.mock.calls[3]?.[0].action).toMatchObject({
+    kind: 'resume',
+    requestId: 'quality-pass-1',
+    value: { kind: 'revise', feedback: '补充重复提交时的行为' },
+  });
+  await expect.element(reportHeading).not.toBeInTheDocument();
+  await expect.element(composer).toHaveValue('');
+  await expect.element(sign).not.toBeInTheDocument();
+  await expect.element(next).toBeDisabled();
+  await act(async () => rereview.click());
+  expect(wire.act.mock.calls[4]?.[0].action).toMatchObject({
+    kind: 'resume',
+    requestId: 'quality-form-4',
+    value: { kind: 'review-quality', markdown: clarified },
+  });
+  await expect.element(sign).toBeEnabled();
+  const captureDir = import.meta.env.VITE_PLY_REQUIREMENT_DETAIL_CAPTURE_DIR;
+  if (captureDir) {
+    container.style.height = '550px';
+    scrollHost.scrollTop = 0;
+    await Promise.all(
+      sign
+        .element()
+        .getAnimations()
+        .map((animation) => animation.finished)
+    );
+    await page.screenshot({
+      element: container,
+      path: `${captureDir}/requirement-quality-pass.png`,
+    });
+  }
+  await act(async () => sign.click());
+  expect(wire.act.mock.calls[5]?.[0].action).toMatchObject({
+    kind: 'resume',
+    requestId: 'quality-pass-2',
+    value: { kind: 'sign-quality' },
+  });
+  await expect.element(next).toHaveAttribute('aria-selected', 'true');
+  await expect.element(page.getByRole('tabpanel', { name: '技术方案' })).toBeVisible();
+  await expect.element(sign).not.toBeInTheDocument();
 });

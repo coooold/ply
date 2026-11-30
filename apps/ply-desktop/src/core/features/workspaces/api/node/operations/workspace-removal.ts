@@ -53,7 +53,7 @@ export type WorkspaceRemovalBroker = {
       {
         workspaceRegistry: {
           deleteWorktree(
-            input: { workspaceId: string; deleteBranch: boolean },
+            input: { workspaceId: string; deleteBranch: boolean; expectedBranch?: string },
             options?: { timeoutMs?: number }
           ): Promise<Result<void, DeleteVerbError>>;
           deleteWorkspace(input: { workspaceId: string }): Promise<Result<void, DeleteVerbError>>;
@@ -75,7 +75,7 @@ export async function deleteWorkspaceThroughRegistry(
   db: AppDb,
   runtimes: WorkspaceRemovalBroker,
   workspaceId: string,
-  options: { deleteBranch?: boolean; deleteConversations?: boolean } = {}
+  options: { deleteBranch?: boolean; deleteConversations?: boolean; expectedBranch?: string } = {}
 ): Promise<WorkspaceRemovalResult> {
   const workspace = createWorkspaceRegistry(db).getLive(workspaceId);
   if (!workspace) {
@@ -99,6 +99,7 @@ export async function deleteWorkspaceThroughRegistry(
     }),
     requireUnused: true,
     deleteBranch: options.deleteBranch ?? false,
+    expectedBranch: options.expectedBranch,
     deleteConversations: options.deleteConversations ?? false,
   });
 }
@@ -159,6 +160,7 @@ async function removeWorkspaceThroughRegistry(
     host: HostRef;
     requireUnused: boolean;
     deleteBranch?: boolean;
+    expectedBranch?: string;
     deleteConversations?: boolean;
   }
 ): Promise<WorkspaceRemovalResult> {
@@ -189,7 +191,13 @@ async function removeWorkspaceThroughRegistry(
     const verb = client.data.workspaceRegistry;
     const removed =
       params.workspace.kind === 'worktree'
-        ? await verb.deleteWorktree({ workspaceId, deleteBranch: params.deleteBranch ?? false })
+        ? await verb.deleteWorktree({
+            workspaceId,
+            deleteBranch: params.deleteBranch ?? false,
+            ...(params.expectedBranch !== undefined
+              ? { expectedBranch: params.expectedBranch }
+              : {}),
+          })
         : await verb.deleteWorkspace({ workspaceId });
     if (!removed.success) {
       if (removed.error.type === 'host-unreachable') {

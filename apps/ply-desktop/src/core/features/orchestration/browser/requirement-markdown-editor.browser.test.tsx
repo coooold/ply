@@ -92,6 +92,10 @@ it('locks user edits while streaming, immediately updates text and briefly flash
   await render(initial, true, 'stream-1');
   await expect.element(editor()).toHaveAttribute('contenteditable', 'false');
   await expect.element(editor()).toHaveAttribute('aria-readonly', 'true');
+  const preview = editor().element();
+  if (!(preview instanceof HTMLElement)) throw new Error('未找到 Markdown 预览');
+  await act(async () => preview.focus());
+  await expect.element(editor()).toHaveFocus();
   await act(async () => userEvent.keyboard('不应输入'));
   expect(onChange).not.toHaveBeenCalled();
 

@@ -2,9 +2,11 @@ import { gitBranchRefSchema } from '@ply/core/runtimes/git/api';
 import { procedure } from '@ply/wire/rpc';
 import { z } from 'zod';
 import {
-  REQUIREMENT_ANALYSIS_VERSION,
+  isModernRequirementAnalysisVersion,
+  REQUIREMENT_QUALITY_VERSION,
   requirementAnalysisManifest,
 } from '../plugins/builtin/requirements/manifest';
+import type { Template } from './plugins/graph';
 import { requirementAnalysisProgressSchema } from './requirement-analysis-progress';
 import { activitySchema, cleanupSchema } from './rollback-activity';
 import type { WorkflowState, workflowActionsFor } from './workflow-state';
@@ -92,7 +94,7 @@ export function isSimpleWorkbenchTemplate(definition: WorkbenchTemplate['definit
   );
 }
 
-/** Published templates lock the plugin version, independent of the template's ID and revision. */
+/** Detects the modern analysis intake (v2 and newer) by its locked plugin version. */
 export function isV2RequirementWorkbenchTemplate(
   definition: WorkbenchTemplate['definition']
 ): boolean {
@@ -108,9 +110,31 @@ export function isV2RequirementWorkbenchTemplate(
         typeof node === 'object' &&
         !Array.isArray(node) &&
         node.type === requirementAnalysisManifest.type &&
-        node.version === REQUIREMENT_ANALYSIS_VERSION
+        typeof node.version === 'string' &&
+        isModernRequirementAnalysisVersion(node.version)
     )
   );
+}
+
+export function initialRequirementAnalysisNode(template: Pick<Template, 'workflow' | 'nodes'>) {
+  if (template.workflow === 'simple') return;
+  // Follow the plan's requirement input instead of assuming the built-in node ID.
+  const source = template.nodes.find(({ type }) => type === 'ply.development-plan')?.inputs
+    .requirements?.[0];
+  if (source?.kind !== 'output') return;
+  const node = template.nodes.find(({ id }) => id === source.nodeId);
+  if (
+    node?.type !== requirementAnalysisManifest.type ||
+    !isModernRequirementAnalysisVersion(node.version)
+  )
+    return;
+  if (
+    node.version === REQUIREMENT_QUALITY_VERSION &&
+    (node.deps.length > 0 ||
+      Object.values(node.inputs).some((sources) => sources.some(({ kind }) => kind === 'output')))
+  )
+    return;
+  return node;
 }
 
 const baselineSelection = z.object({
@@ -144,6 +168,7 @@ const create = z.object({
   content: sourceContent.optional(),
   strategy,
   template: templateKey,
+  startRequirementAnalysis: z.literal(true).optional(),
   projects: z
     .array(
       baselineSelection.extend({
@@ -205,6 +230,11 @@ export const workbenchProcedures = {
   }),
   workbenchGet: procedure({ input: z.object({ id }), output: detail }),
   workbenchUpdate: procedure({ input: z.object({ id, revision, title, goal }), output: detail }),
+  workbenchDelete: procedure({
+    input: z.object({ id, deleteWorktrees: z.boolean() }),
+    output: z.void(),
+    callTimeoutMs: 0,
+  }),
   workbenchTemplates: procedure({ input: z.object({}), output: z.array(template) }),
   workbenchPublishTemplate: procedure({
     input: z.object({ id, title, definition: json, expectedVersion: revision }),

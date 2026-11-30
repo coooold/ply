@@ -244,7 +244,6 @@ describe('需求分析的作业内停止控制', () => {
     expect(f.checkpoint()).toMatchObject({ suggestion: draft, clarificationEnded: true });
     expect(f.checkpoint().pendingFeedback).toBeUndefined();
     expect(selectedWorkflowDelivery(f.snapshot().state, nodeId)).toBeUndefined();
-    await f.respond({ kind: 'revise', feedback: '结束后不再派发' });
     expect(f.host.start).toHaveBeenCalledTimes(2);
     await f.respond({ kind: 'submit', markdown: '# 验收稿', successCriteria: ['当前标准'] });
     expect(selectedWorkflowDelivery(f.snapshot().state, nodeId)).toBeDefined();

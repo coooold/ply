@@ -5,6 +5,7 @@ import type {
   SessionConfigOption,
   SetSessionConfigOptionRequest,
 } from '@agentclientprotocol/sdk';
+import { supportsSkillHubContext } from '@ply/builtin-skills';
 import type { Result } from '@ply/shared';
 import { ok, toSerializedError } from '@ply/shared';
 import { systemClock } from '@ply/shared/scheduling';
@@ -588,6 +589,13 @@ export class SessionCell {
             this.deps.resolveAttachment(this.deps.conversationId, attachment)
           )
         ));
+      // Preserve provider slash commands as-is and keep app guidance out of the
+      // persisted queue and user transcript, including when the agent replays it.
+      const receivesSkillHub = supportsSkillHubContext(this.deps.providerId);
+      const isCommand = /^\/[a-z][\w-]*(?::[\w-]+)*(?:\s|$)/i.test(prompt.text.trimStart());
+      const skillHubContext =
+        receivesSkillHub && !isCommand ? this.deps.getSkillHubContext?.() : undefined;
+      const hiddenContext = [skillHubContext, prompt.hiddenContext].filter(Boolean).join('\n\n');
       const promptRequest = {
         sessionId: this.acpSessionId,
         prompt: [
@@ -597,8 +605,8 @@ export class SessionCell {
             mimeType: attachment.mimeType,
           })),
           ...(prompt.text ? [{ type: 'text' as const, text: prompt.text }] : []),
-          ...(prompt.hiddenContext
-            ? [{ type: 'text' as const, text: wrapHiddenContext(prompt.hiddenContext) }]
+          ...(hiddenContext
+            ? [{ type: 'text' as const, text: wrapHiddenContext(hiddenContext) }]
             : []),
         ],
       };

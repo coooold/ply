@@ -1,7 +1,8 @@
+import { MAX_SKILL_HUB_CONTEXT_LENGTH, supportsSkillHubContext } from '@ply/builtin-skills';
 import type { Logger } from '@ply/shared/logger';
 import type { CanonicalHookEvent, ResolvedTuiProvider } from '#services/agent-plugins/api/plugins';
 import { defaultHookEventParser } from '#services/agent-plugins/api/plugins/helpers';
-import type { RawHookRequest } from './types';
+import type { HookResponse, RawHookRequest } from './types';
 
 export type HookConversationConfig = {
   conversationId: string;
@@ -11,6 +12,7 @@ export type HookConversationConfig = {
 export type TuiHookPipelineOptions = {
   getConversationConfig(conversationId: string): HookConversationConfig | null;
   getProvider(providerId: string): ResolvedTuiProvider | null;
+  getSkillHubContext?(providerId: string): string | undefined | Promise<string | undefined>;
   applyCanonicalEvent(conversationId: string, providerId: string, event: CanonicalHookEvent): void;
   logger: Logger;
 };
@@ -18,7 +20,7 @@ export type TuiHookPipelineOptions = {
 export class TuiHookPipeline {
   constructor(private readonly options: TuiHookPipelineOptions) {}
 
-  async handle(raw: RawHookRequest): Promise<void> {
+  async handle(raw: RawHookRequest): Promise<HookResponse | undefined> {
     const config = this.options.getConversationConfig(raw.ptyId);
     if (!config) {
       this.options.logger.warn('TuiHookPipeline: unrecognized hook conversation id', {
@@ -54,6 +56,25 @@ export class TuiHookPipeline {
     }
 
     this.options.applyCanonicalEvent(config.conversationId, config.providerId, event);
+
+    if (
+      raw.type !== 'session-start' ||
+      event.kind !== 'session' ||
+      !supportsSkillHubContext(config.providerId)
+    )
+      return;
+    try {
+      const context = await this.options.getSkillHubContext?.(config.providerId);
+      if (context && context.length <= MAX_SKILL_HUB_CONTEXT_LENGTH) {
+        return {
+          hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context },
+        };
+      }
+    } catch {
+      // This is optional reference text. A reader failure must not prevent the
+      // hook's session-id report or leak details from the source into logs.
+      this.options.logger.debug('TuiHookPipeline: SkillHub context unavailable');
+    }
   }
 }
 

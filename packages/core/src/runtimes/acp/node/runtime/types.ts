@@ -33,6 +33,8 @@ export interface AcpRuntimeDeps {
   host: AcpRuntimeProcessHost;
   resolveAttachment: ResolvePromptAttachment;
   intents: SessionIntentStore;
+  /** Desktop-local, already validated cache. Standalone remote workers omit this directory. */
+  skillHubDirectory?: string;
   /** Lifecycle reports into the conversation index (spec §3.3); defaults to a no-op. */
   conversationReports?: ConversationLifecycleReporter;
   clock?: Clock;
@@ -51,4 +53,5 @@ export interface SendPromptInput {
   prompt: PromptInput;
   /** 'queue' always queues; 'auto' (default) delivers if idle and queues while a turn is active. */
   placement?: PromptPlacement;
+  skillHubContext?: string | null;
 }

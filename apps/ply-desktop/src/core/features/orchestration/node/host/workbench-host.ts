@@ -566,6 +566,17 @@ export function createWorkbenchHost(options: WorkbenchHostOptions) {
   return {
     ...host,
     readAttemptWorkspaces: jobs.workspaces,
+    async canDeletePrivateWorkspace(workspace: AttemptWorkspace): Promise<boolean> {
+      if (workspace.provenance !== 'engine-private') return false;
+      const records = await jobs.readRecords(workspace);
+      return records.some(
+        (record) =>
+          record.service === REPO_INTEGRATE.id &&
+          (record.status === 'completed' || record.status === 'cancelled') &&
+          record.workspace !== undefined &&
+          canonicalJson(record.workspace) === canonicalJson(workspace)
+      );
+    },
     async canRetireWorkspace(workspace: AttemptWorkspace): Promise<boolean> {
       if (workspace.provenance !== 'engine-private' || workspace.exposed) return false;
       const records = await jobs.readRecords(workspace);

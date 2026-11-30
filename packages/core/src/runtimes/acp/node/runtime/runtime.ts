@@ -68,15 +68,19 @@ export class AcpRuntime {
     this.manager = manager;
   }
 
-  attachSession(input: AcpStartInput): ReturnType<SessionManager['attach']> {
-    return this.manager.attach(input);
+  attachSession(
+    input: AcpStartInput,
+    skillHubContext?: string | null
+  ): ReturnType<SessionManager['attach']> {
+    return this.manager.attach(input, skillHubContext);
   }
 
   startSession(
     input: AcpStartInput,
-    mode: AcpSessionStartMode
+    mode: AcpSessionStartMode,
+    skillHubContext?: string | null
   ): ReturnType<SessionManager['startSession']> {
-    return this.manager.startSession(input, mode);
+    return this.manager.startSession(input, mode, skillHubContext);
   }
 
   /** Runtime-internal graceful stop (persists suspended intent); not exposed on the wire. */
@@ -96,9 +100,16 @@ export class AcpRuntime {
     conversationId: string,
     prompt: PromptInput,
     placement?: PromptPlacement,
-    promptId: string = randomUUID()
+    promptId: string = randomUUID(),
+    skillHubContext?: string | null
   ): Promise<Result<{ queued: boolean }, AcpSendPromptError>> {
-    return this.manager.sendPrompt({ conversationId, prompt, placement, promptId });
+    return this.manager.sendPrompt({
+      conversationId,
+      prompt,
+      placement,
+      promptId,
+      skillHubContext,
+    });
   }
 
   editQueuedPrompt(

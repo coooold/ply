@@ -4,6 +4,12 @@ import { createBuiltinRegistry, createDefaultTemplate } from './builtins';
 import { buildPlanGraph, lockTemplate, type Template } from './graph';
 import { configureTemplatePlugins } from './plugin-settings';
 import { schemaRef } from './protocol';
+import { requirementQualityRules } from './requirement-quality';
+import {
+  defaultRequirementQualityGate,
+  legacyRequirementQualityGate,
+} from './requirement-quality-defaults';
+import { requirementAnalysisConfigSchema } from './schemas';
 
 describe('workflow plugin text settings', () => {
   it('only merges declared fields, using explicit configuration over the saved override and default', () => {
@@ -13,6 +19,7 @@ describe('workflow plugin text settings', () => {
     expect(defaults.nodes[0].config).toEqual({
       documentInstructions: expect.stringContaining('需求分析 Harness'),
       researchMcpTools: '',
+      qualityGate: defaultRequirementQualityGate,
     });
     const configured: Template = {
       ...template,
@@ -22,17 +29,58 @@ describe('workflow plugin text settings', () => {
       ],
     };
     const overrides = {
-      'ply.requirements': { documentInstructions: '不应覆盖', unknown: '忽略未声明字段' },
+      'ply.requirements': {
+        documentInstructions: '不应覆盖',
+        qualityGate: '锁定质量门禁',
+        unknown: '忽略未声明字段',
+      },
       'ply.technical-design': { documentInstructions: '保留缩进\n  第二行\n' },
     };
     const first = lockTemplate(registry, configureTemplatePlugins(registry, configured, overrides));
-    expect(first.nodes[0].config).toEqual({ documentInstructions: '', researchMcpTools: '' });
+    expect(first.nodes[0].config).toEqual({
+      documentInstructions: '',
+      researchMcpTools: '',
+      qualityGate: '锁定质量门禁',
+    });
     expect(first.nodes[1].config).toEqual({ documentInstructions: '保留缩进\n  第二行\n' });
     expect(template.nodes[0].config).toEqual({});
     const legacy = lockTemplate(registry, template);
     expect(configureTemplatePlugins(registry, template, overrides, legacy).nodes[0].config).toEqual(
       {}
     );
+  });
+
+  it.each([
+    { source: '设置覆盖', explicitGate: undefined, override: ' \n ' },
+    { source: '模板显式配置', explicitGate: ' \n ', override: '自定义规则' },
+  ])('新建时将 $source 中的空白门禁锁定为当前默认规则', ({ explicitGate, override }) => {
+    const registry = createBuiltinRegistry();
+    const template = createDefaultTemplate();
+    if (explicitGate !== undefined) template.nodes[0].config = { qualityGate: explicitGate };
+    const locked = lockTemplate(
+      registry,
+      configureTemplatePlugins(registry, template, {
+        'ply.requirements': { qualityGate: override },
+      })
+    );
+    expect(locked.nodes[0].config).toMatchObject({ qualityGate: defaultRequirementQualityGate });
+  });
+
+  it.each([undefined, ' \n '])('已锁定的空白或缺失门禁仍使用原默认规则：%j', (explicitGate) => {
+    const registry = createBuiltinRegistry();
+    const template = createDefaultTemplate();
+    const snapshot = createDefaultTemplate();
+    if (explicitGate !== undefined) snapshot.nodes[0].config = { qualityGate: explicitGate };
+    const previous = lockTemplate(registry, snapshot);
+    const updated = configureTemplatePlugins(
+      registry,
+      template,
+      { 'ply.requirements': { qualityGate: '仅对新需求生效' } },
+      previous
+    );
+    expect(updated.nodes[0].config).toEqual(previous.nodes[0].config);
+    const { qualityGate } = requirementAnalysisConfigSchema.parse(updated.nodes[0].config);
+    expect(requirementQualityRules(qualityGate)).toEqual(legacyRequirementQualityGate.split('\n'));
   });
 
   it('captures the exact settings for a deferred plugin before the development graph is expanded', () => {

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { builtinPluginDescriptors } from '@core/features/orchestration/api/plugins/builtin-catalog';
 import { pluginTextSettingsSchema } from '@core/features/orchestration/api/plugins/plugin-settings';
+import { requirementAnalysisConfigSchema } from '@core/features/orchestration/api/plugins/schemas';
 import { defineSettingsContribution } from '@core/primitives/settings/api';
 
 const pluginSettingsSchema = z.strictObject({
@@ -30,6 +31,11 @@ function validatePluginSettingsUpdate(
     for (const [key, value] of Object.entries(fields)) {
       if (!known?.has(key) && prior?.[key] !== value) {
         throw new Error(`插件未声明文本设置：${id}.${key}`);
+      }
+      if (id === 'ply.requirements' && key === 'qualityGate' && prior?.[key] !== value) {
+        const result = requirementAnalysisConfigSchema.safeParse({ qualityGate: value });
+        if (!result.success)
+          throw new Error(result.error.issues[0]?.message ?? '需求质量门禁格式不正确');
       }
     }
   }

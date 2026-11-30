@@ -1,4 +1,6 @@
 import os from 'node:os';
+import { formatSkillHubContext } from '@ply/builtin-skills';
+import { readSkillHubCache } from '@ply/builtin-skills/node';
 import type { Logger } from '@ply/shared/logger';
 import type { PluginRegistry } from '@ply/shared/plugins';
 import { defineWireComponent, requireContract } from '@ply/wire/worker';
@@ -27,6 +29,7 @@ import { userShellEnvContract } from '#services/shell-env/api';
 
 export const tuiAgentsComponentConfigSchema = z.object({
   intentsFilePath: z.string().min(1).optional(),
+  skillHubDirectory: z.string().min(1).optional(),
   lifecycle: z
     .object({
       session: idlePolicyConfigSchema.optional(),
@@ -55,6 +58,7 @@ export function createTuiAgentsComponent(options: CreateTuiAgentsComponentOption
       const env = () => dependencies.userEnv.get();
       const runtimeLogger = options.logger ?? logger;
       const homeDir = os.homedir();
+      const skillHubDirectory = config.skillHubDirectory;
       const exec = new NodeExecutionContext({ env });
       const dependencyResolver = createHostDependencyResolverFromDependency(
         dependencies.hostDependencies
@@ -83,6 +87,10 @@ export function createTuiAgentsComponent(options: CreateTuiAgentsComponentOption
         spawner: new NodePtySpawner(),
         releaseGitCredentialChannel: (nonce) =>
           dependencies.gitCredentialChannels.release({ nonce }),
+        getSkillHubContext: skillHubDirectory
+          ? (providerId) =>
+              formatSkillHubContext(providerId, readSkillHubCache(skillHubDirectory)?.skills ?? [])
+          : undefined,
         lifecycle: config.lifecycle,
         logger: runtimeLogger,
       });

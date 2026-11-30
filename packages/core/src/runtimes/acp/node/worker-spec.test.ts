@@ -30,4 +30,16 @@ describe('acpWorkerSpec', () => {
     expect(SESSION_IDLE_MS).toBe(60 * 60_000);
     expect(ACP_CONNECTION_IDLE_TTL_MS).toBe(120_000);
   });
+
+  it('passes only an explicitly configured local SkillHub directory to the worker', () => {
+    const [component, options] = acpWorkerSpec({
+      pluginRegistry: createPluginRegistry<CLIAgentPluginProvider>(),
+      executable: '/w/acp.mjs',
+      env: {},
+      dependencies: {} as AcpWorkerSpecInput['dependencies'],
+      intentsFilePath: '/data/acp-intents.json',
+      skillHubDirectory: '/data/skill-hub',
+    });
+    expect(component.configSchema.parse(options.config).skillHubDirectory).toBe('/data/skill-hub');
+  });
 });

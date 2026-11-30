@@ -17,12 +17,18 @@ import { ConfirmButton } from '@core/primitives/keybindings/browser/confirm-butt
 import { defineModal } from '@core/primitives/modals/react';
 import { useCloseGuard } from '@core/primitives/modals/react/use-close-guard';
 import { getOrchestrationClient, type OrchestrationClient } from '../api/client';
+import { templateSchema } from '../api/plugins/graph';
 import {
   DEFAULT_WORKBENCH_TEMPLATE_ID,
+  initialRequirementAnalysisNode,
   isSimpleWorkbenchTemplate,
   isV2RequirementWorkbenchTemplate,
 } from '../api/workbench-contract';
 import { WorkbenchExecutionErrorDialog } from '../browser/workbench-execution-error-dialog';
+import {
+  REQUIREMENT_ANALYSIS_VERSION,
+  REQUIREMENT_QUALITY_VERSION,
+} from '../plugins/builtin/requirements/manifest';
 import {
   useWorkbenchTemplates,
   workbenchRequirementsKey,
@@ -35,6 +41,7 @@ type Preview = {
   templateLabel: string;
   simple: boolean;
   requirementV2: boolean;
+  automaticAnalysis: boolean;
 };
 type Draft = {
   sourceBranch?: GitBranchRef;
@@ -156,6 +163,12 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
   const simple = template !== undefined && isSimpleWorkbenchTemplate(template.definition);
   const requirementV2 =
     template !== undefined && isV2RequirementWorkbenchTemplate(template.definition);
+  const definition = requirementV2 ? templateSchema.safeParse(template?.definition) : undefined;
+  const initialAnalysis = definition?.success
+    ? initialRequirementAnalysisNode(definition.data)
+    : undefined;
+  const startRequirementAnalysis = initialAnalysis?.version === REQUIREMENT_QUALITY_VERSION;
+  const automaticAnalysis = initialAnalysis?.version === REQUIREMENT_ANALYSIS_VERSION;
   const selected = candidates.filter((candidate) => candidate.draft !== undefined);
   const selectedBlocked = selected.find((candidate) => candidate.blocked);
   const disabledReason = !candidates.length
@@ -224,6 +237,7 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
       setPreview({
         simple,
         requirementV2,
+        automaticAnalysis,
         projectLabels: new Map(selected.map(({ id, label }) => [id, label])),
         templateLabel: `${template.title} · v${template.version}`,
         input: {
@@ -243,6 +257,7 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
           }),
           template: { id: template.id, version: template.version },
           strategy,
+          ...(startRequirementAnalysis && { startRequirementAnalysis: true as const }),
         },
       });
     } catch (cause) {
@@ -300,11 +315,14 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
           };
         }),
       };
-      await (await getOrchestrationClient()).workbenchCreate(submission.current);
+      const created = await (await getOrchestrationClient()).workbenchCreate(submission.current);
       void queries.invalidateQueries({ queryKey: workbenchRequirementsKey });
       complete();
       toast.success(preview.simple ? '简化流程已创建' : '需求已新增', {
-        description: '可在侧边栏的「进行中」查看。',
+        description:
+          preview.input.startRequirementAnalysis && created.status === 'not-started'
+            ? '分析未启动。可在侧边栏的「进行中」打开需求，查看分析状态。'
+            : '可在侧边栏的「进行中」查看。',
       });
     } catch (cause) {
       toast.error(preview.simple ? '创建简化流程失败' : '创建需求失败', {
@@ -356,7 +374,12 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
                     {preview.input.content}
                   </dd>
                   <dd className="text-xs text-foreground-muted">
-                    保存时保留原文。确认创建后，需求分析将自动生成首稿。
+                    保存时保留原文。
+                    {preview.input.startRequirementAnalysis
+                      ? '创建后将原文交给 Agent 生成需求首稿。'
+                      : preview.automaticAnalysis
+                        ? '确认创建后，需求分析将自动生成首稿。'
+                        : '创建后可前往需求详情查看分析状态。'}
                   </dd>
                 </div>
               )}
@@ -489,7 +512,11 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
             disabled={creating || missingTarget || missingMetadata}
             onClick={() => void create()}
           >
-            {creating ? '创建中…' : '确认创建'}
+            {creating
+              ? '创建中…'
+              : preview.input.startRequirementAnalysis
+                ? '创建并发送给 Agent 分析'
+                : '确认创建'}
           </ConfirmButton>
         </Dialog.Footer>
       </>
@@ -625,7 +652,8 @@ const RequirementIntakeModal = observer(function RequirementIntakeModal({
             {simple
               ? '跳过需求分析，直接进入开发、测试和归档。确认预览前不会创建任务或工作树。'
               : requirementV2
-                ? '提交后，只读 Agent 会生成需求名称、目标简述和集成分支。确认创建后，自动生成首份需求文档。'
+                ? '提交后，只读 Agent 会生成需求名称、目标简述和集成分支。' +
+                  (automaticAnalysis ? '确认创建后，自动生成首份需求文档。' : '')
                 : '提交后，Agent 会生成需求名称、目标简述和集成分支。确认预览前不会创建需求或工作树。'}
           </p>
         </fieldset>

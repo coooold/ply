@@ -57,25 +57,35 @@ describe('需求分析实时草稿提取', () => {
 describe('需求分析实时预览作用域', () => {
   const key = { requirementId: 'req', attemptId: 'attempt', jobId: 'job' };
 
-  it('合并高频更新，只通知最新序列，读取须匹配需求、本轮和作业', () => {
+  it('立即展示首批正文、合并后续更新，读取须匹配需求、本轮和作业', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const onChange = vi.fn();
     const progress = createRequirementAnalysisProgress(onChange);
-    const lease = progress.start(key, new AbortController().signal);
-    expect(onChange).toHaveBeenCalledExactlyOnceWith(key, { sequence: 0, phase: 'preparing' });
+    const lease = progress.start(key, new AbortController().signal, 'claude');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(key, {
+      sequence: 0,
+      phase: 'preparing',
+      provider: 'claude',
+    });
 
     lease.update({ phase: 'writing', markdown: '# 标题' });
+    expect(onChange).toHaveBeenLastCalledWith(key, {
+      phase: 'writing',
+      markdown: '# 标题',
+      provider: 'claude',
+      sequence: 1,
+    });
     lease.update({ phase: 'writing', markdown: '# 标题\n内容' });
     lease.update({ phase: 'writing', markdown: '# 标题\n内容' });
-    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledTimes(2);
     expect(progress.read('req', 'attempt', 'old-job')).toBeUndefined();
     expect(progress.read('req', 'another-attempt', 'job')).toBeUndefined();
     expect(progress.read('another-request', 'attempt', 'job')).toBeUndefined();
-    const latest = { phase: 'writing', markdown: '# 标题\n内容', sequence: 2 };
+    const latest = { phase: 'writing', markdown: '# 标题\n内容', provider: 'claude', sequence: 2 };
     expect(progress.read('req', 'attempt', 'job')).toEqual(latest);
     vi.runOnlyPendingTimers();
     expect(onChange).toHaveBeenLastCalledWith(key, latest);
-    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenCalledTimes(3);
     progress.dispose();
   });
 
@@ -97,6 +107,6 @@ describe('需求分析实时预览作用域', () => {
     current.update({ phase: 'validating' });
     vi.runOnlyPendingTimers();
     expect(progress.read('req', 'attempt', 'new')).toBeUndefined();
-    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenCalledTimes(4);
   });
 });

@@ -1,3 +1,4 @@
+import { BUNDLED_SKILL_CONTEXT_MARKER } from '@ply/builtin-skills';
 import { z } from 'zod';
 import { promptAttachmentSchema } from './attachments';
 export type { PromptAttachment } from './attachments';
@@ -32,4 +33,14 @@ export function wrapHiddenContext(text: string): string {
 
 export function isHiddenContextBlock(text: string): boolean {
   return text.startsWith(HIDDEN_CONTEXT_OPEN) && text.endsWith(HIDDEN_CONTEXT_CLOSE);
+}
+
+/** A provider may derive a fallback title by joining prompt blocks and collapsing whitespace. */
+export function stripFlattenedBundledSkillContext(title: string): string {
+  const open = `${HIDDEN_CONTEXT_OPEN.trimEnd()} ${BUNDLED_SKILL_CONTEXT_MARKER} `;
+  const close = ` ${HIDDEN_CONTEXT_CLOSE.trimStart()}`;
+  if (!title.endsWith(close)) return title;
+  if (title.startsWith(open)) return '';
+  const offset = title.indexOf(` ${open}`);
+  return offset === -1 ? title : title.slice(0, offset);
 }

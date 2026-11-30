@@ -28,6 +28,7 @@ import {
 import {
   acpStartInputSchema,
   acpSessionStartModeSchema,
+  acpSkillHubContextSchema,
   cancelTurnCommandSchema,
   changeQueuePromptOrderCommandSchema,
   deleteQueuedPromptCommandSchema,
@@ -53,12 +54,15 @@ const terminalOutputKeySchema = z.object({ terminalId: z.string() });
 
 export const acpApiContract = defineContract({
   attach: fallible({
-    input: acpStartInputSchema,
+    input: acpStartInputSchema.extend({ skillHubContext: acpSkillHubContextSchema }),
     data: z.object({ sessionId: z.string().nullable() }),
     error: acpStartErrorSchema,
   }),
   startSession: fallible({
-    input: acpStartInputSchema.extend({ mode: acpSessionStartModeSchema }),
+    input: acpStartInputSchema.extend({
+      mode: acpSessionStartModeSchema,
+      skillHubContext: acpSkillHubContextSchema,
+    }),
     data: startSessionResultSchema,
     error: acpLaunchErrorSchema,
   }),

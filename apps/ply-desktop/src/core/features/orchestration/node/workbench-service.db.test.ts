@@ -325,12 +325,15 @@ describe('多项目工作台：宿主操作与真实 SQLite/Git', () => {
     // Publish before changing settings; the template stays usable without a version bump.
     const initial = request();
     const first = open();
+    const initialGate = '说明重复取消的预期结果。';
+    const updatedGate = '说明退款失败的恢复路径。';
     await first.settings.update('plugins', {
       disabledPluginIds: [],
       textOverrides: {
         'ply.requirements': {
           documentInstructions: '首版\n  检查清单',
           researchMcpTools: 'knowledge:search',
+          qualityGate: initialGate,
         },
       },
     });
@@ -341,6 +344,7 @@ describe('多项目工作台：宿主操作与真实 SQLite/Git', () => {
     expect(requirementsConfig(await first.procedures.workbenchGet({ id: initial.id }))).toEqual({
       documentInstructions: '首版\n  检查清单',
       researchMcpTools: 'knowledge:search',
+      qualityGate: initialGate,
     });
     const restarted = open();
     await expect(restarted.settings.get('plugins')).resolves.toMatchObject({
@@ -353,7 +357,9 @@ describe('多项目工作台：宿主操作与真实 SQLite/Git', () => {
     });
     await restarted.settings.update('plugins', {
       disabledPluginIds: [],
-      textOverrides: { 'ply.requirements': { documentInstructions: '新版' } },
+      textOverrides: {
+        'ply.requirements': { documentInstructions: '新版', qualityGate: updatedGate },
+      },
     });
     const edited = await restarted.procedures.workbenchUpdate({
       id: created.id,
@@ -364,6 +370,7 @@ describe('多项目工作台：宿主操作与真实 SQLite/Git', () => {
     expect(requirementsConfig(edited)).toEqual({
       documentInstructions: '首版\n  检查清单',
       researchMcpTools: 'knowledge:search',
+      qualityGate: initialGate,
     });
     const second = {
       ...request(),
@@ -376,6 +383,7 @@ describe('多项目工作台：宿主操作与真实 SQLite/Git', () => {
     expect(requirementsConfig(await restarted.procedures.workbenchGet({ id: second.id }))).toEqual({
       documentInstructions: '新版',
       researchMcpTools: '',
+      qualityGate: updatedGate,
     });
   });
   it('旧记录不会在读回或重放时补启动，也不启动锁定的 v1 模板', async () => {
@@ -426,86 +434,113 @@ describe('多项目工作台：宿主操作与真实 SQLite/Git', () => {
       service.dispose();
     }
   });
-  it('首次分析未启动时只在有效的创建请求重放时补派发，权限失败保留为节点错误', async () => {
-    const input = request();
-    const loadProject = async (id: string) => ({
-      id,
-      type: 'local' as const,
-      path: join(root, id),
-      repositoryWorkspaceId: 'repo-' + id,
-    });
-    const authorDraft = vi.fn(async () => {
-      throw new PluginError('SCOPE_DENIED', 'Codex 凭据不可用，请先完成认证。');
-    });
-    const host = createWorkbenchHost({
-      directory: join(root, 'jobs'),
-      resolveRepository: () => null,
-      authorDraft,
-      task: {
-        allocate: async () => {
-          throw new Error('需求分析不应分配工作树');
-        },
-        dispatch: async () => {
-          throw new Error('需求分析不应派发开发任务');
-        },
-        cancel: async () => {},
-      },
-    });
-    const interrupted = createWorkbenchService(fixture.db, loadProject, host, async () => {
-      throw new Error('模拟创建已保存、首次执行尚未启动');
-    });
-    try {
-      await expect(interrupted.procedures.workbenchCreate(input)).rejects.toThrow(
-        '首次执行尚未启动'
-      );
-      const saved = await interrupted.procedures.workbenchGet({ id: input.id });
-      expect(saved.state?.initialAnalysisRequested).toBe(true);
-      expect(saved.state?.attempts).toEqual([]);
-      expect(authorDraft).not.toHaveBeenCalled();
-    } finally {
-      interrupted.dispose();
-    }
-    const restarted = createWorkbenchService(fixture.db, loadProject, host);
-    const api = restarted.procedures;
-    try {
-      expect((await api.workbenchGet({ id: input.id })).state?.attempts).toEqual([]);
-      expect(restarted.recoverableIds()).not.toContain(input.id);
-      await expect(api.workbenchCreate({ ...input, goal: '不同提交' })).rejects.toThrow(
-        '已被其他提交使用'
-      );
-      expect(authorDraft).not.toHaveBeenCalled();
-      const [first, replay] = await Promise.all([
-        api.workbenchCreate(input),
-        api.workbenchCreate(input),
-      ]);
-      expect(first.status).toBe('in-progress');
-      expect(replay.id).toBe(first.id);
-      await expect
-        .poll(
-          async () => {
-            await restarted.recover(input.id);
-            return (await api.workbenchGet({ id: input.id })).state?.attempts[0]?.status;
-          },
-          { timeout: 15_000 }
-        )
-        .toBe('failed');
-      await api.workbenchCreate(input);
-      const failed = await api.workbenchGet({ id: input.id });
-      expect(failed.state?.attempts).toHaveLength(1);
-      expect(failed.state?.attempts[0]).toMatchObject({
-        failure: { code: 'SCOPE_DENIED', message: 'Codex 凭据不可用，请先完成认证。' },
+  it.each(['v2 自动派发', 'v3 在预览确认发送'] as const)(
+    '%s：只在匹配的创建重试时补派发，权限失败保留为节点错误',
+    async (mode) => {
+      const input = request();
+      if (mode === 'v3 在预览确认发送') {
+        input.startRequirementAnalysis = true;
+      } else {
+        const v2 = get().workbenchPublishTemplate({
+          id: 'interrupted-v2',
+          title: '已发布的 v2 需求流程',
+          expectedVersion: 0,
+          definition: z
+            .json()
+            .parse(createDefaultTemplate('independent', { requirementAnalysisVersion: '2.0.0' })),
+        });
+        input.template = { id: v2.id, version: v2.version };
+      }
+      const loadProject = async (id: string) => ({
+        id,
+        type: 'local' as const,
+        path: join(root, id),
+        repositoryWorkspaceId: 'repo-' + id,
       });
-      expect(failed.state?.attempts[0]?.waiting).toBeUndefined();
-      expect(
-        failed.state?.artifacts.some(({ ref }) => ref.kind === REQUIREMENT_ANALYSIS_DRAFT_KIND)
-      ).toBe(false);
-      expect(authorDraft).toHaveBeenCalledOnce();
-    } finally {
-      restarted.dispose();
-      await host.dispose();
-    }
-  }, 30_000);
-  it('创建后只派发一次首稿作业，完成澄清、验收并从固定上版再次改稿', async () => {
+      const authorDraft = vi.fn(async () => {
+        throw new PluginError('SCOPE_DENIED', 'Codex 凭据不可用，请先完成认证。');
+      });
+      const host = createWorkbenchHost({
+        directory: join(root, 'jobs'),
+        resolveRepository: () => null,
+        authorDraft,
+        task: {
+          allocate: async () => {
+            throw new Error('需求分析不应分配工作树');
+          },
+          dispatch: async () => {
+            throw new Error('需求分析不应派发开发任务');
+          },
+          cancel: async () => {},
+        },
+      });
+      const interrupted = createWorkbenchService(fixture.db, loadProject, host, async () => {
+        throw new Error('模拟创建已保存、首次执行尚未启动');
+      });
+      try {
+        await expect(interrupted.procedures.workbenchCreate(input)).rejects.toThrow(
+          '首次执行尚未启动'
+        );
+        const saved = await interrupted.procedures.workbenchGet({ id: input.id });
+        expect(saved.state?.initialAnalysisRequested).toBe(true);
+        expect(saved.state?.attempts).toEqual([]);
+        expect(authorDraft).not.toHaveBeenCalled();
+      } finally {
+        interrupted.dispose();
+      }
+      const restarted = createWorkbenchService(fixture.db, loadProject, host);
+      const api = restarted.procedures;
+      const wire = createTestWire(
+        orchestrationContract,
+        createOrchestrationWireController(fixture.db, loadProject, undefined, restarted)
+      );
+      try {
+        expect((await api.workbenchGet({ id: input.id })).state?.attempts).toEqual([]);
+        expect(restarted.recoverableIds()).not.toContain(input.id);
+        await expect(api.workbenchCreate({ ...input, goal: '不同提交' })).rejects.toThrow(
+          '已被其他提交使用'
+        );
+        if (input.startRequirementAnalysis) {
+          await expect(
+            api.workbenchCreate({ ...input, startRequirementAnalysis: undefined })
+          ).rejects.toThrow('已被其他提交使用');
+        }
+        expect(authorDraft).not.toHaveBeenCalled();
+        const [first, replay] = await Promise.all([
+          wire.client.workbenchCreate(input),
+          wire.client.workbenchCreate(input),
+        ]);
+        expect(first.status).toBe('in-progress');
+        expect(replay.id).toBe(first.id);
+        await expect
+          .poll(
+            async () => {
+              await restarted.recover(input.id);
+              return (await api.workbenchGet({ id: input.id })).state?.attempts[0]?.status;
+            },
+            { timeout: 15_000 }
+          )
+          .toBe('failed');
+        await api.workbenchCreate(input);
+        const failed = await api.workbenchGet({ id: input.id });
+        expect(failed.state?.attempts).toHaveLength(1);
+        expect(failed.state?.attempts[0]).toMatchObject({
+          failure: { code: 'SCOPE_DENIED', message: 'Codex 凭据不可用，请先完成认证。' },
+        });
+        expect(failed.state?.attempts[0]?.waiting).toBeUndefined();
+        expect(
+          failed.state?.artifacts.some(({ ref }) => ref.kind === REQUIREMENT_ANALYSIS_DRAFT_KIND)
+        ).toBe(false);
+        expect(authorDraft).toHaveBeenCalledOnce();
+      } finally {
+        await wire.dispose();
+        restarted.dispose();
+        await host.dispose();
+      }
+    },
+    30_000
+  );
+  it('锁定的 v2 流程只派发一次首稿作业，完成澄清、验收并从固定上版再次改稿', async () => {
     const rounds: Array<ReturnType<typeof authoringRequestSchema.parse>> = [];
     const jobs = new Map<string, ResumeEvent>();
     const draft = {
@@ -558,7 +593,15 @@ describe('多项目工作台：宿主操作与真实 SQLite/Git', () => {
       }
     );
     try {
-      const input = request();
+      const v2 = service.procedures.workbenchPublishTemplate({
+        id: 'locked-v2-test',
+        title: '已发布的 v2 需求流程',
+        expectedVersion: 0,
+        definition: z
+          .json()
+          .parse(createDefaultTemplate('independent', { requirementAnalysisVersion: '2.0.0' })),
+      });
+      const input = { ...request(), template: { id: v2.id, version: v2.version } };
       const [created, replay] = await Promise.all([
         service.procedures.workbenchCreate(input),
         service.procedures.workbenchCreate(input),

@@ -20,6 +20,7 @@ type ToolOptions = {
   approvedToolCount: number;
 };
 type Options = {
+  getSkillHubContext?(provider: Provider): string | undefined;
   resolveProvider(
     provider: Provider,
     signal: AbortSignal
@@ -564,9 +565,12 @@ export function createGeneralAgentTaskRunner(options: Options): GeneralAgentTask
           'SCOPE_DENIED',
           '当前通用 Agent 任务没有获准的只读文档工具。请核对 Agent 与已授权的文档工具，或补充可分享的需求正文。'
         );
-      const prompt = tools?.availability
-        ? tools.availability + '\n\n' + input.prompt
-        : input.prompt;
+      const basePrompt = [tools?.availability, input.prompt].filter(Boolean).join('\n\n');
+      const context = options.getSkillHubContext?.(execution.provider);
+      const promptWithSkills = context ? context + '\n\n' + basePrompt : basePrompt;
+      // Optional references must not cause an otherwise valid task to exceed the job budget.
+      const prompt =
+        Buffer.byteLength(promptWithSkills) <= MAX_PROMPT ? promptWithSkills : basePrompt;
       if (Buffer.byteLength(prompt) > MAX_PROMPT)
         throw new GeneralAgentTaskError('INVALID_CONFIG', '任务内容超出大小限制。');
 

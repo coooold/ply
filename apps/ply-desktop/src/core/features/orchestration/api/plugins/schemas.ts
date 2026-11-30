@@ -19,6 +19,12 @@ import {
   textSchema,
 } from './protocol';
 import type { NodeRegistry } from './registry';
+import {
+  MAX_REQUIREMENT_QUALITY_RULE_LENGTH,
+  MAX_REQUIREMENT_QUALITY_RULES,
+  requirementQualityRules,
+  validateRequirementQualityReview,
+} from './requirement-quality';
 
 const items = <T extends z.ZodType>(item: T) => z.array(item).max(256);
 const ids = items(idSchema);
@@ -75,9 +81,19 @@ export const requirementDocumentSchema = z.strictObject({
 });
 export const requirementAnalysisConfigSchema = documentAuthoringConfigSchema.extend({
   researchMcpTools: pluginSettingTextSchema.optional(),
+  qualityGate: pluginSettingTextSchema
+    .refine((setting) => {
+      const rules = requirementQualityRules(setting);
+      return (
+        rules.length <= MAX_REQUIREMENT_QUALITY_RULES &&
+        rules.every((rule) => rule.length <= MAX_REQUIREMENT_QUALITY_RULE_LENGTH)
+      );
+    }, '需求质量门禁最多 20 条规则，每条最多 500 字。')
+    .optional(),
 });
 export const REQUIREMENT_ANALYSIS_FORM_KIND = 'ply.requirements.analysis';
 export const REQUIREMENT_ANALYSIS_DRAFT_KIND = 'ply.requirements.draft';
+export const REQUIREMENT_QUALITY_PROOF_KIND = 'ply.requirements.quality';
 export const REQUIREMENT_ANALYSIS_INTERRUPTED = 'REQUIREMENT_ANALYSIS_INTERRUPTED';
 export const REQUIREMENT_ANALYSIS_FINISHED = 'REQUIREMENT_ANALYSIS_FINISHED';
 const analysisQuestionText = z.string().trim().min(1).max(2000);
@@ -124,7 +140,7 @@ export const requirementAnalysisGeneratedClarificationSchema = z.strictObject({
   questions: generatedAnalysisQuestions.min(1).refine(uniqueQuestions, '澄清问题不能重复'),
 });
 const analysisAnswers = z
-  .array(z.strictObject({ question: analysisQuestionText, answer: analysisAnswer }))
+  .array(z.strictObject({ question: analysisQuestionText, answer: analysisAnswer.nullable() }))
   .max(128);
 const analysisDraftFields = requirementDocumentSchema.extend({
   markdown: markdownDocumentSchema,
@@ -148,7 +164,7 @@ export const requirementAnalysisFormSchema = z.union([
   z.strictObject({ kind: z.literal('finish') }),
   z.strictObject({
     kind: z.literal('clarify'),
-    answers: z.array(analysisAnswer).min(1).max(32),
+    answers: z.array(analysisAnswer.nullable()).min(1).max(32),
     markdown: markdownDocumentSchema.optional(),
   }),
   z.strictObject({
@@ -164,12 +180,66 @@ export const requirementAnalysisFormSchema = z.union([
     successCriteria: texts.min(1).optional(),
   }),
   z.strictObject({ kind: z.literal('submit') }),
+  z.strictObject({ kind: z.literal('review-quality'), markdown: markdownDocumentSchema }),
+  z.strictObject({ kind: z.literal('sign-quality') }),
   z.strictObject({
     kind: z.literal('submit'),
     markdown: markdownDocumentSchema,
     successCriteria: texts.min(1),
   }),
 ]);
+
+const requirementQualityRulesSchema = z
+  .array(z.string().trim().min(1).max(MAX_REQUIREMENT_QUALITY_RULE_LENGTH))
+  .min(1)
+  .max(MAX_REQUIREMENT_QUALITY_RULES);
+const requirementQualityText = z.string().trim().min(1).max(500);
+const requirementOutcomeItems = z.array(requirementQualityText).max(20);
+export const requirementQualityResultSchema = z.strictObject({
+  summary: requirementQualityText,
+  checks: z
+    .array(
+      z.strictObject({
+        ruleIndex: z
+          .number()
+          .int()
+          .nonnegative()
+          .max(MAX_REQUIREMENT_QUALITY_RULES - 1),
+        passed: z.boolean(),
+        score: z.number().int().min(0).max(100),
+        evidence: requirementQualityText,
+        suggestion: requirementQualityText.optional(),
+      })
+    )
+    .min(1)
+    .max(MAX_REQUIREMENT_QUALITY_RULES),
+  // With a passing review, use material from this exact Markdown instead of
+  // carrying the older draft's hidden structured fields into downstream stages.
+  goals: requirementOutcomeItems.min(1).optional(),
+  successCriteria: requirementOutcomeItems.min(1).optional(),
+  outOfScope: requirementOutcomeItems.optional(),
+});
+export type RequirementQualityResult = z.infer<typeof requirementQualityResultSchema>;
+
+const requirementQualityReviewFields = z.strictObject({
+  rules: requirementQualityRulesSchema,
+  result: requirementQualityResultSchema,
+});
+const requirementQualityReviewSchema = requirementQualityReviewFields.refine(
+  ({ rules, result }) => validateRequirementQualityReview(rules, result),
+  '验收结果必须逐条对应锁定门禁规则，且未通过项需给出改进建议。'
+);
+export type RequirementQualityReview = z.infer<typeof requirementQualityReviewSchema>;
+export const requirementQualityProofSchema = requirementQualityReviewFields
+  .extend({ document: refSchema })
+  .refine(
+    ({ rules, result, document }) =>
+      document.kind === 'requirement.doc' &&
+      document.schemaVersion === 1 &&
+      validateRequirementQualityReview(rules, result) &&
+      result.checks.every((check) => check.passed),
+    '门禁证明必须对应本次需求文档，且全部规则通过。'
+  );
 
 const requirementAnalysisContextSchema = z.strictObject({
   previous: requirementAnalysisDraftSchema.optional(),
@@ -194,6 +264,11 @@ export const requirementAnalysisCheckpointSchema = z.strictObject({
   draftError: textSchema.optional(),
   /** Job identity for deduplicating error notifications during this failure. */
   draftFailure: z.strictObject({ id: idSchema, code: idSchema.optional() }).optional(),
+  qualityGate: requirementQualityRulesSchema.optional(),
+  qualityReviewPending: z.literal(true).optional(),
+  qualityReviewAttempted: z.literal(true).optional(),
+  qualityReview: requirementQualityReviewSchema.optional(),
+  qualityError: textSchema.optional(),
   formId: idSchema.optional(),
   jobId: idSchema.optional(),
 });
@@ -216,6 +291,19 @@ export function hasUnappliedRequirementClarifications({
     suggestion?.questions.some((question) =>
       answers.some((answer) => answer.question === requirementAnalysisQuestionText(question))
     ) ?? false
+  );
+}
+
+/** An existing draft can start a new clarification after a prior round ended. */
+export function canReviseRequirementDraft(state: RequirementAnalysisCheckpoint): boolean {
+  return (
+    state.canRevise &&
+    !!state.suggestion &&
+    !state.clarificationQuestions?.length &&
+    !state.pendingClarification &&
+    // A replacement is allowed only when the preceding free-form feedback failed.
+    (!state.pendingFeedback || !!state.draftError) &&
+    !hasUnappliedRequirementClarifications({ ...state, pendingFeedback: undefined })
   );
 }
 
@@ -417,11 +505,22 @@ export const authoringRequestSchema = z
     inputs: bindingsSchema,
     documentInstructions: pluginSettingTextSchema.optional(),
     requirementAnalysis: requirementAnalysisContextSchema.optional(),
+    requirementQualityReview: z
+      .strictObject({ markdown: markdownDocumentSchema, rules: requirementQualityRulesSchema })
+      .optional(),
   })
   .refine(
     ({ kind, requirementAnalysis }) =>
       requirementAnalysis === undefined || kind === 'requirement.doc',
     '需求研判上下文只能用于需求文档'
+  )
+  .refine(
+    ({ kind, requirementAnalysis, requirementQualityReview, documentInstructions }) =>
+      requirementQualityReview === undefined ||
+      (kind === 'requirement.doc' &&
+        requirementAnalysis === undefined &&
+        documentInstructions === undefined),
+    '需求质量验收不可混用资料调研或草稿编写上下文。'
   );
 export type DraftKind = z.infer<typeof authoringRequestSchema>['kind'];
 export const authoringResultSchema = z.discriminatedUnion('kind', [

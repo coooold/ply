@@ -3,6 +3,7 @@ import {
   ACP_FORM_CUSTOM_ANSWER_META_KEY,
   ACP_FORM_SECRET_META_KEY,
   ACP_FORM_TIMEOUT_META_KEY,
+  stripFlattenedBundledSkillContext,
   type EnrichHook,
 } from '@ply/core/runtimes/acp/api';
 
@@ -65,8 +66,15 @@ function codexMeta(meta: CreateElicitationRequest['_meta']): object | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : null;
 }
 
-/** codex-acp represents startup diagnostics as synthetic failed tool calls. */
 export const enrichCodexUpdate: EnrichHook = (event, raw) => {
+  if (event.kind === 'title') {
+    // codex-acp's fallback title can include all flattened prompt text blocks.
+    const title = stripFlattenedBundledSkillContext(event.title);
+    if (title === event.title) return event;
+    return title ? { ...event, title } : { kind: 'ignored' };
+  }
+
+  // codex-acp represents startup diagnostics as synthetic failed tool calls.
   if (
     event.kind !== 'tool_call' ||
     event.status !== 'failed' ||

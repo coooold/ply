@@ -50,9 +50,14 @@ export class TuiHookServer {
           return;
         }
         this.handler({ ptyId, type, body })
-          .then(() => {
-            res.writeHead(200);
-            res.end();
+          .then((output) => {
+            if (output) {
+              res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify(output));
+            } else {
+              res.writeHead(200);
+              res.end();
+            }
           })
           .catch((error) => {
             this.logger.warn('TuiHookServer: handler error', { error: String(error) });

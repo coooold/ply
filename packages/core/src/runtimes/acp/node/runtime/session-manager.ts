@@ -190,7 +190,10 @@ export class SessionManager {
     });
   }
 
-  async attach(input: AcpStartInput): Promise<Result<{ sessionId: string | null }, AcpStartError>> {
+  async attach(
+    input: AcpStartInput,
+    skillHubContext?: string | null
+  ): Promise<Result<{ sessionId: string | null }, AcpStartError>> {
     if (
       input.inheritConfiguredMcp === false ||
       this.retained.get(input.conversationId)?.descriptor.inheritConfiguredMcp === false
@@ -210,13 +213,15 @@ export class SessionManager {
         everMaterialized: input.sessionId !== null,
       });
     if (existing) entry.refreshDescriptor(input);
+    if (skillHubContext !== undefined) entry.skillHubContext = skillHubContext;
     entry.saveIntent();
     return ok({ sessionId: entry.descriptor.sessionId });
   }
 
   async startSession(
     input: AcpStartInput,
-    mode: AcpSessionStartMode
+    mode: AcpSessionStartMode,
+    skillHubContext?: string | null
   ): Promise<
     Result<
       {
@@ -250,6 +255,7 @@ export class SessionManager {
     if (restored || (!entry.initialQueueConsumed && !entry.descriptor.initialQueue?.length)) {
       entry.refreshDescriptor(input);
     }
+    if (skillHubContext !== undefined) entry.skillHubContext = skillHubContext;
     if (entry.descriptor.sessionId) entry.saveIntent();
     this.lifecycle.recordInput(input.conversationId);
 
@@ -377,17 +383,19 @@ export class SessionManager {
     await entry.waitForEviction();
     if (!entry.isCurrent()) return acpErr.conversationNotFound(input.conversationId);
 
+    if (
+      !input.prompt.text.trim() &&
+      !input.prompt.hiddenContext?.trim() &&
+      !input.prompt.attachments?.length
+    )
+      return acpErr.invalidState('A prompt needs text or an attachment');
+    if (input.skillHubContext !== undefined) entry.skillHubContext = input.skillHubContext;
+
     const acquired = await entry.acquire();
     if (!acquired.success) return this.mapWakeError(acquired.error);
     const lease = acquired.data;
     try {
       let acceptance;
-      if (
-        !input.prompt.text.trim() &&
-        !input.prompt.hiddenContext?.trim() &&
-        !input.prompt.attachments?.length
-      )
-        return acpErr.invalidState('A prompt needs text or an attachment');
       try {
         acceptance = {
           id: input.promptId,

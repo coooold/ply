@@ -3,7 +3,12 @@ import { deferred } from '@ply/shared/testing';
 import { peek } from '@ply/wire/state';
 import { describe, expect, it, vi } from 'vitest';
 import { acpErr } from '#runtimes/acp/api';
-import { makeAcpHarness, makeStartInput } from '#runtimes/acp/node/acp-test-support';
+import { wrapHiddenContext } from '#runtimes/acp/api/models/prompt';
+import {
+  makeAcpHarness,
+  makeStartInput,
+  testSkillHubContext,
+} from '#runtimes/acp/node/acp-test-support';
 import { SessionCell } from '#runtimes/acp/node/session/cell';
 import { emptyRetainedPresentation } from '#runtimes/acp/node/state/live-models';
 import { createMemorySessionIntentStore } from '#services/session-intents/api';
@@ -70,11 +75,16 @@ describe('ACP restoration continuity', () => {
         await runtime.dispose();
         runtime = new AcpRuntime(h.deps);
         await runtime.reconcile();
-        expect((await runtime.startSession(input, 'resume')).success).toBe(true);
+        expect((await runtime.startSession(input, 'resume', testSkillHubContext)).success).toBe(
+          true
+        );
         await vi.waitFor(() => expect(h.agent.prompt).toHaveBeenCalledOnce());
         expect(h.agent.prompt).toHaveBeenCalledWith(
           expect.objectContaining({
-            prompt: [{ type: 'text', text: 'do not lose this prompt' }],
+            prompt: [
+              { type: 'text', text: 'do not lose this prompt' },
+              { type: 'text', text: wrapHiddenContext(testSkillHubContext) },
+            ],
           })
         );
       } finally {

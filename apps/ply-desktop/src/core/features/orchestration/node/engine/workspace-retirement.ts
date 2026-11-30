@@ -4,7 +4,19 @@ import { createBoundExec, ExecError } from '@ply/core/services/exec/api';
 import { KeyedMutex } from '@ply/shared/concurrency';
 import { z } from 'zod';
 import { PluginError } from '../../api/plugins/protocol';
-import { assertCommit, resolveRepository, workspaceGit } from '../host/git';
+import {
+  canonicalRepositoryRoot,
+  deliveryGit,
+  localBranchRef,
+  refCommit,
+  registeredWorktrees,
+} from '../delivery/git-retention';
+import {
+  assertCommit,
+  resolveRepository,
+  resolveRepositoryIdentity,
+  workspaceGit,
+} from '../host/git';
 import type { AttemptWorkspace } from '../host/jobs';
 import type { WorkbenchTaskPort } from '../host/workbench-host';
 
@@ -138,7 +150,8 @@ export function createPrivateIntegrationWorkspaces(
   async function withStoppedWorkspace<T>(
     workspace: AttemptWorkspace,
     operation: () => Promise<T>,
-    confirmStopped: (workspace: AttemptWorkspace) => Promise<boolean>
+    confirmStopped: (workspace: AttemptWorkspace) => Promise<boolean>,
+    { allowMissing = false }: { allowMissing?: boolean } = {}
   ): Promise<T | null> {
     if (workspace.provenance !== 'engine-private' || workspace.conversationId) return null;
     const identity = privateId.safeParse(workspace.workspaceId);
@@ -173,15 +186,17 @@ export function createPrivateIntegrationWorkspaces(
           return null;
         const stat = await exists(checkout);
         if (
-          !stat ||
-          !stat.isDirectory() ||
-          stat.isSymbolicLink() ||
-          (await realpath(checkout)) !== checkout
+          stat
+            ? !stat.isDirectory() ||
+              stat.isSymbolicLink() ||
+              (await realpath(checkout)) !== checkout
+            : !allowMissing
         )
           return null;
         // The durable job must report success and no possibility of reopen. An
         // unknown, dispatched-only or visibly exposed job is not safe to retire.
-        if (!(await confirmStopped(workspace)) || !(await checkProcess(checkout))) return null;
+        if (!(await confirmStopped(workspace)) || (stat && !(await checkProcess(checkout))))
+          return null;
         const tombstone = await exists(retired);
         if (!tombstone) await persist(retired, id);
         else if (
@@ -201,5 +216,42 @@ export function createPrivateIntegrationWorkspaces(
     });
   }
 
-  return { allocate, withStoppedWorkspace };
+  /** Explicit deletion can also remove the branch left by rollback retirement. */
+  async function deleteWorkspace(
+    workspace: AttemptWorkspace,
+    confirmStopped: (workspace: AttemptWorkspace) => Promise<boolean>
+  ) {
+    const removed = await withStoppedWorkspace(
+      workspace,
+      async () => {
+        const checkout = workspace.path;
+        const present = await exists(checkout);
+        const repository = await canonicalRepositoryRoot(workspace.repositoryPath);
+        if (repository !== workspace.repositoryPath) throw new Error('整合仓库已脱离锁定路径。');
+        const git = deliveryGit(repository);
+        const branch = await localBranchRef(git, workspace.branch);
+        const registration = (await registeredWorktrees(git)).find(({ path }) => path === checkout);
+        if (
+          (registration &&
+            (registration.primary || registration.locked || registration.branch !== branch)) ||
+          (present &&
+            (!registration ||
+              (await resolveRepositoryIdentity(checkout)) !==
+                (await resolveRepositoryIdentity(repository)) ||
+              (await workspaceGit(checkout)(['symbolic-ref', 'HEAD'])) !== branch))
+        ) {
+          throw new Error('私有整合树的仓库或分支已变更，未删除。');
+        }
+        if (registration) await git.exec(['worktree', 'remove', '--force', '--', checkout]);
+        if ((await refCommit(git, branch)) !== undefined)
+          await git.exec(['branch', '-D', '--', workspace.branch]);
+        return true;
+      },
+      confirmStopped,
+      { allowMissing: true }
+    );
+    if (!removed) throw new Error('无法确认私有整合树归属或仍有活动进程，未删除。');
+  }
+
+  return { allocate, withStoppedWorkspace, deleteWorkspace };
 }

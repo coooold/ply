@@ -145,7 +145,10 @@ export function GeneralAgentTaskSettings() {
   }
 
   return (
-    <div id="general-agent-task" className="space-y-1">
+    <div
+      id="general-agent-task"
+      className="flex flex-col gap-6 rounded-(--em-radius-lg) bg-(--em-surface-base) p-4"
+    >
       <SettingRow
         title="Agent 类型"
         description="用于需求分析、澄清等由 ply 发起的通用任务，不更改开发任务和聊天已经选定的 Agent。"
@@ -229,7 +232,7 @@ export function GeneralAgentTaskSettings() {
         </p>
       )}
       {result && (
-        <p role={result.success ? 'status' : 'alert'} className="px-2 py-1 text-sm wrap-anywhere">
+        <p role={result.success ? 'status' : 'alert'} className="text-sm wrap-anywhere">
           {result.message}
         </p>
       )}

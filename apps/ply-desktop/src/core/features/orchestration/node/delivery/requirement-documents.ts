@@ -19,9 +19,15 @@ import {
   type WorkflowState,
 } from '../../api/workflow-state';
 import { requirementDocumentsDirectorySchema } from '../../contributions/settings';
-import { REQUIREMENT_ANALYSIS_VERSION } from '../../plugins/builtin/requirements/manifest';
+import {
+  REQUIREMENT_QUALITY_VERSION,
+  isModernRequirementAnalysisVersion,
+} from '../../plugins/builtin/requirements/manifest';
 
+type DocumentFormat = 'legacy' | 'quality';
 type SaveVersion = {
+  format: DocumentFormat;
+  index: number;
   ref: Ref;
   phase: '草稿' | '待验收' | '已验收';
   title: string;
@@ -99,7 +105,18 @@ function hash(value: string | Buffer) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-function documentName(id: string, { ref, phase, title }: SaveVersion) {
+function qualityFileId(id: string) {
+  // Workflow IDs are UUIDs at creation. Encode every code unit without case
+  // folding or stripping separators, also supporting case-insensitive volumes.
+  return `v3-${Buffer.from(id, 'utf16le').toString('hex')}`;
+}
+
+function documentName(id: string, { format, index, ref, phase, title }: SaveVersion) {
+  if (format === 'quality') {
+    // Keep the owner-approved snapshot separate from any external edits to the
+    // earlier review export. Only the working-copy path is shared across phases.
+    return `需求-${qualityFileId(id)}-${phase}-${index}.md`;
+  }
   const label = title
     .normalize('NFC')
     .replace(/[^\p{L}\p{N}_-]+/gu, '-')
@@ -109,20 +126,32 @@ function documentName(id: string, { ref, phase, title }: SaveVersion) {
 }
 
 function requirementNodes(state: WorkflowState) {
-  return state.template.nodes.filter(
-    ({ type, version }) => type === 'ply.requirements' && version === REQUIREMENT_ANALYSIS_VERSION
+  return new Map<string, DocumentFormat>(
+    state.template.nodes.flatMap(({ id, type, version }) =>
+      type === 'ply.requirements' && isModernRequirementAnalysisVersion(version)
+        ? [[id, version === REQUIREMENT_QUALITY_VERSION ? 'quality' : 'legacy']]
+        : []
+    )
+  );
+}
+
+function requirementAttempts(state: WorkflowState, nodes: ReadonlyMap<string, DocumentFormat>) {
+  return new Map(
+    state.attempts.flatMap(({ id, nodeId }) => {
+      const format = nodes.get(nodeId);
+      return format ? [[id, format] as const] : [];
+    })
   );
 }
 
 function documentVersions(state: WorkflowState): SaveVersion[] {
-  const nodeIds = new Set(requirementNodes(state).map(({ id }) => id));
-  const requirementAttempts = new Set(
-    state.attempts.filter(({ nodeId }) => nodeIds.has(nodeId)).map(({ id }) => id)
-  );
+  const nodes = requirementNodes(state);
+  const attempts = requirementAttempts(state, nodes);
   const decisions = new Map(state.decisions.map(({ deliveryId, kind }) => [deliveryId, kind]));
-  const deliveryPhases = new Map<string, '待验收' | '已验收'>();
+  const deliveryPhases = new Map<string, { format: DocumentFormat; phase: '待验收' | '已验收' }>();
   for (const { id, nodeId, check, outputs } of state.deliveries) {
-    if (!nodeIds.has(nodeId)) continue;
+    const format = nodes.get(nodeId);
+    if (!format) continue;
     const decision = decisions.get(id);
     // Accepted refs remain exportable after rollback or supersession. An
     // unaccepted file is a snapshot only of the currently selected candidate.
@@ -136,26 +165,37 @@ function documentVersions(state: WorkflowState): SaveVersion[] {
     for (const ref of Object.values(outputs).flat()) {
       if (ref.kind !== 'requirement.doc') continue;
       const key = refKey(ref);
-      if (phase === '已验收' || !deliveryPhases.has(key)) deliveryPhases.set(key, phase);
+      if (phase === '已验收' || !deliveryPhases.has(key))
+        deliveryPhases.set(key, { format, phase });
     }
   }
 
   const versions: SaveVersion[] = [];
-  for (const artifact of state.artifacts) {
+  for (const [index, artifact] of state.artifacts.entries()) {
     const { ref, attemptId, value } = artifact;
-    if (
-      ref.kind === REQUIREMENT_ANALYSIS_DRAFT_KIND &&
-      attemptId &&
-      requirementAttempts.has(attemptId)
-    ) {
+    const format = attemptId && attempts.get(attemptId);
+    if (ref.kind === REQUIREMENT_ANALYSIS_DRAFT_KIND && format) {
       const draft = requirementAnalysisDraftSchema.parse(value);
-      versions.push({ ref, phase: '草稿', title: draft.title, markdown: draft.markdown });
+      versions.push({
+        format,
+        index,
+        ref,
+        phase: '草稿',
+        title: draft.title,
+        markdown: draft.markdown,
+      });
     } else if (ref.kind === 'requirement.doc') {
-      const phase = deliveryPhases.get(refKey(ref));
-      if (!phase) continue;
+      const delivery = deliveryPhases.get(refKey(ref));
+      if (!delivery) continue;
       const document = requirementDocumentSchema.parse(value);
       if (document.markdown)
-        versions.push({ ref, phase, title: document.title, markdown: document.markdown });
+        versions.push({
+          ...delivery,
+          index,
+          ref,
+          title: document.title,
+          markdown: document.markdown,
+        });
     }
   }
   return versions;
@@ -163,11 +203,12 @@ function documentVersions(state: WorkflowState): SaveVersion[] {
 
 type WorkingCopy = { index: number; markdown: string };
 
-function workingCopy(state: WorkflowState): WorkingCopy | undefined {
+function workingCopy(state: WorkflowState, format: DocumentFormat): WorkingCopy | undefined {
   const candidates: WorkingCopy[] = [];
   const indexOf = (ref: Ref) =>
     state.artifacts.findIndex((item) => refKey(item.ref) === refKey(ref));
-  for (const { id } of requirementNodes(state)) {
+  for (const [id, nodeFormat] of requirementNodes(state)) {
+    if (nodeFormat !== format) continue;
     const delivery = selectedWorkflowDelivery(state, id);
     const formal = delivery?.check === 'pass' && delivery.outputs.document?.[0];
     if (
@@ -184,7 +225,8 @@ function workingCopy(state: WorkflowState): WorkingCopy | undefined {
     const checkpoint = requirementAnalysisCheckpointSchema.safeParse(
       state.artifacts[indexOf(attempt.waiting.checkpoint)]?.value
     ).data;
-    if (!checkpoint?.suggestion) continue;
+    const committedDraft = checkpoint?.suggestion;
+    if (!committedDraft) continue;
     // Publishing an artifact alone does not commit the handler result. Match
     // the committed checkpoint, not a late output or unsaved changes passed to the Agent.
     for (let index = state.artifacts.length - 1; index >= 0; index--) {
@@ -192,17 +234,28 @@ function workingCopy(state: WorkflowState): WorkingCopy | undefined {
       if (
         attemptId === attempt.id &&
         ref.kind === REQUIREMENT_ANALYSIS_DRAFT_KIND &&
-        isDeepStrictEqual(
-          requirementAnalysisDraftSchema.safeParse(value).data,
-          checkpoint.suggestion
-        )
+        isDeepStrictEqual(requirementAnalysisDraftSchema.safeParse(value).data, committedDraft)
       ) {
-        candidates.push({ index, markdown: checkpoint.suggestion.markdown });
+        candidates.push({ index, markdown: committedDraft.markdown });
         break;
       }
     }
   }
   return candidates.sort((a, b) => b.index - a.index)[0];
+}
+
+function qualityDraftMarkdownAt(
+  state: WorkflowState,
+  attempts: ReadonlyMap<string, DocumentFormat>,
+  index: number
+): string | undefined {
+  const artifact = state.artifacts[index];
+  if (!artifact?.attemptId || attempts.get(artifact.attemptId) !== 'quality') return;
+  const { ref, value } = artifact;
+  if (ref.kind === REQUIREMENT_ANALYSIS_DRAFT_KIND)
+    return requirementAnalysisDraftSchema.safeParse(value).data?.markdown;
+  if (ref.kind === 'requirement.doc')
+    return requirementDocumentSchema.safeParse(value).data?.markdown;
 }
 
 async function alreadySaved(destination: string, text: Buffer): Promise<boolean> {
@@ -257,11 +310,11 @@ async function stagedWrite(
 
 async function writeVersion(
   directory: Awaited<ReturnType<typeof prepareDirectory>>,
-  id: string,
+  name: string,
   version: SaveVersion
 ) {
   const text = Buffer.from(version.markdown, 'utf8');
-  const target = join(directory.path, documentName(id, version));
+  const target = join(directory.path, name);
   await assertUnchanged(directory);
   if (await alreadySaved(target, text)) return;
   await stagedWrite(directory, text, async (temporary) => {
@@ -274,20 +327,32 @@ async function writeVersion(
   });
 }
 
-const stampSchema = z.strictObject({
+const indexStampSchema = z.strictObject({
   index: z.number().int().nonnegative(),
+});
+const hashStampSchema = indexStampSchema.extend({
   hash: z.hex().length(64),
 });
-const receiptSchema = z.strictObject({
+const legacyReceiptSchema = z.strictObject({
   version: z.literal(1),
-  current: stampSchema.optional(),
-  pending: stampSchema.extend({ backup: z.uuid() }).optional(),
+  current: hashStampSchema.optional(),
+  pending: hashStampSchema.extend({ backup: z.uuid() }).optional(),
 });
-type WorkingReceipt = z.infer<typeof receiptSchema>;
+const qualityReceiptSchema = z.strictObject({
+  version: z.literal(2),
+  current: indexStampSchema.optional(),
+  pending: indexStampSchema.extend({ backup: z.uuid() }).optional(),
+});
+type WorkingStamp = { index: number; hash?: string };
+type WorkingReceipt = { current?: WorkingStamp; pending?: WorkingStamp & { backup: string } };
 
-function workingName(id: string) {
+function workingFileId(id: string, format: DocumentFormat) {
+  return format === 'quality' ? qualityFileId(id) : hash(id).slice(0, 16);
+}
+
+function workingName(identity: string) {
   // Titles are editable; only the immutable requirement identity owns this file.
-  return `需求-${hash(id).slice(0, 16)}-工作稿.md`;
+  return `需求-${identity}-工作稿.md`;
 }
 
 function workingConflict(path: string) {
@@ -327,29 +392,42 @@ async function readWorkingFile(path: string, limit: number) {
 
 async function writeWorkingCopy(
   directory: Awaited<ReturnType<typeof prepareDirectory>>,
-  id: string,
+  identity: string,
+  format: DocumentFormat,
   copy: WorkingCopy | undefined,
+  markdownAt: (index: number) => string | undefined,
   isCurrent: () => boolean
 ) {
-  const target = join(directory.path, workingName(id));
-  const journal = join(directory.path, `.ply-working-${hash(id).slice(0, 16)}.json`);
+  const target = join(directory.path, workingName(identity));
+  const journal = join(directory.path, `.ply-working-${identity}.json`);
   const limit = 512_000; // 128k UTF-16 code units in the Markdown schema.
-  const digestAt = async (path: string) => {
-    const bytes = await readWorkingFile(path, limit);
-    return bytes && hash(bytes);
+  const read = (path: string) => readWorkingFile(path, limit);
+  const matchesStamp = (bytes: Buffer | undefined, stamp: WorkingStamp | undefined): boolean => {
+    if (!bytes || !stamp) return !bytes && !stamp;
+    if (format === 'legacy') return hash(bytes) === stamp.hash;
+    const markdown = markdownAt(stamp.index);
+    return markdown !== undefined && bytes.equals(Buffer.from(markdown, 'utf8'));
   };
-  let receipt: WorkingReceipt = { version: 1 };
+  let receipt: WorkingReceipt = {};
   const originalReceipt = await readWorkingFile(journal, 2048);
   if (originalReceipt) {
     try {
-      receipt = receiptSchema.parse(JSON.parse(originalReceipt.toString('utf8')));
+      const schema = format === 'quality' ? qualityReceiptSchema : legacyReceiptSchema;
+      receipt = schema.parse(JSON.parse(originalReceipt.toString('utf8')));
     } catch {
       throw workingConflict(journal);
     }
   }
+  if (format === 'quality') {
+    // Recover only when the immutable artifact rows can still establish what
+    // the journal protects. Never adopt an unknown Markdown file as our own.
+    for (const stamp of [receipt.current, receipt.pending]) {
+      if (stamp && markdownAt(stamp.index) === undefined) throw workingConflict(journal);
+    }
+  }
   let lastReceipt = originalReceipt;
   async function saveReceipt(next: WorkingReceipt) {
-    const bytes = Buffer.from(JSON.stringify(next));
+    const bytes = Buffer.from(JSON.stringify({ version: format === 'quality' ? 2 : 1, ...next }));
     await stagedWrite(directory, bytes, async (temporary) => {
       const current = await readWorkingFile(journal, 2048);
       if (current ? !lastReceipt?.equals(current) : lastReceipt) throw workingConflict(journal);
@@ -359,7 +437,11 @@ async function writeWorkingCopy(
     lastReceipt = bytes;
     receipt = next;
   }
-  const backupFor = (suffix: string) => join(directory.path, `.ply-working-${suffix}.previous.md`);
+  const backupFor = (suffix: string) =>
+    join(
+      directory.path,
+      `.ply-working-${format === 'quality' ? identity + '-' : ''}${suffix}.previous.md`
+    );
   const restore = async (backup: string) => {
     await assertUnchanged(directory);
     await assertOutsideGit(directory.path);
@@ -375,19 +457,19 @@ async function writeWorkingCopy(
   };
 
   await assertUnchanged(directory);
-  let targetHash = await digestAt(target);
+  let targetBytes = await read(target);
   if (receipt.pending) {
     const { backup: suffix, ...pending } = receipt.pending;
     const backup = backupFor(suffix);
     const locked = await statIfPresent(backup);
     // Resume an interrupted publish without discarding an external edit captured in the backup.
-    if (targetHash === pending.hash) {
-      if (locked && (await digestAt(backup)) !== receipt.current?.hash)
+    if (matchesStamp(targetBytes, pending)) {
+      if (locked && !matchesStamp(await read(backup), receipt.current))
         throw workingConflict(backup);
-      await saveReceipt({ version: 1, current: pending });
+      await saveReceipt({ current: pending });
     } else {
       if (locked) {
-        if (targetHash !== undefined) {
+        if (targetBytes !== undefined) {
           // A restart can occur after the old entry was relinked but before
           // the journal was cleared. Only that exact inode proves recovery.
           const current = await lstat(target);
@@ -395,20 +477,22 @@ async function writeWorkingCopy(
             throw workingConflict(backup);
         } else {
           await restore(backup);
-          targetHash = await digestAt(target);
+          targetBytes = await read(target);
         }
       }
-      await saveReceipt({ version: 1, current: receipt.current });
+      await saveReceipt({ current: receipt.current });
     }
   }
 
-  if (targetHash !== undefined && targetHash !== receipt.current?.hash)
+  if (targetBytes !== undefined && !matchesStamp(targetBytes, receipt.current))
     throw workingConflict(target);
   if (!copy || copy.index < (receipt.current?.index ?? 0) || !isCurrent()) return;
+  if (format === 'quality' && markdownAt(copy.index) !== copy.markdown)
+    throw workingConflict(journal);
   const text = Buffer.from(copy.markdown, 'utf8');
-  const next = { index: copy.index, hash: hash(text) };
-  if (targetHash === next.hash) {
-    if (receipt.current?.index !== next.index) await saveReceipt({ version: 1, current: next });
+  const next = { index: copy.index, ...(format === 'legacy' && { hash: hash(text) }) };
+  if (targetBytes?.equals(text)) {
+    if (receipt.current?.index !== next.index) await saveReceipt({ current: next });
     return;
   }
 
@@ -417,9 +501,9 @@ async function writeWorkingCopy(
     const current = receipt.current;
     const backupId = randomUUID();
     const backup = backupFor(backupId);
-    await saveReceipt({ version: 1, current, pending: { ...next, backup: backupId } });
+    await saveReceipt({ current, pending: { ...next, backup: backupId } });
     if (!isCurrent()) return;
-    if (targetHash !== undefined) {
+    if (targetBytes !== undefined) {
       // Move the exact directory entry aside before installing with link (which
       // cannot replace). Re-check the captured bytes so a racing external save
       // is preserved and surfaced, even if it won after our initial read.
@@ -427,7 +511,7 @@ async function writeWorkingCopy(
       await assertOutsideGit(directory.path);
       await rename(target, backup);
       try {
-        if ((await digestAt(backup)) !== targetHash) throw workingConflict(target);
+        if (!(await read(backup))?.equals(targetBytes)) throw workingConflict(target);
       } catch (error) {
         await restore(backup);
         throw error;
@@ -443,15 +527,15 @@ async function writeWorkingCopy(
       await link(temporary, target);
     } catch (error) {
       if (hasCode(error, 'EEXIST'))
-        throw workingConflict(targetHash === undefined ? target : backup);
+        throw workingConflict(targetBytes === undefined ? target : backup);
       // Retain the journal and any backup. Another reconcile restores the old file.
       throw error;
     }
     // Do not drop the last filesystem link to the old inode: a process
     // that had it open can still write to it after the path replacement.
-    if (targetHash !== undefined && (await digestAt(backup)) !== targetHash)
+    if (targetBytes !== undefined && !(await read(backup))?.equals(targetBytes))
       throw workingConflict(backup);
-    await saveReceipt({ version: 1, current: next });
+    await saveReceipt({ current: next });
   });
 }
 
@@ -479,17 +563,20 @@ export function createRequirementDocumentSaver(options: {
           const state = options.state(id);
           if (!state) return;
           const versions = documentVersions(state);
-          const working = workingCopy(state);
-          if (!versions.length && !working) return;
+          const nodes = requirementNodes(state);
+          const workings = [...new Set(nodes.values())]
+            .map((format) => ({ format, copy: workingCopy(state, format) }))
+            .sort((a, b) => (b.copy?.index ?? -1) - (a.copy?.index ?? -1));
+          if (!versions.length && !workings.some(({ copy }) => copy)) return;
           const directory = options.directory();
           const existing = saved.get(id);
           const memo =
             existing?.directory === directory
               ? existing
               : { directory, versions: new Set<string>() };
-          const pending = versions.filter(
-            (version) => !memo.versions.has(documentName(id, version))
-          );
+          const pending = versions
+            .map((version) => ({ version, name: documentName(id, version) }))
+            .filter(({ name }) => !memo.versions.has(name));
           const root = await prepareDirectory(directory);
           // Bound the cache. The files themselves are the durable receipts;
           // after a restart or eviction, identical files are matched, not rewritten.
@@ -500,10 +587,10 @@ export function createRequirementDocumentSaver(options: {
             if (oldest !== undefined) saved.delete(oldest);
           }
           const failures: unknown[] = [];
-          for (const version of pending) {
+          for (const { name, version } of pending) {
             try {
-              await writeVersion(root, id, version);
-              memo.versions.add(documentName(id, version));
+              await writeVersion(root, name, version);
+              memo.versions.add(name);
             } catch (error) {
               // A hand-edited older file must not prevent the next revision
               // from being written. Keep each failed revision pending.
@@ -512,20 +599,33 @@ export function createRequirementDocumentSaver(options: {
           }
           // Restore an interrupted replacement even when today’s attempt has
           // no publishable version (for example, while it is running or stopped).
-          try {
-            await writeWorkingCopy(root, id, working, () => {
-              const latest = options.state(id);
-              return (
-                options.directory() === directory &&
-                !!latest &&
-                isDeepStrictEqual(working, workingCopy(latest))
+          const attempts = requirementAttempts(state, nodes);
+          let workingPath: string | undefined;
+          for (const { format, copy } of workings) {
+            try {
+              const identity = workingFileId(id, format);
+              await writeWorkingCopy(
+                root,
+                identity,
+                format,
+                copy,
+                (index) => qualityDraftMarkdownAt(state, attempts, index),
+                () => {
+                  const latest = options.state(id);
+                  return (
+                    options.directory() === directory &&
+                    !!latest &&
+                    isDeepStrictEqual(copy, workingCopy(latest, format))
+                  );
+                }
               );
-            });
-            const file = join(root.path, workingName(id));
-            if ((await statIfPresent(file))?.isFile()) memo.workingPath = file;
-          } catch (error) {
-            failures.unshift(error);
+              const file = join(root.path, workingName(identity));
+              if (!workingPath && (await statIfPresent(file))?.isFile()) workingPath = file;
+            } catch (error) {
+              failures.unshift(error);
+            }
           }
+          if (workingPath) memo.workingPath = workingPath;
           if (failures.length) throw failures[0];
           errors.delete(id);
         } catch (error) {

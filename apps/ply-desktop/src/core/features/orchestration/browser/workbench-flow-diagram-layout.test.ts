@@ -11,8 +11,8 @@ describe('layoutFlowDiagram', () => {
     const { nodes, edges, width, height } = layoutFlowDiagram(lanes);
     expect(nodes).toHaveLength(8);
     expect(new Set(nodes.map(({ y }) => y)).size).toBe(1);
-    expect(width).toBeLessThanOrEqual(830);
-    expect(height).toBeLessThan(50);
+    expect(width).toBeLessThanOrEqual(864);
+    expect(height).toBeLessThanOrEqual(54);
     expect(edges.map(({ source, target }) => [source, target])).toEqual(
       nodes.slice(1).map(({ node }, index) => [nodes[index].node.id, node.id])
     );
@@ -43,7 +43,7 @@ describe('layoutFlowDiagram', () => {
     ]);
     const longEdge = edges.find(({ source }) => source === 'separate');
     expect(longEdge?.target).toBe('review');
-    expect(longEdge?.path).toContain(' V 3 H ');
-    expect(Math.min(...nodes.map(({ y }) => y))).toBeGreaterThan(3);
+    expect(longEdge?.path).toContain(' V 5 H ');
+    expect(Math.min(...nodes.map(({ y }) => y))).toBeGreaterThan(5);
   });
 });

@@ -56,6 +56,7 @@ import { createWorkflowPluginPolicy } from '@core/features/orchestration/node/pl
 import { createRequirementAnalysisProgress } from '@core/features/orchestration/node/requirement-analysis-progress';
 import { prepareAuthorizedCodexResearch } from '@core/features/orchestration/node/requirement-research-profile';
 import { createOrchestrationWireController } from '@core/features/orchestration/node/wire-controller';
+import { createWorkbenchWorktreeRemoval } from '@core/features/orchestration/node/workbench-deletion';
 import { createWorkbenchRepository } from '@core/features/orchestration/node/workbench-repository';
 import { createWorkbenchService } from '@core/features/orchestration/node/workbench-service';
 import type { PreviewServerAccessOperations } from '@core/features/preview-servers/node/preview-server-access-service';
@@ -68,6 +69,8 @@ import { createProjectsWireController } from '@core/features/projects/node/wire-
 import { createRepositoryWireController } from '@core/features/repository/node/wire-controller';
 import type { SearchService } from '@core/features/search/node/search-service';
 import { createSearchWireController } from '@core/features/search/node/wire-controller';
+import { getSkillHubContext } from '@core/features/skills/api/node/skill-hub-context';
+import type { SkillHubService } from '@core/features/skills/node/skill-hub-service';
 import { createSkillsWireController } from '@core/features/skills/node/wire-controller';
 import type { GitCredentialsService } from '@core/features/source-control/api/node/git-credentials-service';
 import { createSourceControlWireController } from '@core/features/source-control/node/wire-controller';
@@ -156,6 +159,7 @@ export type DesktopControllerContext = {
   };
   readonly scope: Scope;
   readonly search: SearchService;
+  readonly skillHub: SkillHubService;
   readonly sessionLaunchContexts: TaskSessionLaunchContextResolver;
   readonly runtimes: RuntimeBroker;
   readonly settingsRuntime: SettingsRuntimePort;
@@ -196,6 +200,7 @@ function createDesktopGeneralTasks(
   extra?: Omit<Parameters<typeof createGeneralAgentTaskRunner>[0], 'resolveProvider'>
 ) {
   return createGeneralAgentTaskRunner({
+    getSkillHubContext,
     ...extra,
     async resolveProvider(provider, signal) {
       signal.throwIfAborted();
@@ -347,7 +352,16 @@ export const desktopNodeControllers = {
         pluginPolicy.isEnabled,
         pluginPolicy.readTextOverrides,
         requirementDocuments.errorFor,
-        analysisProgress.read
+        analysisProgress.read,
+        createWorkbenchWorktreeRemoval({
+          db,
+          runtimes,
+          taskService,
+          loadProject,
+          deletePrivateWorkspace: (workspace) =>
+            privateTrees.deleteWorkspace(workspace, host.canDeletePrivateWorkspace),
+          deleteIntegrationBranches: delivery.deleteIntegrationBranches,
+        })
       );
       const stopWatchingPlugins = pluginPolicy.subscribe((previous, next) => {
         try {
@@ -462,7 +476,7 @@ export const desktopNodeControllers = {
     create: ({ runtimes }) => createMcpWireController({ runtimes }),
   },
   skills: {
-    create: ({ runtimes }) => createSkillsWireController({ runtimes }),
+    create: ({ runtimes, skillHub }) => createSkillsWireController({ runtimes, skillHub }),
   },
   terminals: {
     create: ({

@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { KeyedMutex } from '@ply/shared/concurrency';
 import { redactSecrets } from '@ply/shared/logger';
 import { z } from 'zod';
+import { AUTHORING_DRAFT } from '../../api/plugins/capabilities';
 import {
   jsonSchema,
   PluginError,
@@ -31,19 +32,29 @@ export const workspaceMetadataSchema = z.object({
 });
 export type AttemptWorkspace = z.infer<typeof workspaceMetadataSchema>;
 
-const jobSchema = z.object({
-  version: z.literal(1),
+const jobFields = z.object({
   requirementId: z.string(),
   attemptId: z.string(),
   nodeId: z.string(),
-  fingerprint: z.string(),
   service: z.string(),
   serviceMajor: z.number().int().positive().optional(),
   status: z.enum(['dispatched', 'completed', 'unknown', 'cancelled']),
   workspace: workspaceMetadataSchema.optional(),
   result: jsonSchema.optional(),
 });
+const jobSchema = z.discriminatedUnion('version', [
+  jobFields.extend({ version: z.literal(1), fingerprint: z.string() }),
+  jobFields.extend({ version: z.literal(2), key: z.string() }),
+]);
 type Job = z.infer<typeof jobSchema>;
+type Effect = Pick<HostRequest, 'key' | 'service' | 'serviceMajor' | 'request' | 'jobIdentity'>;
+type LedgerIdentity = { id: string } & (
+  | { version: 1; fingerprint: string }
+  | { version: 2; key: string }
+);
+const legacyJobId = /^[0-9a-f]{64}$/u;
+const qualityJobId = /^quality-(0|[1-9][0-9]{0,15})$/u;
+const qualityOperationKey = /^requirements-quality-review-(0|[1-9][0-9]{0,15})$/u;
 
 export function canonicalJson(value: Json): string {
   if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
@@ -60,10 +71,26 @@ export function canonicalJson(value: Json): string {
   return JSON.stringify(value);
 }
 
-function effectIdentity(
-  request: Pick<HostRequest, 'context' | 'key' | 'service' | 'serviceMajor' | 'request'>
-) {
+function effectIdentity(request: Effect & { context: Owner }): LedgerIdentity {
   const { context, key, service, serviceMajor = 1 } = request;
+  if (request.jobIdentity === 'quality-ordinal') {
+    const ordinal = qualityOperationKey.exec(key)?.[1];
+    const payload = request.request;
+    if (
+      ordinal === undefined ||
+      !Number.isSafeInteger(Number(ordinal)) ||
+      service !== AUTHORING_DRAFT.id ||
+      serviceMajor !== AUTHORING_DRAFT.major ||
+      payload === null ||
+      typeof payload !== 'object' ||
+      Array.isArray(payload) ||
+      payload.kind !== 'requirement.doc' ||
+      !payload.requirementQualityReview
+    ) {
+      throw new PluginError('SCOPE_DENIED', '需求验收作业标识无效。');
+    }
+    return { id: 'quality-' + ordinal, version: 2, key };
+  }
   const { requirementId, attemptId, nodeId } = context;
   const id = createHash('sha256')
     .update(JSON.stringify([requirementId, nodeId, attemptId, key]))
@@ -78,10 +105,24 @@ function effectIdentity(
       })
     )
     .digest('hex');
-  return { id, fingerprint, requirementId, nodeId, attemptId };
+  return { id, version: 1, fingerprint };
 }
 
 type Owner = Pick<AttemptContext, 'requirementId' | 'attemptId' | 'nodeId'>;
+
+function matchesEffect(
+  row: Job,
+  effect: Pick<Effect, 'service' | 'serviceMajor'>,
+  identity: LedgerIdentity
+) {
+  return (
+    row.service === effect.service &&
+    (row.serviceMajor ?? 1) === (effect.serviceMajor ?? 1) &&
+    (row.version === 1 && identity.version === 1
+      ? row.fingerprint === identity.fingerprint
+      : row.version === 2 && identity.version === 2 && row.key === identity.key)
+  );
+}
 
 export type WorkbenchJobExecutor = (input: {
   id: string;
@@ -113,9 +154,23 @@ export function createWorkbenchJobs(options: {
     return join(options.directory, key);
   }
 
+  function qualityAttemptDirectory(context: Owner) {
+    // The engine allocates attempt IDs globally. Encode only that ID so a long
+    // custom node name cannot grow a path, and use lowercase ASCII even on
+    // case-insensitive filesystems. Read/write still check the complete owner.
+    const attempt = Buffer.from(JSON.stringify(context.attemptId)).toString('hex');
+    return join(options.directory, 'quality', ...(attempt.match(/.{1,120}/gu) ?? []), 'jobs');
+  }
+
   function file(context: Owner, id: string) {
-    if (!/^[0-9a-f]{64}$/u.test(id)) throw new PluginError('SCOPE_DENIED', '作业标识无效。');
+    if (qualityJobId.test(id)) return join(qualityAttemptDirectory(context), id + '.json');
+    if (!legacyJobId.test(id)) throw new PluginError('SCOPE_DENIED', '作业标识无效。');
     return join(attemptDirectory(context), id + '.json');
+  }
+
+  function lane(context: Owner, id: string) {
+    // Legacy IDs included the complete owner. An ordinal is only attempt-local.
+    return qualityJobId.test(id) ? file(context, id) : id;
   }
 
   async function load(context: Owner, id: string) {
@@ -159,7 +214,12 @@ export function createWorkbenchJobs(options: {
       row &&
       (context.requirementId !== row.requirementId ||
         context.attemptId !== row.attemptId ||
-        context.nodeId !== row.nodeId)
+        context.nodeId !== row.nodeId ||
+        row.version !== (qualityJobId.test(id) ? 2 : 1) ||
+        (row.version === 2 &&
+          (row.service !== AUTHORING_DRAFT.id ||
+            row.serviceMajor !== AUTHORING_DRAFT.major ||
+            qualityOperationKey.exec(row.key)?.[1] !== qualityJobId.exec(id)?.[1])))
     ) {
       throw new PluginError('SCOPE_DENIED', '本轮无权读取此作业。');
     }
@@ -167,10 +227,11 @@ export function createWorkbenchJobs(options: {
   }
 
   async function confirm(context: Owner, id: string, row: Job) {
+    const lock = lane(context, id);
     if (
       !options.reconcile ||
       !row.workspace ||
-      running.has(id) ||
+      running.has(lock) ||
       (row.status !== 'unknown' && row.status !== 'dispatched')
     )
       return row;
@@ -181,11 +242,11 @@ export function createWorkbenchJobs(options: {
       row.serviceMajor ?? 1
     );
     if (recovered === undefined) return row;
-    return lanes.runExclusive(id, async () => {
+    return lanes.runExclusive(lock, async () => {
       const fresh = await current(context, id);
       if (
         !fresh ||
-        fresh.fingerprint !== row.fingerprint ||
+        !matchesEffect(fresh, row, { id, ...row }) ||
         (fresh.status !== 'unknown' && fresh.status !== 'dispatched')
       )
         return fresh;
@@ -195,16 +256,41 @@ export function createWorkbenchJobs(options: {
     });
   }
 
+  async function verifiedIdentity(request: HostRequest) {
+    const identity = effectIdentity(request);
+    if (identity.version === 2) {
+      // The workflow operation already durably stores the full normalized
+      // request. Verify against it, rather than duplicate private Markdown in
+      // the job row or trust arbitrary payloads at this boundary on restart.
+      // The engine binds this reader to the exact attempt ID and operation key.
+      const operation = await request.readOperation?.();
+      if (
+        !operation ||
+        operation.jobIdentity !== 'quality-ordinal' ||
+        operation.service !== request.service ||
+        (operation.serviceMajor ?? 1) !== (request.serviceMajor ?? 1) ||
+        canonicalJson(operation.request) !== canonicalJson(request.request)
+      ) {
+        throw new PluginError('SCOPE_DENIED', '相同操作键不能换参数。');
+      }
+    }
+    return identity;
+  }
+
   async function recover(request: HostRequest): Promise<{ id: string } | null> {
-    const { id, fingerprint } = effectIdentity(request);
+    const identity = await verifiedIdentity(request);
+    const { id } = identity;
     const row = await current(request.context, id);
     // No side effects occur before a durable acceptance marker. A missing
     // marker proves dispatch never left this host, even if Engine reserved a key.
-    if (!row) return start(request);
-    if (row.fingerprint !== fingerprint)
+    if (!row) return startRecorded(request, identity);
+    if (!matchesEffect(row, request, identity))
       throw new PluginError('SCOPE_DENIED', '相同操作键不能换参数。');
     const known = await confirm(request.context, id, row);
-    if (known?.status === 'completed' || (known?.status === 'dispatched' && running.has(id)))
+    if (
+      known?.status === 'completed' ||
+      (known?.status === 'dispatched' && running.has(lane(request.context, id)))
+    )
       return { id };
     // A dispatch marker without acknowledgement cannot prove that no task,
     // process, or command was started by the previous desktop process.
@@ -212,42 +298,55 @@ export function createWorkbenchJobs(options: {
   }
 
   async function readRecords(context: Owner, ids?: readonly string[]) {
-    const selected =
-      ids ??
-      (await readdir(attemptDirectory(context))
-        .catch((error: unknown) => {
+    const entriesIn = async (dir: string, pattern: RegExp) =>
+      (
+        await readdir(dir).catch((error: unknown) => {
           if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
           throw error;
         })
-        .then((entries) =>
-          entries
-            .filter((entry) => /^[0-9a-f]{64}\.json$/u.test(entry))
-            .map((entry) => entry.slice(0, 64))
-        ));
+      )
+        .filter((entry) => entry.endsWith('.json'))
+        .map((entry) => entry.slice(0, -5))
+        .filter((id) => pattern.test(id));
+    const selected =
+      ids ??
+      (
+        await Promise.all([
+          entriesIn(attemptDirectory(context), legacyJobId),
+          entriesIn(qualityAttemptDirectory(context), qualityJobId),
+        ])
+      ).flat();
     const rows = await Promise.all([...new Set(selected)].map((id) => current(context, id)));
     return rows.filter((row): row is Job => !!row);
   }
 
   async function start(request: HostRequest): Promise<{ id: string }> {
-    const { id, fingerprint, ...owner } = effectIdentity(request);
-    return lanes.runExclusive(id, async () => {
+    return startRecorded(request, await verifiedIdentity(request));
+  }
+
+  async function startRecorded(request: HostRequest, identity: LedgerIdentity) {
+    const { id, ...slot } = identity;
+    const { requirementId, attemptId, nodeId } = request.context;
+    const lock = lane(request.context, id);
+    return lanes.runExclusive(lock, async () => {
       const existing = await current(request.context, id);
       if (existing) {
-        if (existing.fingerprint !== fingerprint)
+        if (!matchesEffect(existing, request, identity))
           throw new PluginError('SCOPE_DENIED', '相同操作键不能换参数。');
         if (
           existing.status === 'completed' ||
-          (existing.status === 'dispatched' && running.has(id))
+          (existing.status === 'dispatched' && running.has(lock))
         )
           return { id };
         throw new PluginError('DISPATCH_UNKNOWN', '作业派发状态不明，请核对后重试。');
       }
       await save(id, {
-        ...owner,
-        fingerprint,
+        ...slot,
+        requirementId,
+        attemptId,
+        nodeId,
         service: request.service,
         serviceMajor: request.serviceMajor ?? 1,
-        version: 1,
         status: 'dispatched',
       });
       const abort = new AbortController();
@@ -260,22 +359,22 @@ export function createWorkbenchJobs(options: {
               request,
               signal: abort.signal,
               rememberWorkspace: (workspace) =>
-                lanes.runExclusive(id, async () => {
+                lanes.runExclusive(lock, async () => {
                   const status = await current(request.context, id);
                   if (!status || status.status !== 'dispatched')
                     throw new PluginError('STALE_ATTEMPT', '本轮作业已停止。');
                   await save(id, { ...status, workspace });
-                  options.onWorkspaceChanged?.(owner.requirementId);
+                  options.onWorkspaceChanged?.(requirementId);
                 }),
             });
           } catch (error) {
             if (error instanceof PluginError && error.code === 'DISPATCH_UNKNOWN') {
-              await lanes.runExclusive(id, async () => {
+              await lanes.runExclusive(lock, async () => {
                 const status = await current(request.context, id);
                 if (status?.status === 'dispatched')
                   await save(id, { ...status, status: 'unknown' });
               });
-              options.onSettled?.(owner.requirementId, id);
+              options.onSettled?.(requirementId, id);
               return;
             }
             result = {
@@ -287,20 +386,20 @@ export function createWorkbenchJobs(options: {
               ),
             };
           }
-          const settled = await lanes.runExclusive(id, async () => {
+          const settled = await lanes.runExclusive(lock, async () => {
             const status = await current(request.context, id);
             if (!status || status.status !== 'dispatched' || abort.signal.aborted) return false;
             await save(id, { ...status, status: 'completed', result });
             return true;
           });
-          if (settled) options.onSettled?.(owner.requirementId, id);
+          if (settled) options.onSettled?.(requirementId, id);
         })
-        .finally(() => running.delete(id));
-      running.set(id, { abort, promise });
+        .finally(() => running.delete(lock));
+      running.set(lock, { abort, promise });
       void promise.catch(() => {
         // A failed acknowledgement leaves the dispatch marker intact. The
         // workflow reconciles it as unknown, never as a second dispatch.
-        options.onSettled?.(owner.requirementId, id);
+        options.onSettled?.(requirementId, id);
       });
       return { id };
     });
@@ -322,21 +421,23 @@ export function createWorkbenchJobs(options: {
       if (job?.status === 'completed' && job.result !== undefined) {
         return { kind: 'job' as const, id, eventId: id, value: job.result };
       }
-      return job?.status === 'dispatched' && running.has(id) ? null : undefined;
+      return job?.status === 'dispatched' && running.has(lane(context, id)) ? null : undefined;
     },
-    async cancel(
-      context: AttemptContext,
-      ids: string[],
-      pendingEffects: Pick<HostRequest, 'key' | 'service' | 'serviceMajor' | 'request'>[] = []
-    ) {
-      const pendingIds = pendingEffects.map((effect) => effectIdentity({ context, ...effect }));
-      for (const { id, fingerprint } of pendingIds) {
+    async cancel(context: AttemptContext, ids: string[], pendingEffects: Effect[] = []) {
+      // Pending effects come exclusively from the engine's durable operation
+      // records. With the new marker there is no legacy SHA fallback.
+      const pendingIds = pendingEffects.map((effect) => ({
+        effect,
+        identity: effectIdentity({ context, ...effect }),
+      }));
+      for (const { effect, identity } of pendingIds) {
+        const { id } = identity;
         const job = await current(context, id);
-        if (job && job.fingerprint !== fingerprint) {
+        if (job && !matchesEffect(job, effect, identity)) {
           throw new PluginError('RECONCILIATION_REQUIRED', '无法确认待注销作业的派发参数。');
         }
       }
-      for (const id of new Set([...ids, ...pendingIds.map(({ id }) => id)])) {
+      for (const id of new Set([...ids, ...pendingIds.map(({ identity }) => identity.id)])) {
         // Confirm owner before attempting to abort a running job.
         const found = await current(context, id);
         const initial = found ? await confirm(context, id, found) : undefined;
@@ -344,14 +445,15 @@ export function createWorkbenchJobs(options: {
           throw new PluginError('RECONCILIATION_REQUIRED', '找不到已确认作业的停止凭据。');
         }
         if (!initial || initial.status === 'cancelled') continue;
-        const pending = running.get(id);
+        const lock = lane(context, id);
+        const pending = running.get(lock);
         if (!pending && (initial.status === 'dispatched' || initial.status === 'unknown')) {
           if (initial.workspace) await options.cancel?.(initial.workspace);
           throw new PluginError('RECONCILIATION_REQUIRED', '旧作业状态不明，已暂停清理。');
         }
         pending?.abort.abort();
         await pending?.promise.catch(() => undefined);
-        await lanes.runExclusive(id, async () => {
+        await lanes.runExclusive(lock, async () => {
           const job = await current(context, id);
           if (!job) return;
           if (job.workspace) await options.cancel?.(job.workspace);

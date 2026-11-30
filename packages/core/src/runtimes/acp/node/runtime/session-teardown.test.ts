@@ -6,7 +6,12 @@ import { noopLogger } from '@ply/shared/logger';
 import { deferred } from '@ply/shared/testing';
 import { peek } from '@ply/wire/state';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { makeAcpHarness, makeStartInput } from '#runtimes/acp/node/acp-test-support';
+import { wrapHiddenContext } from '#runtimes/acp/api/models/prompt';
+import {
+  makeAcpHarness,
+  makeStartInput,
+  testSkillHubContext,
+} from '#runtimes/acp/node/acp-test-support';
 import { AcpRuntime } from './runtime';
 
 const VICTIM = 'victim';
@@ -32,7 +37,7 @@ describe('ACP teardown while a provider prompt is pending', () => {
         await vi.waitFor(() =>
           expect(h.agent.prompt).toHaveBeenCalledWith({
             sessionId: 'victim-session',
-            prompt: [LONG_TURN],
+            prompt: [LONG_TURN, { type: 'text', text: wrapHiddenContext(testSkillHubContext) }],
           })
         );
 
@@ -162,7 +167,11 @@ async function startVictimTurn(rt: AcpRuntime, turn: PendingTurn): Promise<void>
       : turn === 'drained queued prompt'
         ? [{ text: 'quick turn' }, { text: LONG_TURN.text }]
         : undefined;
-  await rt.startSession(makeStartInput({ conversationId: VICTIM, initialQueue }), 'resume');
+  await rt.startSession(
+    makeStartInput({ conversationId: VICTIM, initialQueue }),
+    'resume',
+    testSkillHubContext
+  );
   if (turn === 'typed follow-up') await rt.sendPrompt(VICTIM, { text: LONG_TURN.text });
 }
 

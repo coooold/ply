@@ -14,6 +14,7 @@ import { observe } from '@ply/wire/state';
 import { and, eq, isNull } from 'drizzle-orm';
 import { createConversationRegistry } from '@core/features/conversations/api/node/registry';
 import type { ProjectAttachmentManager } from '@core/features/projects/api/node/project-attachment-manager';
+import { getSkillHubContext } from '@core/features/skills/api/node/skill-hub-context';
 import type { TaskService } from '@core/features/tasks/api/node/task-service';
 import type { TaskSessionLaunchContextResolver } from '@core/features/tasks/api/node/task-session-launch-context';
 import { createWorkspaceRegistry } from '@core/features/workspaces/api/node/registry';
@@ -389,6 +390,7 @@ function createDesktopTaskPort(options: DesktopWorkbenchHostOptions): WorkbenchT
               mode: 'fresh',
               options: configure,
               env,
+              skillHubContext: getSkillHubContext(profile.provider) ?? null,
             },
             call
           ),
@@ -402,7 +404,15 @@ function createDesktopTaskPort(options: DesktopWorkbenchHostOptions): WorkbenchT
         signal.throwIfAborted();
         try {
           need(
-            await client.acp.sendPrompt({ ...key, promptId, prompt: { text: prompt } }, call),
+            await client.acp.sendPrompt(
+              {
+                ...key,
+                promptId,
+                prompt: { text: prompt },
+                skillHubContext: getSkillHubContext(profile.provider) ?? null,
+              },
+              call
+            ),
             '派工提示未被接受。'
           );
           watchTranscript(workspace, client.acp);

@@ -1,16 +1,11 @@
-import { Button, Input, Popover, Textarea } from '@ply/ui/react/primitives';
-import { ChevronDown, FolderGit2, Pencil, Workflow } from 'lucide-react';
+import { Button, Popover, Textarea } from '@ply/ui/react/primitives';
+import { ChevronDown, FolderGit2, Pencil, Trash2, Workflow } from 'lucide-react';
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { openModal } from '@core/manifests/browser/modal-api';
 import type { WorkbenchDetail } from '../api/workbench-contract';
 import { WorkbenchRequirementTitlebarContent } from './workbench-requirement-titlebar';
 
 type EditableField = 'title' | 'goal';
-
-const statusLabel: Record<WorkbenchDetail['status'], string> = {
-  'not-started': '尚未开始',
-  'in-progress': '进行中',
-  archived: '已归档',
-};
 
 const fieldLabel = { title: '需求标题', goal: '交付目标' };
 const fieldLimit = { title: 255, goal: 128_000 };
@@ -19,6 +14,7 @@ const inlineText =
   'max-w-full min-w-0 rounded-sm text-left wrap-anywhere focus-visible:outline-2 focus-visible:outline-border-primary';
 const editableText =
   'group relative cursor-text px-1 hover:bg-background-secondary focus-visible:bg-background-secondary';
+const titleFieldClass = 'box-border h-6 min-w-0 rounded-sm border-0 px-1 py-0 text-sm leading-none';
 const editorClass =
   'w-full rounded-sm border-transparent bg-background-secondary focus-visible:outline-2 focus-visible:outline-border-primary';
 
@@ -40,7 +36,7 @@ function useRequirementInlineField({
   const label = fieldLabel[field];
   const title = field === 'title';
   const textClass = title
-    ? 'flex items-center gap-1 text-sm text-foreground-muted hover:text-foreground'
+    ? titleFieldClass + ' flex items-center gap-1 text-foreground-muted hover:text-foreground'
     : '-mx-1 text-sm whitespace-pre-wrap';
   const conflict = !saving && unsaved && unsaved.previous !== value;
   const message = saving
@@ -109,13 +105,17 @@ function useRequirementInlineField({
 
   return (
     <>
-      {draft && editor ? (
-        title ? (
-          <Input
+      {draft &&
+        editor &&
+        (title ? (
+          <input
             {...editor}
-            bare
+            type="text"
             autoFocus
-            className={editorClass + ' h-6 min-w-0 px-1 text-sm'}
+            className={
+              titleFieldClass +
+              ' absolute inset-x-0 top-0 w-full appearance-none bg-background-secondary text-foreground focus-visible:outline-2 focus-visible:outline-border-primary'
+            }
             onChange={(event) =>
               setDraft({ ...draft, value: event.currentTarget.value, modified: true })
             }
@@ -130,11 +130,12 @@ function useRequirementInlineField({
               setDraft({ ...draft, value: event.currentTarget.value, modified: true })
             }
           />
-        )
-      ) : (
+        ))}
+      {/* Keep the title button in flow to size the overlaid input. */}
+      {(!draft || title) && (
         <button
           ref={(button) => {
-            if (!button || !restoreFocus.current) return;
+            if (!button || draft || !restoreFocus.current) return;
             restoreFocus.current = false;
             button.focus({ preventScroll: true });
           }}
@@ -142,7 +143,9 @@ function useRequirementInlineField({
           title={title ? `编辑${label}：${value}` : '编辑' + label}
           aria-describedby={message ? messageId : undefined}
           aria-disabled={saving || undefined}
-          className={inlineText + ' ' + editableText + ' ' + textClass}
+          className={
+            inlineText + ' ' + editableText + ' ' + textClass + (draft ? ' invisible' : '')
+          }
           onPointerDown={(event) => {
             // Keep the other editor focused until click mounts this editor. Otherwise its blur
             // can resize the header between pointer down and click and cancel the field switch.
@@ -205,10 +208,14 @@ function RequirementDetails({
   detail,
   projects,
   goal,
+  onDelete,
+  onDeleted,
 }: {
   detail: WorkbenchDetail;
   projects: ReadonlyMap<string, string>;
   goal: ReactNode;
+  onDelete: (deleteWorktrees: boolean) => Promise<void>;
+  onDeleted: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const popup = useRef<HTMLDivElement>(null);
@@ -220,6 +227,17 @@ function RequirementDetails({
       : detail.state?.template.workflow === 'simple'
         ? '简化流程'
         : '完整工作流';
+
+  async function openDeleteConfirmation() {
+    // Let the confirmation return focus to the persistent titlebar trigger.
+    returningFocus.current = true;
+    trigger.current?.focus({ preventScroll: true });
+    returningFocus.current = false;
+    setOpen(false);
+    const outcome = await openModal('deleteRequirementModal', { title: detail.title, onDelete });
+    if (outcome.success) onDeleted();
+  }
+
   return (
     <Popover.Root
       open={open}
@@ -345,6 +363,18 @@ function RequirementDetails({
             </ul>
           )}
         </div>
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="text-foreground-destructive hover:text-foreground-destructive"
+            onClick={() => void openDeleteConfirmation()}
+          >
+            <Trash2 className="size-3.5" aria-hidden />
+            删除需求
+          </Button>
+        </div>
       </Popover.Content>
     </Popover.Root>
   );
@@ -354,10 +384,14 @@ export function WorkbenchRequirementHeader({
   detail,
   projects,
   onSave,
+  onDelete,
+  onDeleted,
 }: {
   detail: WorkbenchDetail;
   projects: ReadonlyMap<string, string>;
   onSave: (field: EditableField, value: string, previous: string) => Promise<boolean>;
+  onDelete: (deleteWorktrees: boolean) => Promise<void>;
+  onDeleted: () => void;
 }) {
   const goalLocked = !!detail.state?.attempts.length;
   const saveQueue = useRef(Promise.resolve());
@@ -392,25 +426,13 @@ export function WorkbenchRequirementHeader({
           /
         </span>
         <h2 className="relative min-w-0">{title}</h2>
-        <span
-          data-status={detail.status}
-          className="shrink-0 rounded-sm bg-background-secondary-2 px-2 py-0.5 text-xs font-medium data-[status=archived]:bg-background-success"
-        >
-          {statusLabel[detail.status]}
-        </span>
-        {detail.status === 'in-progress' && (
-          <span
-            title={`当前阶段：${detail.stage}`}
-            className="min-w-0 truncate text-xs text-foreground-muted"
-          >
-            当前阶段：{detail.stage}
-          </span>
-        )}
       </WorkbenchRequirementTitlebarContent>
       <WorkbenchRequirementTitlebarContent kind="actions">
         <RequirementDetails
           detail={detail}
           projects={projects}
+          onDelete={onDelete}
+          onDeleted={onDeleted}
           goal={
             goalLocked ? (
               <p className="text-sm wrap-anywhere whitespace-pre-wrap">{detail.goal}</p>

@@ -25,6 +25,8 @@ export const deleteWorktreeInputSchema = z.object({
   workspaceId: z.string().min(1),
   /** The branch is deletable independently of its worktree. */
   deleteBranch: z.boolean().default(false),
+  /** Require this recorded creation branch and verify any surviving checkout still uses it. */
+  expectedBranch: z.string().min(1).optional(),
 });
 export type DeleteWorktreeInput = z.infer<typeof deleteWorktreeInputSchema>;
 

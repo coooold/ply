@@ -65,6 +65,7 @@ function runtimeDependenciesPlugin(): Plugin {
 // externalized modules are resolved by Node at runtime, where the `development`
 // export condition is off, so dev runs would silently load stale dists.
 const workspacePackages = [
+  '@ply/builtin-skills',
   '@ply/chat-ui',
   '@ply/core',
   '@ply/plugins',

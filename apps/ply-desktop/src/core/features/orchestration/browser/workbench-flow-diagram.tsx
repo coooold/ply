@@ -1,6 +1,11 @@
 import { Tabs } from '@ply/ui/react/primitives';
 import { useId, useLayoutEffect, useRef } from 'react';
-import { flowNodeHeight, flowNodeWidth, layoutFlowDiagram } from './workbench-flow-diagram-layout';
+import {
+  flowNodeFocusInset,
+  flowNodeHeight,
+  flowNodeWidth,
+  layoutFlowDiagram,
+} from './workbench-flow-diagram-layout';
 
 export type WorkflowDiagramNode = {
   id: string;
@@ -32,33 +37,46 @@ export function WorkbenchFlowDiagram({
   const id = useId();
   const scroller = useRef<HTMLDivElement>(null);
   const { width, height, nodes, edges } = layoutFlowDiagram(lanes);
-  const selectedX = nodes.find(({ node }) => node.tabId === selectedTabId && !node.disabled)?.x;
+  const selected = nodes.find(({ node }) => node.tabId === selectedTabId && !node.disabled);
+  const selectedX = selected?.x;
+  const selectedY = selected?.y;
   useLayoutEffect(() => {
     const viewport = scroller.current;
-    if (!viewport || selectedX === undefined) return;
-    const left = selectedX - 3;
-    const right = selectedX + flowNodeWidth + 3;
-    function reveal(viewport: HTMLDivElement, width: number) {
+    if (!viewport || selectedX === undefined || selectedY === undefined) return;
+    const canvas = viewport.firstElementChild;
+    if (!(canvas instanceof HTMLElement)) return;
+    const reveal = (width: number, height: number) => {
+      const left = canvas.offsetLeft + selectedX - flowNodeFocusInset;
+      const right = canvas.offsetLeft + selectedX + flowNodeWidth + flowNodeFocusInset;
+      const top = canvas.offsetTop + selectedY - flowNodeFocusInset;
+      const bottom = canvas.offsetTop + selectedY + flowNodeHeight + flowNodeFocusInset;
       if (left < viewport.scrollLeft) {
         viewport.scrollLeft = left;
       } else if (right > viewport.scrollLeft + width) {
         viewport.scrollLeft = right - width;
       }
-    }
+      if (top < viewport.scrollTop) {
+        viewport.scrollTop = top;
+      } else if (bottom > viewport.scrollTop + height) {
+        viewport.scrollTop = bottom - height;
+      }
+    };
     let viewportWidth = viewport.clientWidth;
-    reveal(viewport, viewportWidth);
+    let viewportHeight = viewport.clientHeight;
+    reveal(viewportWidth, viewportHeight);
     const resize = new ResizeObserver(() => {
-      const width = viewport.clientWidth;
-      if (viewportWidth === width) return;
-      viewportWidth = width;
-      reveal(viewport, width);
+      const { clientWidth, clientHeight } = viewport;
+      if (viewportWidth === clientWidth && viewportHeight === clientHeight) return;
+      viewportWidth = clientWidth;
+      viewportHeight = clientHeight;
+      reveal(clientWidth, clientHeight);
     });
     resize.observe(viewport);
     return () => resize.disconnect();
-  }, [selectedX]);
+  }, [selectedX, selectedY]);
 
   return (
-    <div ref={scroller} className="flex max-w-full min-w-0 overflow-x-auto py-1">
+    <div ref={scroller} className="relative flex min-h-0 max-w-full min-w-0 overflow-auto py-1">
       <Tabs.List
         aria-label={label}
         activateOnFocus
@@ -107,36 +125,41 @@ export function WorkbenchFlowDiagram({
               top: y,
               width: flowNodeWidth,
               height: flowNodeHeight,
+              borderWidth: 0,
               padding: 0,
+              // Draw keyboard focus on the visible frame, not the fixed tab bounds.
+              boxShadow: 'none',
               // Keep nodes attached to their SVG edges when the graph is expanded.
               transition: 'none',
             },
           };
           const content = (
-            <span
-              className={
-                'flex size-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-md px-0.5 text-center text-xs ' +
-                (node.disabled
-                  ? 'text-foreground-muted'
-                  : 'bg-background-secondary text-foreground group-aria-selected/flow-node:bg-background-info group-aria-[selected=false]/flow-node:group-hover/flow-node:bg-background-secondary-2')
-              }
-            >
-              <span className="w-full truncate group-aria-selected/flow-node:font-semibold">
-                {node.title}
-              </span>
-              <span className="flex max-w-full items-center gap-1 text-foreground-muted group-aria-selected/flow-node:text-foreground">
-                <span
-                  aria-hidden="true"
-                  className={
-                    'size-1.5 shrink-0 rounded-full ' +
-                    (node.disabled ? 'bg-foreground-passive' : statusDot[node.tone])
-                  }
-                />
-                <span id={statusId} className="truncate">
-                  {node.status}
+            <>
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 rounded-md border border-border bg-background group-focus-visible/flow-node:outline-2 group-focus-visible/flow-node:-outline-offset-2 group-focus-visible/flow-node:outline-ring group-aria-selected/flow-node:-inset-0.5 group-aria-selected/flow-node:border-primary group-aria-[selected=false]/flow-node:group-hover/flow-node:bg-background-secondary motion-safe:transition-[inset,border-color] motion-safe:duration-150 motion-safe:ease-out"
+              />
+              <span
+                className={
+                  'relative flex size-full min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-center text-xs ' +
+                  (node.disabled ? 'text-foreground-muted' : 'text-foreground')
+                }
+              >
+                <span className="w-full truncate font-medium">{node.title}</span>
+                <span className="flex max-w-full items-center gap-1 text-tiny text-foreground-muted">
+                  <span
+                    aria-hidden="true"
+                    className={
+                      'size-1.5 shrink-0 rounded-full ' +
+                      (node.disabled ? 'bg-foreground-passive' : statusDot[node.tone])
+                    }
+                  />
+                  <span id={statusId} className="truncate">
+                    {node.status}
+                  </span>
                 </span>
               </span>
-            </span>
+            </>
           );
           // The shared Tabs primitive permits disabled tabs to receive composite focus.
           // Future nodes are visible to assistive technology but not keyboard destinations.
@@ -152,7 +175,12 @@ export function WorkbenchFlowDiagram({
               {content}
             </button>
           ) : (
-            <Tabs.Tab key={node.tabId} value={node.tabId} className="group/flow-node" {...props}>
+            <Tabs.Tab
+              key={node.tabId}
+              value={node.tabId}
+              className="group/flow-node aria-selected:z-10"
+              {...props}
+            >
               {content}
             </Tabs.Tab>
           );

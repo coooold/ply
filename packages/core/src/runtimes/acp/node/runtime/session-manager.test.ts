@@ -10,6 +10,7 @@ import {
   FakeAcpAgent,
   makeAcpHarness,
   makeStartInput,
+  testSkillHubContext,
 } from '#runtimes/acp/node/acp-test-support';
 import { emptyRetainedPresentation } from '#runtimes/acp/node/state/live-models';
 import { createRecordingConversationLifecycleReporter } from '#services/conversation-reports/node/testing';
@@ -19,6 +20,7 @@ import {
   type LeakCheckContainer,
 } from '#services/session-lifecycle/node/testing';
 import { AcpRuntime } from './runtime';
+
 async function launchHarness(conversationId = 'conv-1') {
   const h = makeAcpHarness();
   const rt = new AcpRuntime(h.deps);
@@ -290,7 +292,13 @@ describe('AcpRuntime session manager', () => {
     const replay = deferred<Record<string, never>>();
     h.agent.loadSession.mockImplementationOnce(async () => replay.promise);
     h.agent.prompt.mockClear();
-    const sent = rt.sendPrompt(input.conversationId, { text: 'after suspension' });
+    const sent = rt.sendPrompt(
+      input.conversationId,
+      { text: 'after suspension' },
+      undefined,
+      undefined,
+      testSkillHubContext
+    );
     await vi.waitFor(() =>
       expect(h.agent.loadSession).toHaveBeenCalledWith({
         cwd: '/tmp/workspace',
@@ -303,7 +311,10 @@ describe('AcpRuntime session manager', () => {
     await expect(sent).resolves.toEqual(ok({ queued: false }));
     expect(h.agent.prompt).toHaveBeenCalledWith({
       sessionId: 'session-1',
-      prompt: [{ type: 'text', text: 'after suspension' }],
+      prompt: [
+        { type: 'text', text: 'after suspension' },
+        { type: 'text', text: wrapHiddenContext(testSkillHubContext) },
+      ],
     });
     expect(rt.sessionLiveModels(input.conversationId)).toBe(live);
     expect(peek(live.states.state)).toMatchObject({ lifecycle: 'ready' });
@@ -1220,7 +1231,8 @@ describe('AcpRuntime session manager', () => {
     const rt = new AcpRuntime(h.deps);
     const started = await rt.startSession(
       makeStartInput({ conversationId: 'conv-attachment' }),
-      'resume'
+      'resume',
+      testSkillHubContext
     );
     expect(isOk(started)).toBe(true);
     const sent = await rt.sendPrompt('conv-attachment', {
@@ -1246,6 +1258,7 @@ describe('AcpRuntime session manager', () => {
       prompt: [
         { type: 'image', data: 'base64-image', mimeType: 'image/png' },
         { type: 'text', text: 'look' },
+        { type: 'text', text: wrapHiddenContext(testSkillHubContext) },
       ],
     });
 
@@ -1264,7 +1277,8 @@ describe('AcpRuntime session manager', () => {
     const rt = new AcpRuntime(h.deps);
     const started = await rt.startSession(
       makeStartInput({ conversationId: 'conv-hidden-context' }),
-      'resume'
+      'resume',
+      testSkillHubContext
     );
     expect(isOk(started)).toBe(true);
     const sent = await rt.sendPrompt('conv-hidden-context', {
@@ -1279,7 +1293,7 @@ describe('AcpRuntime session manager', () => {
         {
           type: 'text',
           text: wrapHiddenContext(
-            '<issue_context identifier="ENG-123">Context body</issue_context>'
+            `${testSkillHubContext}\n\n<issue_context identifier="ENG-123">Context body</issue_context>`
           ),
         },
       ],

@@ -1,6 +1,7 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { formatSkillHubContext } from '@ply/builtin-skills';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createGeneralAgentTaskRunner } from './general-agent-task';
 
@@ -8,6 +9,15 @@ let root: string;
 let home: string;
 let file: string;
 let capture: string;
+const getSkillHubContext = (provider: string) =>
+  formatSkillHubContext(provider, [
+    {
+      id: 'sample',
+      displayName: '测试技能',
+      description: '示例技能',
+      content: '只在此测试中提供的参考。',
+    },
+  ]);
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'ply-general-agent-test-'));
   home = join(root, 'account');
@@ -44,6 +54,7 @@ async function fake(script: string) {
 
 function runner(overrides?: Partial<Parameters<typeof createGeneralAgentTaskRunner>[0]>) {
   return createGeneralAgentTaskRunner({
+    getSkillHubContext,
     resolveProvider: async () => ({
       file,
       env: {
@@ -63,6 +74,18 @@ function runner(overrides?: Partial<Parameters<typeof createGeneralAgentTaskRunn
     ...overrides,
   });
 }
+
+it('runs an otherwise valid task before the first SkillHub synchronization', async () => {
+  await fake(`
+    emit({type:'item.completed',item:{type:'agent_message',text:'ok'}});
+    emit({type:'turn.completed'});
+  `);
+  const run = runner({ getSkillHubContext: () => undefined });
+  await expect(
+    run({ execution: { provider: 'codex' }, prompt: '尚未同步技能时的任务' })
+  ).resolves.toBe('ok');
+  expect(JSON.parse(await readFile(capture, 'utf8')).prompt).toBe('尚未同步技能时的任务');
+});
 
 it('uses installed Codex with the actual account home (including Keychain) without reading auth, and restricts tools', async () => {
   await writeFile(
@@ -99,7 +122,8 @@ it('uses installed Codex with the actual account home (including Keychain) witho
   const call = JSON.parse(await readFile(capture, 'utf8'));
   expect(call.CODEX_HOME).toBe(home);
   expect(call.cwd).toContain('ply-general-agent-');
-  expect(call.prompt).toBe('敏感任务正文，只通过 stdin');
+  expect(call.prompt).toBe(`${getSkillHubContext('codex')}\n\n敏感任务正文，只通过 stdin`);
+  expect(call.argv.join(' ')).not.toContain('只在此测试中提供的参考');
   expect(call.PLY_GENERAL_MODEL_HEADER_1).toBe('PRIVATE_HEADER');
   expect(call.argv).toEqual(
     expect.arrayContaining([
@@ -141,6 +165,8 @@ it('streams only Claude text delta and preserves the standard provider account d
   expect(onResponse.mock.calls).toEqual([['第一行'], ['第一行\n第二行']]);
   const call = JSON.parse(await readFile(capture, 'utf8'));
   expect(call.CLAUDE_CONFIG_DIR).toBe(home);
+  expect(call.prompt).toBe(`${getSkillHubContext('claude')}\n\nClaude 任务`);
+  expect(call.argv.join(' ')).not.toContain('只在此测试中提供的参考');
   expect(call.argv).toEqual(
     expect.arrayContaining([
       '--safe-mode',
@@ -238,7 +264,7 @@ it('only prepares approved tools for Codex, never falls back when a private docu
   expect(grant?.[0].mcpTools).toBe(research.mcpTools);
   expect(grant?.[0].currentMcpTools).toBe(research.currentMcpTools);
   const call = JSON.parse(await readFile(capture, 'utf8'));
-  expect(call.prompt).toBe('已核实工具\n\nprivate');
+  expect(call.prompt).toBe(`${getSkillHubContext('codex')}\n\n已核实工具\n\nprivate`);
   expect(call.argv.join(' ')).toContain('"enabled_tools" = ["read"]');
 });
 

@@ -32,6 +32,7 @@ function createRuntime(
     clock?: ManualClock;
     lifecycle?: ConstructorParameters<typeof TuiAgentsRuntime>[0]['lifecycle'];
     exec?: Partial<IExecutionContext>;
+    getSkillHubContext?: ConstructorParameters<typeof TuiAgentsRuntime>[0]['getSkillHubContext'];
     intents?: ReturnType<typeof createMemorySessionIntentStore>;
     conversationReports?: ConversationLifecycleReporter;
     hooks?: ResolvedTuiProvider['hooks'];
@@ -94,6 +95,7 @@ function createRuntime(
     lifecycle: options.lifecycle,
     spillPrompt: options.spillPrompt,
     releaseGitCredentialChannel: options.releaseGitCredentialChannel,
+    getSkillHubContext: options.getSkillHubContext,
     logger: noopLogger,
   });
   return { runtime, spawner, agentHost, exec };
@@ -425,6 +427,57 @@ describe('TuiAgentsRuntime', () => {
       await runtime.dispose();
     }
   });
+
+  it.each(['fresh', 'resume'] as const)(
+    'reads current SkillHub context for the %s SessionStart without changing the PTY launch',
+    async (mode) => {
+      const getSkillHubContext = vi.fn(() => 'test SkillHub version before hook');
+      const intents = createMemorySessionIntentStore();
+      const { runtime, spawner } = createRuntime({
+        hooks: { kind: 'config', scope: 'global', supportedEvents: ['start'] },
+        getSkillHubContext,
+        intents,
+      });
+      vi.spyOn(runtime['hookInstaller'], 'ensureHooksInstalled').mockResolvedValue(true);
+
+      try {
+        const input = startInput({ providerId: 'codex' });
+        const launch =
+          mode === 'fresh'
+            ? await runtime.startSession(input)
+            : await runtime.resumeSession({ ...input, sessionId: 'agent-session' });
+        expect(launch.success).toBe(true);
+        expect(getSkillHubContext).not.toHaveBeenCalled();
+
+        const latestContext = 'test SkillHub version after launch';
+        getSkillHubContext.mockReturnValue(latestContext);
+        const env = spawner.specs[0]?.env;
+        if (!env?.EMDASH_HOOK_PORT || !env.EMDASH_HOOK_NONCE) {
+          throw new Error('hook endpoint was not provided');
+        }
+        const response = await fetch(`http://127.0.0.1:${env.EMDASH_HOOK_PORT}/hook`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Emdash-Token': env.EMDASH_HOOK_NONCE,
+            'X-Emdash-Pty-Id': input.conversationId,
+            'X-Emdash-Event-Type': 'session-start',
+          },
+          body: JSON.stringify({ session_id: 'agent-session' }),
+        });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({
+          hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: latestContext },
+        });
+        expect(getSkillHubContext).toHaveBeenCalledExactlyOnceWith('codex');
+        expect(JSON.stringify(spawner.specs)).not.toContain('test SkillHub version');
+        expect(JSON.stringify(intents.snapshot())).not.toContain('test SkillHub version');
+      } finally {
+        await runtime.dispose();
+      }
+    }
+  );
 
   it.each([false, true])('answers terminal probes on the host only with tmux=%s', async (tmux) => {
     const { runtime, spawner } = createRuntime();

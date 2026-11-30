@@ -25,7 +25,10 @@ import { userShellEnvManager } from '@main/lib/userEnv';
 import type { DatabaseBundle } from './phases/database';
 import type { ServicesBundle } from './phases/services';
 
-export type DesktopControllerOptions = Omit<DesktopControllerContext, 'runtimes' | 'scope'>;
+export type DesktopControllerOptions = Omit<
+  DesktopControllerContext,
+  'runtimes' | 'scope' | 'skillHub'
+>;
 
 export function createDesktopWireOptions(
   database: DatabaseBundle,

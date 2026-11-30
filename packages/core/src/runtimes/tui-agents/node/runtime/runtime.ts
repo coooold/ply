@@ -157,6 +157,7 @@ export class TuiAgentsRuntime {
         };
       },
       getProvider: (providerId) => this.deps.agentHost.resolveTuiProvider(providerId),
+      getSkillHubContext: deps.getSkillHubContext,
       applyCanonicalEvent: (conversationId, providerId, event) =>
         this.agentStates.applyCanonicalEvent(conversationId, providerId, event),
       logger: deps.logger,

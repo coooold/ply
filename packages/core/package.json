@@ -413,6 +413,7 @@
   "dependencies": {
     "@agentclientprotocol/sdk": "^1.1.0",
     "@parcel/watcher": "^2.5.6",
+    "@ply/builtin-skills": "workspace:*",
     "@ply/shared": "workspace:*",
     "@ply/wire": "workspace:*",
     "better-sqlite3": "^13.2.0",

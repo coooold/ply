@@ -1,11 +1,13 @@
 type FlowNode = { id: string; dependencies: readonly string[] };
 
-export const flowNodeWidth = 90;
+export const flowNodeWidth = 96;
 export const flowNodeHeight = 40;
-const columnGap = 14;
+export const flowNodeFocusInset = 5;
+const columnGap = 12;
 const rowGap = 8;
-const edgeInset = 1;
-const padding = 3;
+// The selected frame extends 2px on each side. Keep the arrowhead outside it.
+const edgeInset = 3;
+const padding = flowNodeFocusInset;
 const trackGap = 7;
 
 export function layoutFlowDiagram<T extends FlowNode>(lanes: readonly (readonly T[])[]) {

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'apps/workspace-server/**'
+      - 'packages/builtin-skills/**'
       - 'packages/core/**'
       - 'packages/plugins/**'
       - 'packages/shared/**'
@@ -16,6 +17,7 @@ on:
     branches: [main]
     paths:
       - 'apps/workspace-server/**'
+      - 'packages/builtin-skills/**'
       - 'packages/core/**'
       - 'packages/plugins/**'
       - 'packages/shared/**'

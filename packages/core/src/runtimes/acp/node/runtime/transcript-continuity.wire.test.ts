@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
+import { MAX_SKILL_HUB_CONTEXT_LENGTH } from '@ply/builtin-skills';
 import { createScope } from '@ply/shared/concurrency';
 import { deferred } from '@ply/shared/testing';
 import { observe, remote, snapshot } from '@ply/wire/state';
@@ -7,7 +8,11 @@ import { createTestWire } from '@ply/wire/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { acpApiContract, type StopReason, type TranscriptTurn } from '#runtimes/acp/api';
 import { wrapHiddenContext } from '#runtimes/acp/api/models/prompt';
-import { makeAcpHarness, makeStartInput } from '#runtimes/acp/node/acp-test-support';
+import {
+  makeAcpHarness,
+  makeStartInput,
+  testSkillHubContext,
+} from '#runtimes/acp/node/acp-test-support';
 import { createAcpController } from '#runtimes/acp/node/api/controller';
 import { AcpRuntime } from './runtime';
 
@@ -21,6 +26,7 @@ async function createHarness() {
   const launched = await wire.client.startSession({
     ...makeStartInput({ conversationId }),
     mode: 'resume',
+    skillHubContext: testSkillHubContext,
   });
   if (!launched.success) throw new Error('Could not launch test conversation');
   const session = models({ conversationId });
@@ -437,7 +443,12 @@ describe('completed history through real runtime and Wire', () => {
     running.resolve({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(h.provider.agent.prompt).toHaveBeenCalledTimes(2));
     expect(h.provider.agent.prompt).toHaveBeenLastCalledWith(
-      expect.objectContaining({ prompt: [{ type: 'text', text: 'last' }] })
+      expect.objectContaining({
+        prompt: [
+          { type: 'text', text: 'last' },
+          { type: 'text', text: wrapHiddenContext(testSkillHubContext) },
+        ],
+      })
     );
     const history = await h.history();
     expect(history.turns).toHaveLength(2);
@@ -475,10 +486,75 @@ describe('completed history through real runtime and Wire', () => {
       expect.objectContaining({
         prompt: [
           { type: 'text', text: 'visible request' },
-          { type: 'text', text: wrapHiddenContext('private orchestration instructions') },
+          {
+            type: 'text',
+            text: wrapHiddenContext(`${testSkillHubContext}\n\nprivate orchestration instructions`),
+          },
         ],
       })
     );
+  });
+
+  it('updates and clears ephemeral SkillHub guidance without exposing it in the queue', async () => {
+    h = await createHarness();
+    const running = h.gate();
+    await h.send('running');
+    const queued = h.gate();
+    const replacement = testSkillHubContext + ' v2';
+    await expect(
+      h.client.sendPrompt({
+        conversationId: h.conversationId,
+        promptId: randomUUID(),
+        prompt: { text: 'queued request' },
+        placement: 'queue',
+        skillHubContext: replacement,
+      })
+    ).resolves.toEqual({ success: true, data: { queued: true } });
+    const queue = h.runtime.getSessionState(h.conversationId)?.queuedPrompts;
+    expect(queue).toMatchObject([{ text: 'queued request' }]);
+    expect(JSON.stringify(queue)).not.toContain('Test SkillHub guidance');
+
+    running.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => {
+      expect(h.provider.agent.prompt).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          prompt: [
+            { type: 'text', text: 'queued request' },
+            { type: 'text', text: wrapHiddenContext(replacement) },
+          ],
+        })
+      );
+    });
+    queued.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(async () => expect((await h.history()).turns).toHaveLength(2));
+    await expect(
+      h.client.sendPrompt({
+        conversationId: h.conversationId,
+        promptId: randomUUID(),
+        prompt: { text: 'after clearing' },
+        skillHubContext: null,
+      })
+    ).resolves.toEqual({ success: true, data: { queued: false } });
+    expect(h.provider.agent.prompt).toHaveBeenLastCalledWith(
+      expect.objectContaining({ prompt: [{ type: 'text', text: 'after clearing' }] })
+    );
+  });
+
+  it('keeps legacy requests valid and bounds managed SkillHub guidance in UTF-8 bytes', () => {
+    const input = {
+      conversationId: 'conversation',
+      promptId: randomUUID(),
+      prompt: { text: 'request' },
+    };
+    const schema = acpApiContract.sendPrompt.input;
+    expect(schema.safeParse(input).success).toBe(true);
+    expect(schema.safeParse({ ...input, skillHubContext: testSkillHubContext }).success).toBe(true);
+    expect(schema.safeParse({ ...input, skillHubContext: 'not a managed context' }).success).toBe(
+      false
+    );
+    const oversized =
+      testSkillHubContext + '字'.repeat(Math.ceil(MAX_SKILL_HUB_CONTEXT_LENGTH / 3));
+    expect(schema.safeParse({ ...input, skillHubContext: oversized }).success).toBe(false);
   });
 
   it('isolates histories and active prompts in two conversations on the same provider connection', async () => {

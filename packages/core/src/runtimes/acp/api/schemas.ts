@@ -1,3 +1,4 @@
+import { BUNDLED_SKILL_CONTEXT_MARKER, MAX_SKILL_HUB_CONTEXT_LENGTH } from '@ply/builtin-skills';
 import { z } from 'zod';
 import { acpInputDecisionSchema } from '#runtimes/acp/api/models/input-requests';
 import { permissionDecisionSchema } from '#runtimes/acp/api/models/permissions';
@@ -21,6 +22,18 @@ export const acpStartInputSchema = z.object({
 });
 export type AcpStartInputWire = z.infer<typeof acpStartInputSchema>;
 
+// Host-supplied and transient, never part of a session descriptor or an individual prompt.
+export const acpSkillHubContextSchema = z
+  .string()
+  .startsWith(BUNDLED_SKILL_CONTEXT_MARKER + '\n\n')
+  .refine(
+    (value) =>
+      value.length <= MAX_SKILL_HUB_CONTEXT_LENGTH &&
+      new TextEncoder().encode(value).length <= MAX_SKILL_HUB_CONTEXT_LENGTH
+  )
+  .nullable()
+  .optional();
+
 export const acpSessionStartModeSchema = z.enum(['resume', 'fresh']);
 export type AcpSessionStartMode = z.infer<typeof acpSessionStartModeSchema>;
 
@@ -36,6 +49,7 @@ export const sendPromptCommandSchema = z.object({
   prompt: promptInputSchema,
   /** 'queue' always queues; 'auto' (default) delivers if idle and queues while a turn is active. */
   placement: promptPlacementSchema.optional(),
+  skillHubContext: acpSkillHubContextSchema,
 });
 export const editQueuedPromptCommandSchema = z.object({
   conversationId: z.string(),

@@ -6,39 +6,42 @@ import {
 } from '../api/plugins/schemas';
 
 const MAX_ANSWER_LENGTH = 12_000;
-const RECOMMEND = '由 Agent 根据现有需求推荐';
 const OTHER = 'other';
+const DELEGATE = 'delegate';
 
 interface RequirementClarificationDialogProps {
   /** Identifies the question set, not a form ID that can change on document autosave. */
   requestKey: string;
   questions: readonly RequirementAnalysisQuestion[];
   disabled?: boolean;
-  /** Hide the portal while the parent tab is inactive without forgetting answers or dismissal. */
+  /** Hide the portal while the parent tab is inactive without forgetting answers. */
   visible?: boolean;
-  /** The caller owns the workflow event and combines answers with the current draft. */
-  onSubmit: (answers: string[]) => Promise<boolean>;
+  /** A null entry delegates that question, rather than recording a user-confirmed answer. */
+  onSubmit: (answers: (string | null)[]) => Promise<boolean>;
 }
 
 type Answer = { selection: string; custom: string };
 
 function optionText(question: RequirementAnalysisQuestion) {
-  // Older checkpoints have no choices. Offer delegation, not an invented business answer.
-  if (typeof question === 'string') return [RECOMMEND];
-  const options = [
+  if (typeof question === 'string') return [];
+  return [
     ...new Set(
       question.options
         .map((option) => option.trim())
         .filter((option) => option && !/^(?:其他|其它|other)$/iu.test(option))
     ),
   ];
-  return options.length ? options : [RECOMMEND];
 }
 
 function textOf(answer: Answer, options: string[]) {
+  if (answer.selection === DELEGATE) return null;
   if (answer.selection === OTHER) return answer.custom.trim();
   if (!answer.selection) return '';
   return options[Number(answer.selection)] ?? '';
+}
+
+function isResolved(value: string | null) {
+  return value === null || (value.length > 0 && value.length <= MAX_ANSWER_LENGTH);
 }
 
 export function RequirementClarificationDialog({
@@ -55,7 +58,6 @@ function ClarificationRequest({
   visible = true,
   onSubmit,
 }: Omit<RequirementClarificationDialogProps, 'requestKey'>) {
-  const [open, setOpen] = useState(true);
   const [step, setStep] = useState(0);
   const [answers, setAnswers] = useState<Answer[]>(() =>
     questions.map(() => ({ selection: '', custom: '' }))
@@ -68,13 +70,12 @@ function ClarificationRequest({
   const answer = answers[step];
 
   useLayoutEffect(() => {
-    if (visible && open) questionHeading.current?.focus();
-  }, [visible, open, step]);
+    if (visible) questionHeading.current?.focus();
+  }, [visible, step]);
 
   if (!question || !answer || status === 'completed') return null;
   const options = optionText(question);
-  const currentText = textOf(answer, options);
-  const currentReady = currentText.length > 0 && currentText.length <= MAX_ANSWER_LENGTH;
+  const currentReady = isResolved(textOf(answer, options));
   const last = step === questions.length - 1;
   const sending = status === 'sending';
 
@@ -84,22 +85,20 @@ function ClarificationRequest({
     );
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (submitted.current || disabled || !currentReady) return;
+  async function advance(nextAnswers: readonly Answer[]) {
+    if (submitted.current || disabled || !isResolved(textOf(nextAnswers[step], options))) return;
     if (!last) {
       setStep(step + 1);
       return;
     }
 
-    const selected = questions.map((item, index) => textOf(answers[index], optionText(item)));
-    if (selected.some((value) => !value || value.length > MAX_ANSWER_LENGTH)) return;
+    const selected = questions.map((item, index) => textOf(nextAnswers[index], optionText(item)));
+    if (!selected.every(isResolved)) return;
     submitted.current = true;
     setStatus('sending');
     try {
       if (await onSubmit(selected)) {
         setStatus('completed');
-        setOpen(false);
         return;
       }
     } catch {
@@ -109,22 +108,32 @@ function ClarificationRequest({
     setStatus('failed');
   }
 
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void advance(answers);
+  }
+
+  function delegate() {
+    if (submitted.current || disabled) return;
+    const next = answers.map((item, index) =>
+      index === step ? { ...item, selection: DELEGATE } : item
+    );
+    setAnswers(next);
+    void advance(next);
+  }
+
   return (
     <Dialog.Root
-      open={visible && open}
+      open={visible}
       onOpenChange={(nextOpen, details) => {
-        if (submitted.current && !nextOpen) details.cancel();
-        else setOpen(nextOpen);
+        if (!nextOpen) details.cancel();
       }}
     >
-      {visible && (
-        <Dialog.Trigger render={<Button size="sm" type="button" />}>回答澄清问题</Dialog.Trigger>
-      )}
       <Dialog.Content initialFocus={questionHeading}>
         <Dialog.Header showCloseButton={false}>
           <Dialog.Title>需求澄清</Dialog.Title>
         </Dialog.Header>
-        <form className="flex min-h-0 flex-col" onSubmit={(event) => void submit(event)}>
+        <form className="flex min-h-0 flex-col" onSubmit={submit}>
           <Dialog.Body className="min-h-0 overflow-y-auto" topFade={false}>
             {questions.length > 1 && (
               <p className="text-xs text-foreground-muted" role="status">
@@ -141,9 +150,8 @@ function ClarificationRequest({
             </h3>
             <RadioGroup.Root
               aria-labelledby={headingId}
-              aria-required="true"
               className="my-2 grid gap-2"
-              value={answer.selection}
+              value={answer.selection === DELEGATE ? '' : answer.selection}
               disabled={sending}
               onValueChange={(selection) => editAnswer({ selection })}
             >
@@ -175,12 +183,15 @@ function ClarificationRequest({
                 />
               </label>
             )}
+            {answer.selection === DELEGATE && (
+              <p className="text-sm text-foreground-muted">该题已交给 Agent 补全。</p>
+            )}
             {status === 'failed' && last && <p role="alert">答复未能发送，请重试。</p>}
           </Dialog.Body>
           <div className="flex shrink-0 justify-end gap-2 px-4 pb-4">
-            <Dialog.Close render={<Button type="button" size="sm" disabled={sending} />}>
-              稍后回答
-            </Dialog.Close>
+            <Button type="button" size="sm" disabled={disabled || sending} onClick={delegate}>
+              跳过，由 Agent 补全
+            </Button>
             {step > 0 && (
               <Button type="button" size="sm" disabled={sending} onClick={() => setStep(step - 1)}>
                 上一题

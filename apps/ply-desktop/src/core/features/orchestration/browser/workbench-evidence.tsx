@@ -4,6 +4,8 @@ import {
   archiveSchema,
   deliveryInspectionSchema,
   deliveryReportSchema,
+  REQUIREMENT_QUALITY_PROOF_KIND,
+  requirementQualityProofSchema,
 } from '../api/plugins/schemas';
 import {
   refKey,
@@ -12,6 +14,7 @@ import {
   type WorkflowDelivery,
 } from '../api/workflow-state';
 import { workbenchMarkdownBody, WorkbenchMarkdown } from './workbench-markdown';
+import { WorkbenchRequirementAcceptanceResult } from './workbench-requirement-acceptance-result';
 
 export type ArtifactIndex = ReadonlyMap<string, StoredArtifact>;
 export type WorkbenchDocumentTarget = { id: string; tabId: string };
@@ -274,6 +277,7 @@ export function WorkbenchDeliveryEvidence({
   projectNames,
   selected,
   documents,
+  qualityReviewedRequirement = false,
 }: {
   delivery: WorkflowDelivery;
   decisions: OwnerDecision[];
@@ -281,15 +285,22 @@ export function WorkbenchDeliveryEvidence({
   projectNames: ReadonlyMap<string, string>;
   selected: boolean;
   documents: WorkbenchDocumentNavigation;
+  qualityReviewedRequirement?: boolean;
 }) {
   const inputs = Object.values(delivery.inputs).flat();
   const outputs = [
     ...new Map(
       Object.values(delivery.outputs)
         .flat()
+        .filter((ref) => !qualityReviewedRequirement || ref.kind !== REQUIREMENT_QUALITY_PROOF_KIND)
         .map((ref) => [refKey(ref), ref])
     ).values(),
   ];
+  const proofRef = qualityReviewedRequirement ? delivery.outputs.quality?.[0] : undefined;
+  const proof =
+    proofRef?.kind === REQUIREMENT_QUALITY_PROOF_KIND && proofRef.schemaVersion === 1
+      ? requirementQualityProofSchema.safeParse(artifacts.get(refKey(proofRef))?.value).data
+      : undefined;
   const report = artifacts.get(refKey(delivery.report))?.value;
   const structured = deliveryReportSchema.safeParse(report);
   return (
@@ -361,6 +372,8 @@ export function WorkbenchDeliveryEvidence({
       {outputs.map((ref) => {
         const artifact = artifacts.get(refKey(ref));
         const markdown = workbenchArtifactMarkdown(ref, artifact?.value);
+        // A historical link must show the score for this exact document, never the latest draft.
+        const review = proof && refKey(proof.document) === refKey(ref) ? proof : undefined;
         return (
           <section
             key={refKey(ref)}
@@ -383,13 +396,17 @@ export function WorkbenchDeliveryEvidence({
                 </Button>
               )}
             </div>
-            {artifact && (
-              <WorkbenchEvidence
-                value={artifact.value}
-                projectNames={projectNames}
-                artifactRef={ref}
-              />
-            )}
+            {review && <WorkbenchRequirementAcceptanceResult report={review} />}
+            {artifact &&
+              (qualityReviewedRequirement && ref.kind === 'requirement.doc' && markdown ? (
+                <WorkbenchMarkdown content={markdown} focusable />
+              ) : (
+                <WorkbenchEvidence
+                  value={artifact.value}
+                  projectNames={projectNames}
+                  artifactRef={ref}
+                />
+              ))}
           </section>
         );
       })}

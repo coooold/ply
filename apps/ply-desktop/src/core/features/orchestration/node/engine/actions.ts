@@ -31,9 +31,11 @@ export function createWorkflowActions(
   options: WorkflowActionOptions = {}
 ) {
   const repository = createWorkbenchRepository<WorkflowState>(db);
+  const ownerId = options.ownerId ?? (() => userInfo().username);
   const engine = createWorkflowEngine({
     registry,
     host,
+    ownerId,
     isPluginEnabled: options.isPluginEnabled,
     persistence: {
       async load(id) {
@@ -129,13 +131,7 @@ export function createWorkflowActions(
           await recover(id);
           break;
         case 'decide':
-          await engine.decide(
-            id,
-            options.ownerId?.() ?? userInfo().username,
-            action.items,
-            action.decision,
-            action.note
-          );
+          await engine.decide(id, ownerId(), action.items, action.decision, action.note);
           if (action.decision === 'accept') await recover(id);
           break;
         case 'revise':

@@ -12,11 +12,17 @@ import {
 } from '../../../api/plugins/handler-support';
 import type { AttemptContext, GrantedHost, Json, NodeHandler } from '../../../api/plugins/protocol';
 import {
+  requirementQualityRules,
+  validateRequirementQualityReview,
+} from '../../../api/plugins/requirement-quality';
+import {
   REQUIREMENT_ANALYSIS_DRAFT_KIND,
   REQUIREMENT_ANALYSIS_FINISHED,
   REQUIREMENT_ANALYSIS_FORM_KIND,
   REQUIREMENT_ANALYSIS_INTERRUPTED,
+  REQUIREMENT_QUALITY_PROOF_KIND,
   authoringResultSchema,
+  canReviseRequirementDraft,
   hasUnappliedRequirementClarifications,
   requirementAnalysisCheckpointSchema,
   requirementAnalysisClarificationSchema,
@@ -26,9 +32,13 @@ import {
   requirementAnalysisQuestionText,
   requirementBriefSchema,
   requirementDocumentSchema,
+  requirementQualityResultSchema,
   type RequirementAnalysisCheckpoint,
 } from '../../../api/plugins/schemas';
-import { defaultRequirementTemplateIssue } from './analysis-template';
+import {
+  defaultRequirementTemplateIssue,
+  requirementMarkdownStructureIssue,
+} from './analysis-template';
 import { requirementAnalysisHarness } from './manifest';
 
 type Checkpoint = Omit<RequirementAnalysisCheckpoint, 'formId' | 'jobId'>;
@@ -49,6 +59,11 @@ function checkpointPayload(state: Checkpoint): Record<string, Json> {
     answers,
     draftError,
     draftFailure,
+    qualityGate,
+    qualityReviewPending,
+    qualityReviewAttempted,
+    qualityReview,
+    qualityError,
   } = state;
   return {
     documentInstructions,
@@ -65,6 +80,11 @@ function checkpointPayload(state: Checkpoint): Record<string, Json> {
     ...(answers === undefined ? {} : { answers }),
     ...(draftError === undefined ? {} : { draftError }),
     ...(draftFailure === undefined ? {} : { draftFailure }),
+    ...(qualityGate === undefined ? {} : { qualityGate }),
+    ...(qualityReviewPending === undefined ? {} : { qualityReviewPending }),
+    ...(qualityReviewAttempted === undefined ? {} : { qualityReviewAttempted }),
+    ...(qualityReview === undefined ? {} : { qualityReview }),
+    ...(qualityError === undefined ? {} : { qualityError }),
   };
 }
 
@@ -73,7 +93,8 @@ function finishClarification(host: GrantedHost, state: Checkpoint, stoppedJob: b
   // Before a successful new draft, answers to critical questions are not yet
   // reflected in the document. Ending cannot turn them into accepted changes.
   if (
-    !suggestion?.successCriteria.length ||
+    !suggestion ||
+    (!state.qualityGate && !suggestion.successCriteria.length) ||
     state.clarificationQuestions?.length ||
     state.pendingClarification ||
     hasUnappliedRequirementClarifications({ ...state, pendingFeedback: undefined }) ||
@@ -96,16 +117,23 @@ function finishClarification(host: GrantedHost, state: Checkpoint, stoppedJob: b
 }
 
 function reviewDraft(host: GrantedHost, state: Checkpoint) {
-  const { round, suggestion, clarificationQuestions, draftError } = state;
+  const { round, suggestion, clarificationQuestions, draftError, qualityReview, qualityError } =
+    state;
   const reason = clarificationQuestions?.length
     ? '请回答关键的需求澄清问题'
     : hasUnappliedRequirementClarifications(state)
       ? '已记录澄清信息，请重新生成草稿后再验收'
-      : suggestion
-        ? '请核对需求草稿后开始验收'
-        : draftError
-          ? '需求草稿生成失败'
-          : '需求分析 Agent 不可用，请人工填写需求草稿';
+      : qualityError
+        ? '需求质量验收未完成，可重试'
+        : qualityReview
+          ? qualityReview.result.checks.every(({ passed }) => passed)
+            ? '需求验收通过，等待负责人签收'
+            : '需求验收未通过，请澄清或修改后重新验收'
+          : suggestion
+            ? '请核对需求草稿后开始验收'
+            : draftError
+              ? '需求草稿生成失败'
+              : '需求分析 Agent 不可用，请人工填写需求草稿';
   return waitForm(
     host,
     'requirements-review-' + round,
@@ -138,35 +166,186 @@ function runDraft(ctx: AttemptContext, host: GrantedHost, state: Checkpoint) {
         ...(researchMcpTools === undefined ? {} : { researchMcpTools }),
       },
     },
-    checkpointPayload({ ...state, draftError: undefined, draftFailure: undefined })
+    checkpointPayload({
+      ...state,
+      draftError: undefined,
+      draftFailure: undefined,
+      qualityReview: undefined,
+      qualityError: undefined,
+    })
   );
+}
+
+async function startQualityReview(
+  ctx: AttemptContext,
+  host: GrantedHost,
+  current: Checkpoint,
+  markdown: string
+) {
+  const next = { ...current, round: current.round + 1, qualityError: undefined };
+  const rules = current.qualityGate;
+  if (!rules) {
+    return reviewDraft(host, { ...next, draftError: '当前锁定版本不支持需求质量门禁。' });
+  }
+  if (current.clarificationQuestions?.length || hasUnappliedRequirementClarifications(current)) {
+    return reviewDraft(host, { ...next, qualityError: '请先完成关键澄清并将结论更新到正文。' });
+  }
+  if (!current.suggestion) {
+    return reviewDraft(host, { ...next, qualityError: '请先生成完整需求稿。' });
+  }
+
+  const suggestion = { ...current.suggestion, markdown };
+  const changed = current.suggestion.markdown !== markdown;
+  const edited = {
+    ...next,
+    suggestion,
+    qualityReview: changed ? undefined : current.qualityReview,
+  };
+  if (changed) {
+    await publish(
+      host,
+      'requirements-draft-output-' + next.round,
+      REQUIREMENT_ANALYSIS_DRAFT_KIND,
+      suggestion
+    );
+  }
+  const issue =
+    (current.documentInstructions === requirementAnalysisHarness
+      ? defaultRequirementTemplateIssue(markdown)
+      : undefined) ?? requirementMarkdownStructureIssue(markdown);
+  if (issue) return reviewDraft(host, { ...edited, qualityError: issue });
+  if (!host.jobs?.has(AUTHORING_DRAFT)) {
+    return reviewDraft(host, {
+      ...edited,
+      qualityError: '只读验收 Agent 暂不可用，无法开始验收。',
+    });
+  }
+  return waitJob(
+    host,
+    'requirements-quality-review-' + next.round,
+    AUTHORING_DRAFT,
+    'Agent 正在验收需求文档质量',
+    {
+      kind: 'requirement.doc',
+      inputs: ctx.inputs,
+      requirementQualityReview: { rules, markdown },
+    },
+    checkpointPayload({
+      ...edited,
+      clarificationEnded: undefined,
+      qualityReview: undefined,
+      qualityReviewPending: true,
+      qualityReviewAttempted: true,
+    })
+  );
+}
+
+function finishQualityReview(
+  host: GrantedHost,
+  current: Checkpoint,
+  result: ReturnType<typeof authoringResultSchema.parse>
+) {
+  const { qualityGate: rules, suggestion } = current;
+  // Advance before reopening the form: a failed/invalid check can be retried with
+  // new form and job IDs, but replay of this result still uses the same artifacts.
+  const next = { ...current, qualityReviewPending: undefined, round: current.round + 1 };
+  if (result.kind === 'runner-error') {
+    return reviewDraft(host, { ...next, qualityError: result.message });
+  }
+  const validated = requirementQualityResultSchema.safeParse(result.value);
+  if (
+    !rules ||
+    !suggestion ||
+    result.origin !== undefined ||
+    !validated.success ||
+    !validateRequirementQualityReview(rules, validated.data)
+  ) {
+    return reviewDraft(host, {
+      ...next,
+      qualityError: 'Agent 未返回完整有效的逐条验收结果，请重试。',
+    });
+  }
+  return reviewDraft(host, { ...next, qualityReview: { rules, result: validated.data } });
+}
+
+async function signQualityReview(ctx: AttemptContext, host: GrantedHost, current: Checkpoint) {
+  const { qualityGate: rules, qualityReview: report, suggestion } = current;
+  if (
+    !rules ||
+    !report ||
+    !suggestion ||
+    current.clarificationQuestions?.length ||
+    hasUnappliedRequirementClarifications(current) ||
+    report.rules.length !== rules.length ||
+    report.rules.some((rule, index) => rule !== rules[index]) ||
+    !validateRequirementQualityReview(rules, report.result) ||
+    !report.result.checks.every(({ passed }) => passed)
+  ) {
+    return reviewDraft(host, {
+      ...current,
+      round: current.round + 1,
+      qualityError: '请先验收当前需求稿，全部通过后才能签收。',
+    });
+  }
+
+  const { goals, successCriteria, outOfScope } = report.result;
+  if (!goals || !successCriteria || !outOfScope) {
+    return reviewDraft(host, {
+      ...current,
+      round: current.round + 1,
+      qualityError: '验收结果缺少来自当前正文的目标、预期结果或范围，请重试。',
+    });
+  }
+  const brief = await read(host, binding(ctx, 'brief'), requirementBriefSchema);
+  const document = requirementDocumentSchema.parse({
+    title: brief.title,
+    goals,
+    successCriteria,
+    outOfScope,
+    markdown: suggestion.markdown,
+    questions: [],
+  });
+  const ref = await publish(host, 'document', 'requirement.doc', document);
+  const proof = await publish(host, 'quality-proof', REQUIREMENT_QUALITY_PROOF_KIND, {
+    ...report,
+    document: ref,
+  });
+  return deliver(ctx, host, '需求验收通过，负责人已签收', {
+    outputs: { document: [ref], quality: [proof] },
+  });
+}
+
+async function startAnalysis(ctx: AttemptContext, host: GrantedHost, gated: boolean) {
+  const brief = await read(host, binding(ctx, 'brief'), requirementBriefSchema);
+  assertScope(
+    ctx,
+    brief.repositories.map(({ repositoryId }) => repositoryId)
+  );
+  const { documentInstructions, qualityGate } = requirementAnalysisConfigSchema.parse(ctx.config);
+  const prior = ctx.revision
+    ? requirementAnalysisDraftSchema.safeParse(
+        await read(host, ctx.revision.previous, requirementDocumentSchema)
+      ).data
+    : undefined;
+  // The engine grants only this node's previous immutable publication, never current shared state.
+  return runDraft(ctx, host, {
+    documentInstructions: documentInstructions ?? requirementAnalysisHarness,
+    round: 0,
+    canRevise: host.jobs?.has(AUTHORING_DRAFT) ?? false,
+    suggestion: prior,
+    feedback: ctx.revision?.reason,
+    ...(gated && {
+      qualityGate: requirementQualityRules(qualityGate),
+      ...(prior && { qualityReviewAttempted: true }),
+    }),
+  });
 }
 
 export const requirementAnalysisHandler: NodeHandler = {
   mode: 'resumable',
   validate: () => [],
 
-  async run(ctx, host) {
-    const brief = await read(host, binding(ctx, 'brief'), requirementBriefSchema);
-    assertScope(
-      ctx,
-      brief.repositories.map(({ repositoryId }) => repositoryId)
-    );
-    const { documentInstructions } = requirementAnalysisConfigSchema.parse(ctx.config);
-    const prior = ctx.revision
-      ? requirementAnalysisDraftSchema.safeParse(
-          await read(host, ctx.revision.previous, requirementDocumentSchema)
-        )
-      : undefined;
-    // The engine grants only this node's previous immutable publication, never current shared state.
-    return runDraft(ctx, host, {
-      documentInstructions: documentInstructions ?? requirementAnalysisHarness,
-      round: 0,
-      canRevise: host.jobs?.has(AUTHORING_DRAFT) ?? false,
-      suggestion: prior?.data,
-      feedback: ctx.revision?.reason,
-    });
-  },
+  run: (ctx, host) => startAnalysis(ctx, host, false),
 
   async resume(ctx, checkpoint, event, host) {
     const { formId, jobId, ...current } = await read(
@@ -177,6 +356,7 @@ export const requirementAnalysisHandler: NodeHandler = {
     if (jobId) {
       assertEvent(event, 'job', jobId);
       const result = authoringResultSchema.parse(event.value);
+      if (current.qualityReviewPending) return finishQualityReview(host, current, result);
       if (result.kind === 'runner-error') {
         if (result.code === REQUIREMENT_ANALYSIS_FINISHED)
           return finishClarification(host, { ...current, round: current.round + 1 }, true);
@@ -239,6 +419,9 @@ export const requirementAnalysisHandler: NodeHandler = {
 
     assertEvent(event, 'form', formId ?? '');
     const input = requirementAnalysisFormSchema.parse(event.value);
+    if (input.kind === 'review-quality')
+      return startQualityReview(ctx, host, current, input.markdown);
+    if (input.kind === 'sign-quality') return signQualityReview(ctx, host, current);
     const questions = current.clarificationQuestions ?? [];
     const next = {
       ...current,
@@ -247,6 +430,20 @@ export const requirementAnalysisHandler: NodeHandler = {
       draftFailure: undefined,
     };
     const failure = { draftError: current.draftError, draftFailure: current.draftFailure };
+    if (current.qualityGate && input.kind === 'submit') {
+      return reviewDraft(host, {
+        ...next,
+        ...failure,
+        qualityError: '请先通过需求质量门禁再签收。',
+      });
+    }
+    if (current.qualityGate && 'successCriteria' in input && input.successCriteria) {
+      return reviewDraft(host, {
+        ...next,
+        ...failure,
+        qualityError: '此版本不接受单独提交验收标准，请修改需求正文。',
+      });
+    }
     if (input.kind === 'finish') {
       if (current.pendingFeedback) return reviewDraft(host, { ...next, ...failure });
       return finishClarification(host, next, false);
@@ -269,11 +466,11 @@ export const requirementAnalysisHandler: NodeHandler = {
       }
       const criteria = input.successCriteria ?? prior.successCriteria;
       const suggestion = { ...prior, markdown: input.markdown, successCriteria: criteria };
-      if (
+      const changed =
         input.markdown !== prior.markdown ||
         criteria.length !== prior.successCriteria.length ||
-        criteria.some((item, index) => item !== prior.successCriteria[index])
-      ) {
+        criteria.some((item, index) => item !== prior.successCriteria[index]);
+      if (changed) {
         await publish(
           host,
           'requirements-draft-output-' + next.round,
@@ -285,6 +482,7 @@ export const requirementAnalysisHandler: NodeHandler = {
         ...next,
         suggestion,
         ...failure,
+        ...(changed && { qualityReview: undefined, qualityError: undefined }),
       });
     }
     if (input.kind === 'retry') {
@@ -331,8 +529,10 @@ export const requirementAnalysisHandler: NodeHandler = {
       return reviewDraft(host, { ...next, draftError: '请先完成当前轮次的关键澄清。' });
     }
     if (input.kind === 'revise') {
-      if (!current.canRevise || current.clarificationEnded) return reviewDraft(host, next);
-      if (current.pendingFeedback) return reviewDraft(host, { ...next, ...failure });
+      if (!current.canRevise || (!current.suggestion && current.clarificationEnded))
+        return reviewDraft(host, next);
+      if (current.suggestion ? !canReviseRequirementDraft(current) : current.pendingFeedback)
+        return reviewDraft(host, { ...next, ...failure });
       if (!withEditedSuggestion && (input.markdown !== undefined || input.successCriteria)) {
         return reviewDraft(host, { ...next, draftError: '当前还没有可修改的需求草稿。' });
       }
@@ -343,6 +543,7 @@ export const requirementAnalysisHandler: NodeHandler = {
       return runDraft(ctx, host, {
         ...next,
         suggestion,
+        clarificationEnded: undefined,
         feedback: input.feedback,
         pendingFeedback: true,
       });
@@ -404,4 +605,9 @@ export const requirementAnalysisHandler: NodeHandler = {
     });
     return deliver(ctx, host, '需求文档已提交，等待负责人验收', { outputs: { document: [ref] } });
   },
+};
+
+export const requirementQualityHandler: NodeHandler = {
+  ...requirementAnalysisHandler,
+  run: (ctx, host) => startAnalysis(ctx, host, true),
 };

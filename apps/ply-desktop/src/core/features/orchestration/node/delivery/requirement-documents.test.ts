@@ -22,8 +22,13 @@ import {
   REQUIREMENT_ANALYSIS_DRAFT_KIND,
   REQUIREMENT_ANALYSIS_FORM_KIND,
   requirementAnalysisDraftSchema,
+  type RequirementQualityReview,
 } from '../../api/plugins/schemas';
 import type { WorkflowState } from '../../api/workflow-state';
+import {
+  REQUIREMENT_ANALYSIS_VERSION,
+  REQUIREMENT_QUALITY_VERSION,
+} from '../../plugins/builtin/requirements/manifest';
 import { createWorkflowState } from '../engine/engine';
 import { createRequirementDocumentSaver } from './requirement-documents';
 
@@ -36,9 +41,16 @@ const markdown = '# 背景\n\n```mermaid\ngraph LR\nA --> B\n```\n';
 const markdownFiles = async (directory: string) =>
   (await readdir(directory)).filter((name) => !name.startsWith('.') && name.endsWith('.md'));
 
-function makeState(): WorkflowState {
+function makeState(
+  requirementAnalysisVersion:
+    | typeof REQUIREMENT_ANALYSIS_VERSION
+    | typeof REQUIREMENT_QUALITY_VERSION = REQUIREMENT_ANALYSIS_VERSION
+): WorkflowState {
   const state = createWorkflowState(
-    lockTemplate(createBuiltinRegistry(), bindRequirement(createDefaultTemplate(), brief)),
+    lockTemplate(
+      createBuiltinRegistry(),
+      bindRequirement(createDefaultTemplate('independent', { requirementAnalysisVersion }), brief)
+    ),
     ['repo']
   );
   const fields = {
@@ -103,7 +115,13 @@ function decideDocument(
     });
 }
 
-function showDraft(state: WorkflowState, version: string, body: string, published = true) {
+function showDraft(
+  state: WorkflowState,
+  version: string,
+  body: string,
+  published = true,
+  qualityReview?: RequirementQualityReview
+) {
   const attempt = state.attempts[0];
   const checkpoint = {
     ...schemaRef('checkpoint.requirements-analysis'),
@@ -125,7 +143,13 @@ function showDraft(state: WorkflowState, version: string, body: string, publishe
   state.artifacts.push({
     ref: checkpoint,
     attemptId: attempt.id,
-    value: { documentInstructions: '', round: 0, canRevise: true, suggestion },
+    value: {
+      documentInstructions: '',
+      round: 0,
+      canRevise: true,
+      suggestion,
+      ...(qualityReview && { qualityReview, qualityReviewAttempted: true }),
+    },
   });
   state.active[attempt.nodeId] = attempt.id;
   attempt.status = 'waiting';
@@ -238,7 +262,7 @@ describe('本机需求文档保存', () => {
   }, 30_000);
 
   it('已存在文件不同则不覆盖，也不跟随目标软链；移除阻塞项后可重试', async () => {
-    const options = { directory: () => dir, state: makeState };
+    const options = { directory: () => dir, state: () => makeState() };
     await createRequirementDocumentSaver(options).reconcile('x');
     const savedFile = join(dir, (await readdir(dir))[0]);
     await writeFile(savedFile, '手写备注');
@@ -501,10 +525,139 @@ describe('本机需求文档保存', () => {
     expect(await readFile(working, 'utf8')).toBe('# 作业更新稿');
   });
 
+  it('验收报告不写入工作稿或快照；签收时按制品身份另存纯正文', async () => {
+    const id = '../订单/示例Aa:%🧪';
+    const state = makeState(REQUIREMENT_QUALITY_VERSION);
+    const options = { directory: () => dir, state: () => state };
+    const saver = createRequirementDocumentSaver(options);
+    const failure: RequirementQualityReview = {
+      rules: ['覆盖支付失败场景'],
+      result: {
+        summary: '场景未覆盖',
+        checks: [
+          {
+            ruleIndex: 0,
+            passed: false,
+            score: 30,
+            evidence: '没有失败处理',
+            suggestion: '补写异常处理',
+          },
+        ],
+      },
+    };
+    const raw = '# 当前工作稿';
+    showDraft(state, 'quality-fail', raw, true, failure);
+    const failedIndex = state.artifacts.length - 2;
+    await saver.reconcile(id);
+    expect(saver.errorFor(id)).toBeUndefined();
+    const working = saver.workingPathFor(id) ?? '';
+    const identity = basename(working).match(/^需求-(v3-([\da-f]+))-工作稿\.md$/u);
+    expect(identity).toBeDefined();
+    expect(Buffer.from(identity?.[2] ?? '', 'hex').toString('utf16le')).toBe(id);
+    expect(await readFile(working, 'utf8')).toBe(raw);
+    const qualityDraft = join(dir, `需求-${identity?.[1]}-草稿-${failedIndex}.md`);
+    expect(await readFile(qualityDraft, 'utf8')).toBe(raw);
+    const receiptPath = join(dir, `.ply-working-${identity?.[1]}.json`);
+    expect(JSON.parse(await readFile(receiptPath, 'utf8'))).toEqual({
+      version: 2,
+      current: { index: failedIndex },
+    });
+
+    const accepted = '# 支付失败后保留订单';
+    const pass: RequirementQualityReview = {
+      rules: failure.rules,
+      result: {
+        summary: '场景已覆盖',
+        checks: [{ ruleIndex: 0, passed: true, score: 100, evidence: '支付失败后保留订单' }],
+        goals: ['支付失败后保留订单'],
+        successCriteria: ['支付失败后保留订单'],
+        outOfScope: [],
+      },
+    };
+    showDraft(state, 'quality-pass', accepted, true, pass);
+    await saver.reconcile(id);
+    expect(saver.workingPathFor(id)).toBe(working);
+    expect(await readFile(working, 'utf8')).toBe(accepted);
+    const awaitingFiles = await markdownFiles(dir);
+    expect(awaitingFiles.every((file) => !file.includes('-待验收-'))).toBe(true);
+
+    decideDocument(state, approved, 'quality-pass', accepted);
+    const acceptedIndex = state.artifacts.length - 1;
+    const acceptedName = `需求-${identity?.[1]}-已验收-${acceptedIndex}.md`;
+    const restarted = createRequirementDocumentSaver(options);
+    await restarted.reconcile(id);
+    expect(restarted.errorFor(id)).toBeUndefined();
+    expect(restarted.workingPathFor(id)).toBe(working);
+    expect(await markdownFiles(dir)).toHaveLength(awaitingFiles.length + 1);
+    expect(await readFile(join(dir, acceptedName), 'utf8')).toBe(accepted);
+    expect(JSON.parse(await readFile(receiptPath, 'utf8'))).toEqual({
+      version: 2,
+      current: { index: acceptedIndex },
+    });
+    expect(await readFile(qualityDraft, 'utf8')).toBe(raw);
+  });
+
+  it('v3 重启后从不可变制品逐字节核对，外部改成完全相同的旧稿也不覆盖', async () => {
+    const id = randomUUID();
+    const state = makeState(REQUIREMENT_QUALITY_VERSION);
+    const options = { directory: () => dir, state: () => state };
+    const saver = createRequirementDocumentSaver(options);
+    showDraft(state, 'early', '# 最早一稿');
+    await saver.reconcile(id);
+    const working = saver.workingPathFor(id) ?? '';
+    showDraft(state, 'newer', '# 应用新版');
+    await saver.reconcile(id);
+    await writeFile(working, '# 最早一稿');
+    showDraft(state, 'next', '# 后续新版');
+    const restarted = createRequirementDocumentSaver(options);
+    await restarted.reconcile(id);
+    expect(restarted.errorFor(id)).toContain('不会覆盖');
+    expect(await readFile(working, 'utf8')).toBe('# 最早一稿');
+    await rename(working, join(dir, '我的备份.md'));
+    await restarted.reconcile(id);
+    expect(restarted.errorFor(id)).toBeUndefined();
+    expect(await readFile(working, 'utf8')).toBe('# 后续新版');
+  });
+
+  it('v3 在发布中断后按索引恢复工作稿，保留已移出的旧文件', async () => {
+    const id = randomUUID();
+    const state = makeState(REQUIREMENT_QUALITY_VERSION);
+    const options = { directory: () => dir, state: () => state };
+    const saver = createRequirementDocumentSaver(options);
+    showDraft(state, 'original', '# 需保护的当前稿');
+    await saver.reconcile(id);
+    const working = saver.workingPathFor(id) ?? '';
+    const identity = basename(working).replace(/^需求-|-工作稿\.md$/gu, '');
+    const journal = join(dir, `.ply-working-${identity}.json`);
+    const receipt = JSON.parse(await readFile(journal, 'utf8')) as Record<string, unknown>;
+    const backupId = randomUUID();
+    const backup = join(dir, `.ply-working-${identity}-${backupId}.previous.md`);
+    showDraft(state, 'pending', '# 中断的更新');
+    const index = state.artifacts.length - 2;
+    await writeFile(journal, JSON.stringify({ ...receipt, pending: { index, backup: backupId } }));
+    await rename(working, backup);
+    state.attempts[0].status = 'cancelled';
+    const restarted = createRequirementDocumentSaver(options);
+    await restarted.reconcile(id);
+    expect(restarted.errorFor(id)).toBeUndefined();
+    expect(await readFile(working, 'utf8')).toBe('# 需保护的当前稿');
+    expect(await readFile(backup, 'utf8')).toBe('# 需保护的当前稿');
+    expect(JSON.parse(await readFile(journal, 'utf8'))).toEqual(receipt);
+
+    state.attempts[0].status = 'waiting';
+    await restarted.reconcile(id);
+    expect(restarted.errorFor(id)).toBeUndefined();
+    expect(await readFile(working, 'utf8')).toBe('# 中断的更新');
+    expect(JSON.parse(await readFile(journal, 'utf8'))).toEqual({ version: 2, current: { index } });
+  });
+
   it('选择非目录失败不清掉待保存制品，换目录正常补写', async () => {
     let path = join(dir, 'file');
     await writeFile(path, '');
-    const saver = createRequirementDocumentSaver({ directory: () => path, state: makeState });
+    const saver = createRequirementDocumentSaver({
+      directory: () => path,
+      state: () => makeState(),
+    });
     await saver.reconcile('x');
     expect(saver.errorFor('x')).toContain('不是文件夹');
     path = join(dir, 'docs');

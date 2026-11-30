@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { SKILL_HUB_CACHE_DIRNAME } from '@ply/builtin-skills';
 import { acpApiContract, type AcpApiContract } from '@ply/core/runtimes/acp/api';
 import { acpWorkerSpec } from '@ply/core/runtimes/acp/node';
 import { agentConfigContract, type AgentConfigContract } from '@ply/core/runtimes/agent-config/api';
@@ -248,6 +249,7 @@ function startDesktopWorkersWithHost(
           userEnv: userShellEnv,
         },
         intentsFilePath: sessionIntentFilePaths().acp,
+        skillHubDirectory: join(app.getPath('userData'), SKILL_HUB_CACHE_DIRNAME),
       })
     );
     return { client: await worker.ready(), worker };
@@ -400,6 +402,7 @@ function startDesktopWorkersWithHost(
             gitCredentialChannels,
           },
           intentsFilePath: sessionIntentFilePaths().tuiAgents,
+          skillHubDirectory: join(app.getPath('userData'), SKILL_HUB_CACHE_DIRNAME),
         })
       );
       return { client: await worker.ready(), worker };

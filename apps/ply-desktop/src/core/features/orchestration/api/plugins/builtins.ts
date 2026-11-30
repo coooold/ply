@@ -9,7 +9,15 @@ import {
 import { milestoneGatePlugin } from '../../plugins/builtin/milestone-gate';
 import { repoIntegratePlugin } from '../../plugins/builtin/repo-integrate';
 import { repoTaskPlugin, simpleRepoTaskPlugin } from '../../plugins/builtin/repo-task';
-import { requirementAnalysisPlugin, requirementsPlugin } from '../../plugins/builtin/requirements';
+import {
+  requirementAnalysisPlugin,
+  requirementQualityPlugin,
+  requirementsPlugin,
+} from '../../plugins/builtin/requirements';
+import {
+  REQUIREMENT_ANALYSIS_VERSION,
+  REQUIREMENT_QUALITY_VERSION,
+} from '../../plugins/builtin/requirements/manifest';
 import { technicalDesignPlugin } from '../../plugins/builtin/technical-design';
 import { testDesignPlugin } from '../../plugins/builtin/test-design';
 import { type InputSource, type Template, generatedPluginTypes } from './graph';
@@ -22,7 +30,7 @@ const templateVersion = '1.0.0';
 // Defaults use these selected implementations; retain prior versions in the registry
 // separately when updating nodes with locked workflows still using an old version.
 const defaultTemplatePlugins: readonly NodePlugin[] = [
-  requirementAnalysisPlugin,
+  requirementQualityPlugin,
   technicalDesignPlugin,
   testDesignPlugin,
   developmentPlanPlugin,
@@ -38,6 +46,7 @@ const defaultTemplatePlugins: readonly NodePlugin[] = [
 export const builtinPlugins: readonly NodePlugin[] = [
   ...defaultTemplatePlugins,
   requirementsPlugin,
+  requirementAnalysisPlugin,
   simpleRepoTaskPlugin,
   simpleManualAcceptancePlugin,
 ];
@@ -57,9 +66,21 @@ function versionOf(type: string): string {
 
 export function createDefaultTemplate(
   strategy: Template['deliveryStrategy'] = 'independent',
-  { legacyRequirements = false }: { legacyRequirements?: boolean } = {}
+  {
+    legacyRequirements = false,
+    requirementAnalysisVersion = REQUIREMENT_QUALITY_VERSION,
+  }: {
+    legacyRequirements?: boolean;
+    requirementAnalysisVersion?:
+      | typeof REQUIREMENT_ANALYSIS_VERSION
+      | typeof REQUIREMENT_QUALITY_VERSION;
+  } = {}
 ): Template {
-  const requirements = legacyRequirements ? requirementsPlugin : requirementAnalysisPlugin;
+  const requirements = legacyRequirements
+    ? requirementsPlugin
+    : requirementAnalysisVersion === REQUIREMENT_ANALYSIS_VERSION
+      ? requirementAnalysisPlugin
+      : requirementQualityPlugin;
   const requirementDeps = (): Template['nodes'][number]['deps'] =>
     legacyRequirements ? [] : [{ nodeId: 'requirements', gate: 'accepted' }];
   const output = (nodeId: string, name: string): InputSource[] => [

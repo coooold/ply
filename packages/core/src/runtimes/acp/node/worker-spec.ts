@@ -26,6 +26,7 @@ export type AcpWorkerSpecInput = {
   logger?: Logger;
   dependencies: ProvidedWireComponentRequirements<AcpComponent['requirements']>;
   intentsFilePath: string;
+  skillHubDirectory?: string;
 };
 
 /**
@@ -49,6 +50,7 @@ export function acpWorkerSpec(
       dependencies: input.dependencies,
       config: {
         intentsFilePath: input.intentsFilePath,
+        ...(input.skillHubDirectory && { skillHubDirectory: input.skillHubDirectory }),
         lifecycle: {
           session: { kind: 'idle-after', outputMs: SESSION_IDLE_MS },
           connectionIdleTtlMs: ACP_CONNECTION_IDLE_TTL_MS,

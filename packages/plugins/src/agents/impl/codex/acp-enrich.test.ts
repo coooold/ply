@@ -3,6 +3,7 @@ import {
   ACP_FORM_SECRET_META_KEY,
   ACP_FORM_TIMEOUT_META_KEY,
   decodeSessionUpdate,
+  wrapHiddenContext,
 } from '@ply/core/runtimes/acp/api';
 import { describe, expect, it } from 'vitest';
 import { enrichCodexInputRequest, enrichCodexUpdate } from './acp-enrich';
@@ -14,6 +15,28 @@ const startupFailure = (server: string): SessionUpdate => ({
   kind: 'other',
   status: 'failed',
   content: [{ type: 'content', content: { type: 'text', text: 'Connection refused' } }],
+});
+
+describe('Codex session titles', () => {
+  const flattenedContext = wrapHiddenContext(
+    '[ply-builtin-skills]\n\nply writing context\n\nIssue metadata'
+  ).replace(/\s+/g, ' ');
+  const ordinaryTitle = wrapHiddenContext('visible title markup').replace(/\s+/g, ' ');
+  const visibleMarker = 'Explain <emdash-hidden-context> syntax';
+  it.each([
+    [`Export records ${flattenedContext}`, { kind: 'title', title: 'Export records' }],
+    [flattenedContext, { kind: 'ignored' }],
+    [
+      `Explain ${flattenedContext} markers`,
+      { kind: 'title', title: `Explain ${flattenedContext} markers` },
+    ],
+    ['Export records', { kind: 'title', title: 'Export records' }],
+    [ordinaryTitle, { kind: 'title', title: ordinaryTitle }],
+    [`${visibleMarker} ${flattenedContext}`, { kind: 'title', title: visibleMarker }],
+  ])('does not expose attached prompt context in the fallback title', (title, expected) => {
+    const raw = { sessionUpdate: 'session_info_update', title } as SessionUpdate;
+    expect(enrichCodexUpdate(decodeSessionUpdate(raw), raw)).toEqual(expected);
+  });
 });
 
 describe('Codex MCP startup diagnostics', () => {

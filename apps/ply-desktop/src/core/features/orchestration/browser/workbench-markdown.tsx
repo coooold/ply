@@ -1,14 +1,21 @@
 import { Markdown } from '@ply/ui/react/components';
 import { Textarea } from '@ply/ui/react/primitives';
+import { fieldFocusHighlight } from '@ply/ui/styles/recipes/input';
 import { useDeferredValue, useState } from 'react';
 import { useMarkdownLinkOpener } from '@core/primitives/external-links/browser';
 import type { Json } from '../api/plugins/protocol';
 
 const blockNonWebLinks = (href: string) => !/^https?:\/\//i.test(href);
 
-export function WorkbenchMarkdown({ content }: { content: string }) {
+export function WorkbenchMarkdown({
+  content,
+  focusable = false,
+}: {
+  content: string;
+  focusable?: boolean;
+}) {
   const onOpenLink = useMarkdownLinkOpener(blockNonWebLinks);
-  return (
+  const markdown = (
     <Markdown
       content={content}
       className="min-w-0 break-words"
@@ -18,6 +25,18 @@ export function WorkbenchMarkdown({ content }: { content: string }) {
       decorativeBorders={false}
       onOpenLink={onOpenLink}
     />
+  );
+  return focusable ? (
+    <div
+      role="region"
+      aria-label="Markdown 预览"
+      tabIndex={0}
+      className={`min-w-0 rounded-md p-3 ${fieldFocusHighlight}`}
+    >
+      {markdown}
+    </div>
+  ) : (
+    markdown
   );
 }
 

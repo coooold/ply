@@ -1,8 +1,8 @@
 import { redactSecrets } from '@ply/shared/logger';
+import type { RequirementAnalysisProgress } from '../api/requirement-analysis-progress';
 
-type Phase = 'preparing' | 'analyzing' | 'writing' | 'repairing' | 'validating';
-type Preview = Readonly<{ phase: Phase; markdown?: string }>;
-type Progress = Preview & Readonly<{ sequence: number }>;
+type Preview = Readonly<Pick<RequirementAnalysisProgress, 'phase' | 'markdown'>>;
+type Progress = Readonly<Omit<RequirementAnalysisProgress, 'attemptId' | 'jobId'>>;
 type Key = Readonly<{ requirementId: string; attemptId: string; jobId: string }>;
 
 export type ReadRequirementAnalysisProgress = (
@@ -19,7 +19,7 @@ type Entry = {
   cleanup(): void;
 };
 
-const UPDATE_INTERVAL_MS = 350;
+const UPDATE_INTERVAL_MS = 120;
 const MAX_RESPONSE_LENGTH = 96 * 1024;
 
 /** Transient preview only. The job result and artifact store remain the sources of truth. */
@@ -34,7 +34,7 @@ export function createRequirementAnalysisProgress(onChanged: (key: Key, value: P
     return entry?.key.jobId === jobId ? entry.value : undefined;
   };
 
-  function start(key: Key, signal: AbortSignal) {
+  function start(key: Key, signal: AbortSignal, provider?: Progress['provider']) {
     const id = entryId(key.requirementId, key.attemptId);
     const timestamp = () => performance.now();
     const isCurrent = () => !disposed && entries.get(id) === entry && !signal.aborted;
@@ -53,7 +53,7 @@ export function createRequirementAnalysisProgress(onChanged: (key: Key, value: P
     };
     const entry: Entry = {
       key,
-      value: { phase: 'preparing', sequence: 0 },
+      value: { phase: 'preparing', sequence: 0, ...(provider && { provider }) },
       lastNotification: 0,
       cleanup,
     };
@@ -71,9 +71,15 @@ export function createRequirementAnalysisProgress(onChanged: (key: Key, value: P
           (entry.value.phase === value.phase && entry.value.markdown === value.markdown)
         )
           return;
-        entry.value = { ...value, sequence: entry.value.sequence + 1 };
+        const firstMarkdown = value.markdown !== undefined && entry.value.markdown === undefined;
+        entry.value = {
+          ...value,
+          sequence: entry.value.sequence + 1,
+          ...(provider && { provider }),
+        };
         // An invalid attempt must disappear from the UI before the next prompt's output.
-        if (value.phase === 'repairing') {
+        // Also reveal the first safe lines immediately; only subsequent updates are coalesced.
+        if (value.phase === 'repairing' || firstMarkdown) {
           clearTimeout(entry.timer);
           entry.timer = undefined;
           notify();

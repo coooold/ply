@@ -17,9 +17,16 @@ import {
 } from '../../api/plugins/protocol';
 import { validateBindings, type NodeRegistry } from '../../api/plugins/registry';
 import {
+  requirementQualityRules,
+  validateRequirementQualityReview,
+} from '../../api/plugins/requirement-quality';
+import {
+  requirementAnalysisConfigSchema,
   REQUIREMENT_ANALYSIS_FINISHED,
   REQUIREMENT_ANALYSIS_FORM_KIND,
   REQUIREMENT_ANALYSIS_INTERRUPTED,
+  REQUIREMENT_QUALITY_PROOF_KIND,
+  requirementQualityProofSchema,
 } from '../../api/plugins/schemas';
 import {
   activeWorkflowAttempt,
@@ -31,11 +38,13 @@ import {
   type WorkflowAttempt,
   type StoredArtifact,
   type WorkflowDelivery,
+  type WorkflowOperation,
   type WorkflowRollbackPreview,
   type WorkflowState,
 } from '../../api/workflow-state';
 import {
-  REQUIREMENT_ANALYSIS_VERSION,
+  isModernRequirementAnalysisVersion,
+  REQUIREMENT_QUALITY_VERSION,
   requirementAnalysisManifest,
 } from '../../plugins/builtin/requirements/manifest';
 
@@ -55,7 +64,12 @@ export interface HostRequest {
   service: string;
   /** Engine calls always populate this. Direct legacy v1 adapter callers may omit it. */
   serviceMajor?: number;
+  jobIdentity?: WorkflowOperation['jobIdentity'];
   request: Json;
+  /** Authenticated read of the exact operation already saved by the engine. */
+  readOperation?(): Promise<
+    Pick<WorkflowOperation, 'service' | 'serviceMajor' | 'jobIdentity' | 'request'> | undefined
+  >;
   read(ref: Ref): Promise<Json>;
 }
 
@@ -71,7 +85,7 @@ export interface EngineHost {
   cancel(
     context: AttemptContext,
     ids: string[],
-    pending?: Pick<HostRequest, 'key' | 'service' | 'serviceMajor' | 'request'>[]
+    pending?: Pick<HostRequest, 'key' | 'service' | 'serviceMajor' | 'jobIdentity' | 'request'>[]
   ): Promise<void>;
   release?(context: AttemptContext): void | Promise<void>;
 }
@@ -81,6 +95,7 @@ export interface WorkflowEngineDependencies {
   registry: NodeRegistry;
   host: EngineHost;
   isPluginEnabled?: (id: string) => boolean;
+  ownerId?: () => string;
   id?: () => string;
   now?: () => string;
 }
@@ -131,6 +146,12 @@ const REPORT: SchemaRef = { kind: 'delivery.report', schemaVersion: 1 };
 const CHECKPOINT: SchemaRef = { kind: 'workbench.checkpoint', schemaVersion: 1 };
 const artifactIdFor = (...parts: string[]) =>
   createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+
+function isQualityRequirement(node: { type: string; version: string }) {
+  return (
+    node.type === requirementAnalysisManifest.type && node.version === REQUIREMENT_QUALITY_VERSION
+  );
+}
 
 export function createWorkflowState(
   template: LockedTemplate,
@@ -312,6 +333,7 @@ export function createWorkflowEngine({
   registry,
   host,
   isPluginEnabled = () => true,
+  ownerId,
   id = randomUUID,
   now = () => new Date().toISOString(),
 }: WorkflowEngineDependencies) {
@@ -395,6 +417,7 @@ export function createWorkflowEngine({
       ref.id !== ARTIFACT_READ.id && ref.id !== ARTIFACT_PUBLISH.id && allows(ref);
     const canRead = allows(ARTIFACT_READ);
     const canPublish = allows(ARTIFACT_PUBLISH);
+    const qualityNode = isQualityRequirement(manifest);
     const checked = (state: WorkflowState) => {
       if (!open) fail('CAPABILITY_REVOKED', '本次处理的能力授权已结束');
       if (ctx.signal.aborted) fail('STALE_ATTEMPT', '本轮执行已停止');
@@ -418,7 +441,7 @@ export function createWorkflowEngine({
       }
       const canonical = registry.parse(schema, value);
       return mutate(ctx.requirementId, (state) => {
-        checked(state);
+        const attempt = checked(state);
         // Prevent a repo-scoped plugin from registering another repository's commit.
         if (schema.kind === 'repo.commit' || schema.kind === 'candidate.set') {
           const data = record(canonical);
@@ -436,8 +459,15 @@ export function createWorkflowEngine({
             fail('SCOPE_DENIED', '制品包含超出本轮范围的仓库');
           }
         }
-        const artifactId = artifactIdFor(ctx.requirementId, ctx.attemptId, key);
-        const prior = state.artifacts.find((item) => item.ref.id === artifactId);
+        // The review is about the supplied document; publication identity is a
+        // recorded operation, not a fingerprint. Existing refs remain unchanged.
+        const keyed = qualityNode && attempt.publicationIdentity === 'operation-key';
+        const legacyId = keyed ? undefined : artifactIdFor(ctx.requirementId, ctx.attemptId, key);
+        const prior = state.artifacts.find((item) =>
+          keyed
+            ? item.attemptId === ctx.attemptId && item.operationKey === key
+            : item.ref.id === legacyId
+        );
         if (prior) {
           if (
             !isArtifactSchema(prior.ref, schema) ||
@@ -447,8 +477,13 @@ export function createWorkflowEngine({
           }
           return prior.ref;
         }
-        const ref: Ref = { ...schema, id: artifactId, revision: '1' };
-        state.artifacts.push({ ref, attemptId: ctx.attemptId, value: canonical });
+        const ref: Ref = { ...schema, id: legacyId ?? id(), revision: '1' };
+        state.artifacts.push({
+          ref,
+          attemptId: ctx.attemptId,
+          ...(keyed && { operationKey: key }),
+          value: canonical,
+        });
         return ref;
       });
     };
@@ -462,7 +497,7 @@ export function createWorkflowEngine({
       }
       const parsed = registry.parseServiceRequest(service, request, major);
       const entry = await mutate(ctx.requirementId, (state) => {
-        checked(state);
+        const attempt = checked(state);
         const prior = state.operations.find(
           (item) => item.attemptId === ctx.attemptId && item.key === key
         );
@@ -474,16 +509,24 @@ export function createWorkflowEngine({
           ) {
             fail('OPERATION_CONFLICT', '该操作键已发起不同请求');
           }
-          return { existing: true, result: prior.result };
+          return { existing: true, result: prior.result, jobIdentity: prior.jobIdentity };
         }
+        const jobIdentity =
+          qualityNode &&
+          attempt.publicationIdentity === 'operation-key' &&
+          service === AUTHORING_DRAFT.id &&
+          record(parsed).requirementQualityReview
+            ? ('quality-ordinal' as const)
+            : undefined;
         state.operations.push({
           attemptId: ctx.attemptId,
           key,
           service,
           serviceMajor: major,
+          ...(jobIdentity && { jobIdentity }),
           request: parsed,
         });
-        return { existing: false, result: undefined };
+        return { existing: false, result: undefined, jobIdentity };
       });
       if (entry.result) return { id: entry.result.id };
       const input: HostRequest = {
@@ -491,6 +534,17 @@ export function createWorkflowEngine({
         key,
         service,
         serviceMajor: major,
+        ...(entry.jobIdentity && {
+          jobIdentity: entry.jobIdentity,
+          async readOperation() {
+            const { state } = await getState(ctx.requirementId);
+            checked(state);
+            const stored = state.operations.find(
+              (item) => item.attemptId === ctx.attemptId && item.key === key
+            );
+            return stored && structuredClone(stored);
+          },
+        }),
         request: parsed,
         async read(ref: Ref) {
           if (!canRead) fail('SCOPE_DENIED', '本轮未获准读取制品');
@@ -679,7 +733,7 @@ export function createWorkflowEngine({
         ) {
           fail('INVALID_OUTCOME', '报告包含未通过的验证，不能放行');
         }
-        finishDelivery(state, attempt, {
+        const delivery: WorkflowDelivery = {
           id: attempt.id,
           attemptId: attempt.id,
           nodeId: attempt.nodeId,
@@ -689,7 +743,32 @@ export function createWorkflowEngine({
           check: outcome.check,
           candidate,
           createdAt: attempt.finishedAt,
-        });
+        };
+        finishDelivery(state, attempt, delivery);
+        const event = attempt.pendingEvent;
+        if (
+          isQualityRequirement(manifest) &&
+          event?.kind === 'form' &&
+          event.value &&
+          typeof event.value === 'object' &&
+          !Array.isArray(event.value) &&
+          event.value.kind === 'sign-quality'
+        ) {
+          // The exact passed form and the owner decision commit together. Recovery
+          // of a staged signature cannot leave a published but unsigned delivery.
+          const owner = ownerId?.();
+          if (!owner || manifest.decision !== 'owner' || delivery.check !== 'pass')
+            fail('INVALID_DECISION', '只有负责人可以签收已通过验收的需求');
+          assertRequirementQualityProof(state, lookupNode(state, attempt.nodeId), delivery);
+          state.decisions.push({
+            deliveryId: delivery.id,
+            nodeId: attempt.nodeId,
+            ownerId: owner,
+            kind: 'accepted',
+            note: '',
+            createdAt: delivery.createdAt,
+          });
+        }
       }
     }
     if (outcome.kind !== 'failed') delete attempt.failure;
@@ -864,6 +943,7 @@ export function createWorkflowEngine({
         nodeId,
         status: 'running',
         inputs,
+        ...(isQualityRequirement(node) && { publicationIdentity: 'operation-key' }),
         ...(previous &&
           change && { revision: { previous: { ...previous }, reason: change.reason } }),
         startedAt: now(),
@@ -952,6 +1032,11 @@ export function createWorkflowEngine({
       const request = attempt.waiting.request;
       if (request.kind === 'form') {
         registry.parse(request.schema, event.value);
+        // Adopt the new identity on a fresh user action, not during recovery of
+        // an already-staged form or an already-dispatched legacy job.
+        if (isQualityRequirement(lookupNode(state, attempt.nodeId))) {
+          attempt.publicationIdentity = 'operation-key';
+        }
       } else {
         const op = state.operations.find(
           (item) => item.attemptId === attemptId && item.result?.id === event.id
@@ -1075,10 +1160,11 @@ export function createWorkflowEngine({
     );
     const pending = state.operations
       .filter((entry) => entry.attemptId === attemptId && !entry.result)
-      .map(({ key, service, serviceMajor, request }) => ({
+      .map(({ key, service, serviceMajor, jobIdentity, request }) => ({
         key,
         service,
         serviceMajor: serviceMajor ?? 1,
+        ...(jobIdentity && { jobIdentity }),
         request,
       }));
     await host.cancel(ctx, jobs, pending);
@@ -1130,7 +1216,7 @@ export function createWorkflowEngine({
       const node = lookupNode(state, nodeId);
       if (
         node.type !== requirementAnalysisManifest.type ||
-        node.version !== REQUIREMENT_ANALYSIS_VERSION
+        !isModernRequirementAnalysisVersion(node.version)
       )
         fail('SCOPE_DENIED', '此操作仅适用于新版需求分析');
       const attempt = checkRevision(state, attemptId, ['waiting', 'paused', 'cancelling']);
@@ -1151,7 +1237,8 @@ export function createWorkflowEngine({
             item.attemptId === attemptId &&
             item.result?.id === request.id &&
             item.service === AUTHORING_DRAFT.id &&
-            (item.serviceMajor ?? 1) === AUTHORING_DRAFT.major
+            (item.serviceMajor ?? 1) === AUTHORING_DRAFT.major &&
+            !(intent === 'finish' && item.key.startsWith('requirements-quality-review-'))
         )
       )
         fail('SCOPE_DENIED', '本轮没有可停止的需求分析作业');
@@ -1202,6 +1289,48 @@ export function createWorkflowEngine({
     );
   }
 
+  function assertRequirementQualityProof(
+    state: WorkflowState,
+    node: ReturnType<typeof lookupNode>,
+    delivery: WorkflowDelivery
+  ) {
+    const attempt = activeWorkflowAttempt(state, node.id);
+    if (
+      attempt?.status !== 'delivered' ||
+      attempt.id !== delivery.attemptId ||
+      attempt.deliveryId !== delivery.id
+    ) {
+      fail('STALE_DELIVERY', '此需求稿不是当前通过质量门禁的版本');
+    }
+    const document = delivery.outputs.document?.[0];
+    const documentArtifact =
+      document?.kind === 'requirement.doc' && lookupArtifact(state, document);
+    const proofRef = delivery.outputs.quality?.[0];
+    const artifact =
+      proofRef &&
+      proofRef.kind === REQUIREMENT_QUALITY_PROOF_KIND &&
+      lookupArtifact(state, proofRef);
+    const proof = requirementQualityProofSchema.safeParse(
+      artifact ? artifact.value : undefined
+    ).data;
+    const { qualityGate } = requirementAnalysisConfigSchema.parse(node.config);
+    const rules = requirementQualityRules(qualityGate);
+    if (
+      !documentArtifact ||
+      documentArtifact.attemptId !== attempt.id ||
+      !artifact ||
+      artifact.attemptId !== attempt.id ||
+      !proof ||
+      !sameRefs(proof.document, document) ||
+      proof.rules.length !== rules.length ||
+      proof.rules.some((rule, index) => rule !== rules[index]) ||
+      !validateRequirementQualityReview(rules, proof.result) ||
+      !proof.result.checks.every(({ passed }) => passed)
+    ) {
+      fail('INVALID_DECISION', '没有此需求稿通过质量门禁的记录，请重新验收');
+    }
+  }
+
   async function decide(
     requirementId: string,
     ownerId: string,
@@ -1240,6 +1369,7 @@ export function createWorkflowEngine({
         ) {
           fail('STALE_DELIVERY', '交付、候选或输入已变化，无法签收或退回');
         }
+        if (isQualityRequirement(node)) fail('INVALID_DECISION', '请通过当前需求稿的验收表单签收');
         if (decision === 'accept') {
           if (manifest.decision !== 'owner' || delivery.check !== 'pass') {
             fail('INVALID_DECISION', '只有待负责人签收且验证通过的交付可以签收');
@@ -1326,6 +1456,12 @@ export function createWorkflowEngine({
     const attemptId = id();
     await mutate(requirementId, (state) => {
       const node = lookupNode(state, nodeId);
+      if (
+        node.type === requirementAnalysisManifest.type &&
+        node.version === REQUIREMENT_QUALITY_VERSION
+      ) {
+        fail('INVALID_REVISION', '新版需求文档必须重新通过质量门禁，不能直接沿用');
+      }
       if (
         !['ply.repo-task', 'ply.requirements', 'ply.technical-design', 'ply.test-design'].includes(
           node.type

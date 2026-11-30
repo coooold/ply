@@ -1,3 +1,4 @@
+import { BUNDLED_SKILL_CONTEXT_MARKER } from '@ply/builtin-skills';
 import {
   formatHostRef,
   hostRef,
@@ -10,10 +11,15 @@ import { deferred } from '@ply/shared/testing';
 import type { LiveSource } from '@ply/wire/rpc';
 import { encodeTopic, isDownloadFileOpenResult, WireError, type WireFile } from '@ply/wire/rpc';
 import { describe, expect, it, vi } from 'vitest';
+import { getSkillHubContext } from '@core/features/skills/api/node/skill-hub-context';
 import { conversationsContract } from '../api';
 import type { ConversationsRuntimeResolveError as RuntimeResolveError } from '../api/runtime-adapter';
 import { getProviderSettingsService } from './provider-settings-service';
 import { createConversationsWireController } from './wire-controller';
+
+vi.mock('@core/features/skills/api/node/skill-hub-context', () => ({
+  getSkillHubContext: vi.fn(),
+}));
 
 vi.mock('./provider-settings-service', async () => {
   const { cell, expose } = await import('@ply/wire/state');
@@ -57,6 +63,54 @@ const target = {
 } as const;
 
 describe('createConversationsWireController', () => {
+  it.each([LOCAL_HOST_REF, hostRef('remote', 'skills-host')])(
+    'forwards the desktop SkillHub snapshot to the conversation runtime on %j',
+    async (host) => {
+      const guide = BUNDLED_SKILL_CONTEXT_MARKER + '\n\nTest SkillHub guidance';
+      const readGuide = vi.mocked(getSkillHubContext);
+      readGuide.mockReturnValueOnce(guide).mockReturnValueOnce(guide).mockReturnValueOnce(guide);
+      const attach = vi.fn(async () => ok({ sessionId: null }));
+      const startSession = vi.fn(async () => ok({ sessionId: 'session' }));
+      const sendPrompt = vi.fn(async () => ok({ queued: false }));
+      const resolvedHosts: HostRef[] = [];
+      const controller = setupController({
+        host,
+        resolvedHosts,
+        client: { acp: { attach, startSession, sendPrompt } },
+      });
+      const input = {
+        conversationId: target.conversationId,
+        promptId: crypto.randomUUID(),
+        prompt: { text: 'prompt' },
+      };
+      await controller.call('acp.attach', { conversationId: target.conversationId });
+      await controller.call('acp.startSession', {
+        conversationId: target.conversationId,
+        mode: 'fresh',
+      });
+      await controller.call('acp.sendPrompt', { ...input, skillHubContext: 'renderer value' });
+      await controller.call('acp.sendPrompt', input);
+
+      expect(readGuide).toHaveBeenLastCalledWith('claude');
+      expect(attach).toHaveBeenCalledWith({ ...target.acpInput, skillHubContext: guide }, {});
+      expect(startSession).toHaveBeenCalledWith(
+        { ...target.acpInput, mode: 'fresh', skillHubContext: guide },
+        { timeoutMs: 0 }
+      );
+      expect(sendPrompt).toHaveBeenNthCalledWith(
+        1,
+        { ...input, skillHubContext: guide },
+        { timeoutMs: 0 }
+      );
+      expect(sendPrompt).toHaveBeenNthCalledWith(
+        2,
+        { ...input, skillHubContext: null },
+        { timeoutMs: 0 }
+      );
+      expect(resolvedHosts).toEqual([host, host, host, host]);
+    }
+  );
+
   it('keeps historical records for removed providers from starting an ACP session', async () => {
     const startSession = vi.fn();
     const resolvedHosts: HostRef[] = [];
@@ -191,7 +245,10 @@ describe('createConversationsWireController', () => {
       expect(
         await controller.call('acp.startSession', { conversationId: target.conversationId, mode })
       ).toEqual(ok({ sessionId: 'session-1' }));
-      expect(startSession).toHaveBeenCalledWith({ ...target.acpInput, mode }, { timeoutMs: 0 });
+      expect(startSession).toHaveBeenCalledWith(
+        { ...target.acpInput, mode, skillHubContext: null },
+        { timeoutMs: 0 }
+      );
     }
   );
   it.each([
@@ -424,7 +481,7 @@ describe('createConversationsWireController', () => {
       controller.call('acp.loadHistory', { conversationId: target.conversationId, limit: 100 })
     ).resolves.toEqual(ok(page));
 
-    expect(attach).toHaveBeenCalledWith(target.acpInput, {});
+    expect(attach).toHaveBeenCalledWith({ ...target.acpInput, skillHubContext: null }, {});
     expect(loadHistory).toHaveBeenCalledWith(
       { conversationId: target.conversationId, limit: 100 },
       {}
@@ -628,7 +685,7 @@ describe('createConversationsWireController', () => {
 
     await expect(controller.call('acp.sendPrompt', input)).resolves.toEqual(ok({ queued: false }));
 
-    expect(sendPrompt).toHaveBeenCalledWith(input, { timeoutMs: 0 });
+    expect(sendPrompt).toHaveBeenCalledWith({ ...input, skillHubContext: null }, { timeoutMs: 0 });
   });
 
   it.each(['UNKNOWN_PROCEDURE', 'DISCONNECTED', 'TIMEOUT'] as const)(

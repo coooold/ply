@@ -13,10 +13,18 @@ const api = fileURLToPath(new URL('.', import.meta.url));
 const workDirs = readdirSync(root, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => entry.name);
-const sdkModules = ['authoring', 'capabilities', 'handler-support', 'protocol', 'schemas'];
+const sdkModules = [
+  'authoring',
+  'capabilities',
+  'handler-support',
+  'protocol',
+  'requirement-quality',
+  'schemas',
+];
 const metadataModules = [
   join(api, 'capabilities'),
   join(api, 'protocol'),
+  join(api, 'requirement-quality-defaults'),
   join(root, '_shared', 'ports'),
   join(root, '_shared', 'define-builtin-node'),
   join(root, '_shared', 'document-settings'),

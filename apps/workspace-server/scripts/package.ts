@@ -89,7 +89,7 @@ async function main(): Promise<void> {
   }
 
   process.stdout.write('Building workspace-server package dependencies...\n');
-  for (const packageName of ['@ply/shared', '@ply/wire', '@ply/core']) {
+  for (const packageName of ['@ply/builtin-skills', '@ply/shared', '@ply/wire', '@ply/core']) {
     await runCommand('pnpm', ['--filter', packageName, 'run', 'build'], {
       cwd: repositoryDirectory,
     });

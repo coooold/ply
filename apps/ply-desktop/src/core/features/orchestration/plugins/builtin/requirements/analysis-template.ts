@@ -61,7 +61,13 @@ function sectionsIn(markdown: string) {
     // A heading, comment, horizontal separator or empty table row is not section prose.
     if (current && containsBodyText(line)) current.hasBody = true;
   }
-  return { hasTitle, sections, fence };
+  return { hasTitle, sections, fence, comment };
+}
+
+export function requirementMarkdownStructureIssue(markdown: string): string | undefined {
+  const { fence, comment } = sectionsIn(markdown);
+  if (fence) return '请先关闭需求文档中的代码块。';
+  if (comment) return '请先关闭需求文档中的注释。';
 }
 
 export function defaultRequirementTemplateIssue(markdown: string): string | undefined {

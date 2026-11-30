@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { AppDb } from '@core/services/app-db/node/db';
 import { notifyRequirementsChanged } from '../api/node/requirement-events';
 import { createBuiltinRegistry, createDefaultTemplate } from '../api/plugins/builtins';
+import { REPO_INTEGRATE, REPO_TASK } from '../api/plugins/capabilities';
 import {
   bindRequirement,
   lockTemplate,
@@ -20,7 +21,10 @@ import {
   testPlanSchema,
 } from '../api/plugins/schemas';
 import { bindSimpleWorkflow, createSimpleTemplate } from '../api/plugins/simple-workflow';
-import { DEFAULT_WORKBENCH_TEMPLATE_ID } from '../api/workbench-contract';
+import {
+  DEFAULT_WORKBENCH_TEMPLATE_ID,
+  initialRequirementAnalysisNode,
+} from '../api/workbench-contract';
 import type {
   WorkbenchAction,
   WorkbenchCreate,
@@ -38,6 +42,7 @@ import {
   type WorkflowState,
 } from '../api/workflow-state';
 import {
+  isModernRequirementAnalysisVersion,
   REQUIREMENT_ANALYSIS_VERSION,
   requirementAnalysisManifest,
 } from '../plugins/builtin/requirements/manifest';
@@ -84,7 +89,7 @@ export function createWorkbenchService(
     readAttemptTranscript?(workspace: AttemptWorkspace, before?: number): Promise<TranscriptPage>;
     readAttemptWorkspaces?(
       context: { requirementId: string; nodeId: string; attemptId: string },
-      ids: readonly string[]
+      ids?: readonly string[]
     ): Promise<AttemptWorkspace[]>;
   },
   afterAcceptance?: (id: string) => Promise<void>,
@@ -93,12 +98,29 @@ export function createWorkbenchService(
   isPluginEnabled: (id: string) => boolean = () => true,
   readPluginSettings: () => PluginTextSettings = () => ({}),
   requirementDocumentSaveError?: (id: string) => string | undefined,
-  readAnalysisProgress?: ReadRequirementAnalysisProgress
+  readAnalysisProgress?: ReadRequirementAnalysisProgress,
+  removeWorktrees?: (record: Record, workspaces: readonly AttemptWorkspace[]) => Promise<void>
 ) {
   const repo = createWorkbenchRepository<WorkflowState, Json>(db);
   const registry = createBuiltinRegistry();
   const runner =
     host && createWorkflowActions(db, registry, host, { afterAcceptance, isPluginEnabled });
+  const deleting = new Set<string>();
+  const activeCommands = new Map<string, number>();
+  function assertNotDeleting(id: string) {
+    if (deleting.has(id)) throw new Error('需求正在删除，请稍后重试。');
+  }
+  async function withActiveCommand<T>(id: string, command: () => Promise<T>): Promise<T> {
+    assertNotDeleting(id);
+    activeCommands.set(id, (activeCommands.get(id) ?? 0) + 1);
+    try {
+      return await command();
+    } finally {
+      const count = (activeCommands.get(id) ?? 1) - 1;
+      if (count) activeCommands.set(id, count);
+      else activeCommands.delete(id);
+    }
+  }
   function required(id: string) {
     const record = repo.get(id);
     if (!record) throw new Error('找不到这条需求。');
@@ -122,33 +144,49 @@ export function createWorkbenchService(
     // resolve their exact template and plug-in version. Never modify a user's
     // published template even when it shares the built-in template ID.
     const fullDefaults = { id: DEFAULT_WORKBENCH_TEMPLATE_ID, title: '多项目需求交付' };
-    const previousFull = {
-      ...createDefaultTemplate('independent', { legacyRequirements: true }),
-      ...fullDefaults,
-      version: '1',
-    };
     const currentFull = repo.getTemplate(fullDefaults.id);
-    const upgradeFull =
-      currentFull?.version === 1 &&
-      currentFull.title === previousFull.title &&
-      isDeepStrictEqual(currentFull.definition, previousFull);
+    const previousDefinitions = currentFull
+      ? [
+          ...(currentFull.version === 1
+            ? [createDefaultTemplate('independent', { legacyRequirements: true })]
+            : []),
+          ...(currentFull.version <= 2
+            ? [
+                createDefaultTemplate('independent', {
+                  requirementAnalysisVersion: REQUIREMENT_ANALYSIS_VERSION,
+                }),
+              ]
+            : []),
+        ]
+      : [];
+    const upgradeFrom =
+      currentFull?.title === fullDefaults.title &&
+      previousDefinitions.some((definition) =>
+        isDeepStrictEqual(currentFull.definition, {
+          ...definition,
+          ...fullDefaults,
+          version: String(currentFull.version),
+        })
+      )
+        ? currentFull.version
+        : undefined;
     const defaults = [
       {
         ...createDefaultTemplate(),
         ...fullDefaults,
-        version: upgradeFull ? '2' : '1',
+        version: String((upgradeFrom ?? 0) + 1),
       },
       createSimpleTemplate(),
     ];
     for (const template of defaults) {
-      const upgrade = template.id === fullDefaults.id && upgradeFull;
-      if (!repo.getTemplate(template.id) || upgrade) {
+      const expectedVersion = template.id === fullDefaults.id ? upgradeFrom : undefined;
+      if (!repo.getTemplate(template.id) || expectedVersion) {
         validateInitialTemplate(registry, template);
         repo.publishTemplate({
           id: template.id,
           title: template.title,
           definition: z.json().parse(template),
-          ...(upgrade && { expectedVersion: 1 }),
+          ...(expectedVersion && { expectedVersion }),
         });
       }
     }
@@ -161,7 +199,7 @@ export function createWorkbenchService(
       ? '查看历史记录'
       : record.state.template.workflow === 'simple'
         ? '开始开发'
-        : '开始需求分析';
+        : '启动分析';
     if (status === 'archived') {
       stage = '已归档';
       nextAction = legacy ? '查看历史交付' : '查看归档报告';
@@ -207,7 +245,7 @@ export function createWorkbenchService(
                     ? '查看报告并退修'
                     : actions[node.id]?.decide
                       ? node.type === requirementAnalysisManifest.type &&
-                        node.version === REQUIREMENT_ANALYSIS_VERSION
+                        isModernRequirementAnalysisVersion(node.version)
                         ? '确认需求验收'
                         : '签收或退回本版交付'
                       : (attempt?.failure?.message ?? '查看工作流')));
@@ -236,8 +274,13 @@ export function createWorkbenchService(
   async function workspaces(record: Record, nodeId: string, attemptId: string) {
     const ids =
       record.state?.operations.flatMap((op) =>
-        op.attemptId === attemptId && op.result ? [op.result.id] : []
+        op.attemptId === attemptId &&
+        op.result &&
+        (op.service === REPO_TASK.id || op.service === REPO_INTEGRATE.id)
+          ? [op.result.id]
+          : []
       ) ?? [];
+    if (!ids.length) return [];
     return (
       (await host?.readAttemptWorkspaces?.({ requirementId: record.id, nodeId, attemptId }, ids)) ??
       []
@@ -248,7 +291,7 @@ export function createWorkbenchService(
     for (const node of record.state.template.nodes) {
       if (
         node.type !== requirementAnalysisManifest.type ||
-        node.version !== REQUIREMENT_ANALYSIS_VERSION
+        !isModernRequirementAnalysisVersion(node.version)
       )
         continue;
       const attempt = activeWorkflowAttempt(record.state, node.id);
@@ -301,22 +344,57 @@ export function createWorkbenchService(
     for (const { projectId } of record.projects) notifyRequirementsChanged(projectId);
   }
 
-  function initialAnalysisNode(state: WorkflowState) {
-    if (state.template.workflow === 'simple' || state.attempts.length) return;
-    // Follow the locked plan input, rather than assuming a built-in node ID or display order.
-    const requirementInput = state.template.nodes.find(
-      ({ type }) => type === 'ply.development-plan'
-    )?.inputs.requirements?.[0];
-    if (requirementInput?.kind !== 'output') return;
-    const node = state.template.nodes.find(({ id }) => id === requirementInput.nodeId);
+  async function deleteRequirement(id: string, deleteWorktrees: boolean) {
+    assertNotDeleting(id);
+    if (activeCommands.has(id)) throw new Error('需求正在处理其他操作，请稍后重试。');
+    const record = repo.get(id);
+    if (!record) return;
     if (
-      !node ||
-      node.type !== requirementAnalysisManifest.type ||
-      node.version !== REQUIREMENT_ANALYSIS_VERSION ||
-      !workflowAvailability(state, node.id, true, isPluginEnabled(node.type)).start
-    )
-      return;
-    return node;
+      record.state?.attempts.some(
+        (attempt) =>
+          attempt.status === 'running' ||
+          attempt.status === 'cancelling' ||
+          (['waiting', 'paused'].includes(attempt.status) &&
+            attempt.waiting?.request.kind === 'job')
+      )
+    ) {
+      throw new Error('需求还有未停止的作业，请先停止后再删除。');
+    }
+    deleting.add(id);
+    try {
+      if (
+        deleteWorktrees &&
+        (record.state?.attempts.length ||
+          (record.kind === 'legacy' &&
+            (!record.legacy || record.legacy.nodes.some(({ taskId }) => taskId))))
+      ) {
+        if (!removeWorktrees || (record.state?.attempts.length && !host?.readAttemptWorkspaces)) {
+          throw new Error('需求工作树清理服务不可用。');
+        }
+        const trees: AttemptWorkspace[] = [];
+        for (const attempt of record.state?.attempts ?? []) {
+          trees.push(
+            ...((await host?.readAttemptWorkspaces?.({
+              requirementId: id,
+              nodeId: attempt.nodeId,
+              attemptId: attempt.id,
+            })) ?? [])
+          );
+        }
+        await removeWorktrees(record, trees);
+      }
+      if (!repo.delete(id, record.revision)) throw new Error('需求已更新，请刷新后重试。');
+    } finally {
+      deleting.delete(id);
+      notify(record);
+    }
+  }
+
+  function initialAnalysisNode(state: WorkflowState) {
+    if (state.attempts.length) return;
+    const node = initialRequirementAnalysisNode(state.template);
+    if (node && workflowAvailability(state, node.id, true, isPluginEnabled(node.type)).start)
+      return node;
   }
 
   async function startInitialAnalysis(record: Record) {
@@ -455,13 +533,15 @@ export function createWorkbenchService(
   return {
     dispose: () => runner?.dispose(),
     recover: async (id: string) => {
-      if (!runner) return;
-      try {
-        await runner.recover(id);
-        await rollbackService?.recover(id);
-      } finally {
-        notify(required(id));
-      }
+      if (!runner || deleting.has(id) || !repo.get(id)) return;
+      await withActiveCommand(id, async () => {
+        try {
+          await runner.recover(id);
+          await rollbackService?.recover(id);
+        } finally {
+          notify(required(id));
+        }
+      });
     },
     // A setting never rewrites a locked template or an attempt. Invalidate readers;
     // wake only affected, already-started workflows when execution becomes possible again.
@@ -507,6 +587,8 @@ export function createWorkbenchService(
     procedures: {
       workbenchList: ({ projectId }: { projectId?: string }) => repo.list(projectId).map(summary),
       workbenchGet: ({ id }: { id: string }) => detail(required(id)),
+      workbenchDelete: ({ id, deleteWorktrees }: { id: string; deleteWorktrees: boolean }) =>
+        createLock.runExclusive(id, () => deleteRequirement(id, deleteWorktrees)),
       workbenchCreate: (request: WorkbenchCreate) =>
         createLock.runExclusive(request.id, async () => {
           seedTemplates();
@@ -519,6 +601,7 @@ export function createWorkbenchService(
                 request.strategy,
                 request.template.id,
                 request.template.version,
+                ...(request.startRequirementAnalysis ? [true] : []),
                 ...request.projects
                   .map((p) => [
                     p.projectId,
@@ -557,7 +640,14 @@ export function createWorkbenchService(
             request.content
           );
           state.intakeDigest = digest;
-          if (runner && initialAnalysisNode(state)) state.initialAnalysisRequested = true;
+          const analysisNode = runner && initialAnalysisNode(state);
+          if (
+            analysisNode &&
+            (analysisNode.version === REQUIREMENT_ANALYSIS_VERSION ||
+              request.startRequirementAnalysis)
+          ) {
+            state.initialAnalysisRequested = true;
+          }
           const record = repo.create({
             ...request,
             projects,
@@ -579,6 +669,7 @@ export function createWorkbenchService(
         title: string;
         goal: string;
       }) => {
+        assertNotDeleting(id);
         const current = required(id);
         if (current.revision !== revision) throw new Error('需求已更新，请刷新后重试。');
         if (current.state?.attempts.length && current.goal !== goal)
@@ -670,7 +761,8 @@ export function createWorkbenchService(
         if (!exportArchive) throw new Error('归档报告服务不可用。');
         return exportArchive(id);
       },
-      workbenchAct: ({ id, action }: { id: string; action: WorkbenchAction }) => act(id, action),
+      workbenchAct: ({ id, action }: { id: string; action: WorkbenchAction }) =>
+        withActiveCommand(id, () => act(id, action)),
       workbenchPreview: async ({
         id,
         nodeId,

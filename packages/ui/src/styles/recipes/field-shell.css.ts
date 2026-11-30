@@ -13,6 +13,17 @@ import { style } from '@vanilla-extract/css';
 import { vars } from '@theme/core/contract/contract.css';
 import { tokenVars } from '@theme/tokens.css';
 
+const fieldFocusRing = {
+  borderColor: vars.borderPrimary,
+  boxShadow: `0 0 0 3px color-mix(in srgb, ${vars.borderPrimary} 30%, transparent)`,
+};
+
+/** Focus-only field affordance for editors that already manage their own surface. */
+export const fieldFocusHighlight = style({
+  outline: 'none',
+  selectors: { '&:focus': fieldFocusRing },
+});
+
 export const fieldShellBase = style({
   borderRadius: tokenVars.radiusMd,
   border: `1px solid ${vars.border}`,
@@ -23,10 +34,7 @@ export const fieldShellBase = style({
   selectors: {
     '&::placeholder': { color: vars.foregroundPassive },
     '&:hover': { borderColor: vars.border1 },
-    '&:focus-visible': {
-      borderColor: vars.borderPrimary,
-      boxShadow: `0 0 0 3px color-mix(in srgb, ${vars.borderPrimary} 30%, transparent)`,
-    },
+    '&:focus-visible': fieldFocusRing,
     '&:disabled, &[data-disabled]': {
       pointerEvents: 'none',
       cursor: 'not-allowed',

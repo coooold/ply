@@ -19,6 +19,8 @@ export type TuiAgentsWorkerSpecInput = {
   logger?: Logger;
   dependencies: ProvidedWireComponentRequirements<TuiAgentsComponent['requirements']>;
   intentsFilePath: string;
+  /** Validated SkillHub cache owned by the embedding desktop, if available. */
+  skillHubDirectory?: string;
 };
 
 /**
@@ -42,6 +44,7 @@ export function tuiAgentsWorkerSpec(
       dependencies: input.dependencies,
       config: {
         intentsFilePath: input.intentsFilePath,
+        ...(input.skillHubDirectory && { skillHubDirectory: input.skillHubDirectory }),
         lifecycle: {
           session: { kind: 'always' },
         },

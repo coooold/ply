@@ -12,9 +12,11 @@ import { PluginSettingsList } from './PluginSettingsList';
 const client = vi.hoisted(() => ({ getWithMeta: vi.fn(), update: vi.fn() }));
 vi.mock('@core/services/settings/api/client', () => ({ getAppSettingsClient: async () => client }));
 
-const plugin = builtinPluginDescriptors.find(({ settings }) => (settings?.length ?? 0) >= 2);
-if (!plugin?.settings) throw new Error('Expected a built-in plugin with at least two settings');
+const plugin = builtinPluginDescriptors.find(({ id }) => id === 'ply.requirements');
+if (!plugin?.settings) throw new Error('Expected the requirement analysis plugin settings');
 const [field, secondField] = plugin.settings;
+const qualityGate = plugin.settings.find(({ key }) => key === 'qualityGate');
+if (!qualityGate) throw new Error('Expected the requirement quality gate setting');
 const otherPlugin = builtinPluginDescriptors.find(
   ({ id, settings }) => id !== plugin.id && !settings
 );
@@ -25,6 +27,7 @@ const dialog = page.getByRole('dialog', { name: `${plugin.title} 配置`, exact:
 const enabled = page.getByRole('switch', { name: plugin.title, exact: true });
 const editor = dialog.getByRole('textbox', { name: field.label, exact: true });
 const secondEditor = dialog.getByRole('textbox', { name: secondField.label, exact: true });
+const qualityEditor = dialog.getByRole('textbox', { name: '需求质量门禁', exact: true });
 const close = dialog.getByRole('button', { name: '关闭插件配置', exact: true });
 const save = dialog.getByRole('button', { name: '保存', exact: true });
 let stored: AppSettings['plugins'];
@@ -98,12 +101,15 @@ it('saves all edited fields in one update, retaining enablement and unrelated se
   await entry.click();
   await expect.element(editor).toHaveValue(field.defaultValue);
   await expect.element(secondEditor).toHaveValue(secondField.defaultValue);
+  await expect.element(qualityEditor).toHaveValue(qualityGate.defaultValue);
   await expect.element(save).toBeDisabled();
 
   const override = '  保留缩进\n\n追加验收要求';
   await editor.fill(override);
   const secondOverride = 'team-kb:search';
   await secondEditor.fill(secondOverride);
+  const qualityOverride = '必须写明权限边界。\n必须列出重复请求的预期行为。';
+  await qualityEditor.fill(qualityOverride);
   expect(client.update).not.toHaveBeenCalled();
   await expect.element(save).toHaveLength(1);
   await save.click();
@@ -116,6 +122,7 @@ it('saves all edited fields in one update, retaining enablement and unrelated se
         retiredField: '保留同插件退役字段',
         [field.key]: override,
         [secondField.key]: secondOverride,
+        [qualityGate.key]: qualityOverride,
       },
       'ply.previously-installed': { rules: '保留其他插件字段' },
     },
@@ -128,6 +135,7 @@ it('saves all edited fields in one update, retaining enablement and unrelated se
   await entry.click();
   await expect.element(editor).toHaveValue(override);
   await expect.element(secondEditor).toHaveValue(secondOverride);
+  await expect.element(qualityEditor).toHaveValue(qualityOverride);
 });
 
 it('discards the draft on close and restores defaults only after saving', async () => {

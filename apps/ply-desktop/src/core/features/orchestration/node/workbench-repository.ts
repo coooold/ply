@@ -83,6 +83,7 @@ export type WorkbenchRepository<State = Json, Definition = Json> = {
   create(input: CreateWorkbenchRequirement<State>): WorkbenchRequirement<State>;
   get(id: string, projectId?: string): WorkbenchRequirement<State> | null;
   list(projectId?: string): WorkbenchRequirement<State>[];
+  delete(id: string, expectedRevision: number): boolean;
   updateState(id: string, expectedRevision: number, state: State): boolean;
   updateDetails(
     id: string,
@@ -447,6 +448,22 @@ export function createWorkbenchRepository<State = Json, Definition = Json>(
     list(projectId) {
       migrateLegacyRequirements();
       return db.transaction((tx) => read(tx, undefined, projectId));
+    },
+    delete(id, expectedRevision) {
+      return db.transaction(
+        (tx) => {
+          const record = readRequirements(tx, id)[0];
+          if (!record || record.revision !== expectedRevision) return false;
+          if (record.legacyRequirementId) {
+            // Removing only the projection would resurrect it on the next compatibility read.
+            tx.delete(requirements).where(eq(requirements.id, record.legacyRequirementId)).run();
+          } else {
+            tx.delete(workbenchRequirements).where(eq(workbenchRequirements.id, id)).run();
+          }
+          return true;
+        },
+        { behavior: 'immediate' }
+      );
     },
     updateState(id, expectedRevision, state) {
       return (

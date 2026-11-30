@@ -26,6 +26,7 @@ export interface SessionCellDeps {
   providerId: string;
   acpSessionId: string;
   agent: AcpAgentApi;
+  getSkillHubContext?: () => string | undefined;
   resolveAttachment: ResolvePromptAttachment;
   logger: Logger;
   clock?: Clock;

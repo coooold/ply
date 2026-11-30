@@ -1,5 +1,10 @@
+import { join } from 'node:path';
+import { SKILL_HUB_CACHE_DIRNAME } from '@ply/builtin-skills';
 import type { Scope } from '@ply/shared/concurrency';
 import type { Controller } from '@ply/wire/rpc';
+import { app } from 'electron';
+import { registerSkillHubContext } from '@core/features/skills/api/node/skill-hub-context';
+import { createSkillHubService } from '@core/features/skills/node/skill-hub-service';
 import {
   desktopNodeControllers,
   type DesktopControllerContext,
@@ -25,6 +30,11 @@ export async function bootControllers(
   const options = createDesktopWireOptions(database, services, runtimes);
   const scope = appScope.child('desktop-controllers');
   try {
+    const skillHub = createSkillHubService({
+      directory: join(app.getPath('userData'), SKILL_HUB_CACHE_DIRNAME),
+    });
+    scope.add(() => skillHub.dispose());
+    scope.add(registerSkillHubContext(() => skillHub.current().skills));
     const entries = await Promise.all(
       Object.entries(desktopNodeControllers).map(async ([domain, contribution]) => {
         const controllerScope = scope.child(`controller:${domain}`);
@@ -32,12 +42,14 @@ export async function bootControllers(
           ...options,
           runtimes: runtimes.broker,
           scope: controllerScope,
+          skillHub,
         };
         const controller = await contribution.create(context);
         if (controller.dispose) controllerScope.add(() => controller.dispose?.());
         return [domain, controller] as const;
       })
     );
+    skillHub.start();
     return { controllers: Object.fromEntries(entries), scope };
   } catch (error) {
     await scope.dispose(error);

@@ -1,4 +1,6 @@
 import type { LoadSessionRequest, NewSessionRequest } from '@agentclientprotocol/sdk';
+import { formatSkillHubContext } from '@ply/builtin-skills';
+import { readSkillHubCache } from '@ply/builtin-skills/node';
 import type { Result } from '@ply/shared';
 import { toSerializedError } from '@ply/shared';
 import { acquireResourceAsResult } from '@ply/shared/concurrency';
@@ -42,9 +44,10 @@ export class SessionMaterializer {
   private readonly handshakeTails = new Map<string, Promise<void>>();
 
   constructor(
-    private readonly deps: Pick<AcpRuntimeDeps, 'agentHost' | 'clock' | 'resolveAttachment'> & {
-      logger: Logger;
-    },
+    private readonly deps: Pick<
+      AcpRuntimeDeps,
+      'agentHost' | 'clock' | 'resolveAttachment' | 'skillHubDirectory'
+    > & { logger: Logger },
     private readonly connections: AcpConnectionSource,
     private readonly callbacks: SessionMaterializerCallbacks
   ) {}
@@ -288,6 +291,18 @@ export class SessionMaterializer {
       providerId: input.providerId,
       acpSessionId,
       agent: connection.agent,
+      getSkillHubContext: () => {
+        const supplied = conversation.skillHubContext;
+        if (supplied !== undefined) return supplied ?? undefined;
+        const directory = this.deps.skillHubDirectory;
+        // Desktop-side scheduling can call the worker directly (no controller context).
+        // In that case, read the latest same-source cache at delivery, not at startup.
+        if (directory)
+          return formatSkillHubContext(
+            input.providerId,
+            readSkillHubCache(directory)?.skills ?? []
+          );
+      },
       resolveAttachment: this.deps.resolveAttachment,
       logger: this.deps.logger,
       clock: this.deps.clock,

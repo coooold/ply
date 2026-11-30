@@ -10,13 +10,18 @@ import {
   type SkillsRuntimeBroker,
   type SkillsRuntimeResolveError as RuntimeResolveError,
 } from '../api/runtime-adapter';
+import type { SkillHubService } from './skill-hub-service';
 
 export type CreateSkillsWireControllerOptions = Readonly<{
   runtimes: SkillsRuntimeBroker;
+  skillHub: SkillHubService;
 }>;
 
 export function createSkillsWireController(options: CreateSkillsWireControllerOptions): Controller {
   return createController(skillsContract, {
+    skillHub: options.skillHub.live,
+    configureSkillHub: ({ url }) => options.skillHub.configure(url),
+    updateSkillHub: () => options.skillHub.update(),
     installed: createInstalledModelProvider(options.runtimes),
     install: (input, meta) =>
       withAgentConfigResult(options.runtimes, input.host, (client) =>

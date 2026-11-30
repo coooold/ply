@@ -3,7 +3,8 @@ import { isOk } from '@ply/shared';
 import { noopLogger } from '@ply/shared/logger';
 import { deferred } from '@ply/shared/testing';
 import { describe, expect, it, vi } from 'vitest';
-import { FakeAcpAgent } from '#runtimes/acp/node/acp-test-support';
+import { wrapHiddenContext } from '#runtimes/acp/api/models/prompt';
+import { FakeAcpAgent, testSkillHubContext } from '#runtimes/acp/node/acp-test-support';
 import { SessionCell } from './cell';
 import type { SessionCellDeps } from './cell-deps';
 function makePendingCell(agent = new FakeAcpAgent(), deps: Partial<SessionCellDeps> = {}) {
@@ -12,6 +13,7 @@ function makePendingCell(agent = new FakeAcpAgent(), deps: Partial<SessionCellDe
     providerId: 'claude',
     acpSessionId: 'session-1',
     agent,
+    getSkillHubContext: () => testSkillHubContext,
     resolveAttachment: vi.fn().mockResolvedValue({ data: '', mimeType: 'image/png' }),
     logger: noopLogger,
     ...deps,
@@ -33,6 +35,65 @@ function makeCell(agent = new FakeAcpAgent()) {
   return result;
 }
 describe('SessionCell prompts', () => {
+  it.each(['codex', 'claude'])(
+    'adds hidden skills to %s while preserving request and context',
+    async (providerId) => {
+      const { cell, agent } = makePendingCell(new FakeAcpAgent(), { providerId });
+      cell.applySessionReady();
+      try {
+        await cell.prompt({ text: '起草需求文档', hiddenContext: '工单：添加导出功能' });
+        expect(agent.prompt).toHaveBeenCalledWith({
+          sessionId: 'session-1',
+          prompt: [
+            { type: 'text', text: '起草需求文档' },
+            {
+              type: 'text',
+              text: wrapHiddenContext(`${testSkillHubContext}\n\n工单：添加导出功能`),
+            },
+          ],
+        });
+        expect(cell.history().committed[0].items).toMatchObject([{ text: '起草需求文档' }]);
+      } finally {
+        cell.dispose();
+      }
+    }
+  );
+
+  it.each(['/compact', '/my-plugin:review 参数', '/prompts:draftpr'])(
+    'passes provider command %s through without SkillHub guidance',
+    async (text) => {
+      const { cell, agent } = makeCell();
+      try {
+        await cell.prompt({ text });
+        expect(agent.prompt).toHaveBeenCalledWith({
+          sessionId: 'session-1',
+          prompt: [{ type: 'text', text }],
+        });
+      } finally {
+        cell.dispose();
+      }
+    }
+  );
+
+  it('does not load SkillHub guidance for an unmanaged provider', async () => {
+    const getSkillHubContext = vi.fn(() => testSkillHubContext);
+    const { cell, agent } = makePendingCell(new FakeAcpAgent(), {
+      providerId: 'other',
+      getSkillHubContext,
+    });
+    cell.applySessionReady();
+    try {
+      await cell.prompt({ text: 'normal request' });
+      expect(getSkillHubContext).not.toHaveBeenCalled();
+      expect(agent.prompt).toHaveBeenCalledWith({
+        sessionId: 'session-1',
+        prompt: [{ type: 'text', text: 'normal request' }],
+      });
+    } finally {
+      cell.dispose();
+    }
+  });
+
   it('publishes idle notifications without generation, agent activity, or blocking prompts', async () => {
     const { cell, agent } = makeCell();
     agent.prompt = vi.fn().mockResolvedValue({ stopReason: 'end_turn' });
@@ -161,7 +222,10 @@ describe('SessionCell prompts', () => {
     expect(result).toEqual({ success: true, data: { queued: false } });
     expect(agent.prompt).toHaveBeenCalledWith({
       sessionId: 'session-1',
-      prompt: [{ type: 'text', text: 'hello' }],
+      prompt: [
+        { type: 'text', text: 'hello' },
+        { type: 'text', text: wrapHiddenContext(testSkillHubContext) },
+      ],
     });
     const history = cell.history();
     expect(history.active).toBeNull();
@@ -221,7 +285,10 @@ describe('SessionCell prompts', () => {
     expect(cell.sessionState.queuedPrompts).toHaveLength(0);
     expect(agent.prompt).toHaveBeenCalledWith({
       sessionId: 'session-1',
-      prompt: [{ type: 'text', text: 'queued' }],
+      prompt: [
+        { type: 'text', text: 'queued' },
+        { type: 'text', text: wrapHiddenContext(testSkillHubContext) },
+      ],
     });
   });
 });

@@ -50,6 +50,9 @@ export interface ConversationHandleDeps {
 
 export class ConversationHandle {
   readonly conversationId: string;
+  // Desktop-provided prompt guidance lives only on the active handle, never in intents,
+  // provider environment, retained presentation, or the queue. Null disables local fallback.
+  skillHubContext: string | null | undefined;
   private stateValue: ConversationHandleState = 'closed';
   private epochValue = 0;
   private recordValue: SessionRecord | null = null;

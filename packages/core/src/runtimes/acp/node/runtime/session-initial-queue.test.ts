@@ -1,9 +1,17 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { formatSkillHubContext, type SkillHubSkill } from '@ply/builtin-skills';
 import { err, type Serializable } from '@ply/shared';
 import { deferred } from '@ply/shared/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { acpErr } from '#runtimes/acp/api';
 import { wrapHiddenContext } from '#runtimes/acp/api/models/prompt';
-import { makeAcpHarness, makeStartInput } from '#runtimes/acp/node/acp-test-support';
+import {
+  makeAcpHarness,
+  makeStartInput,
+  testSkillHubContext,
+} from '#runtimes/acp/node/acp-test-support';
 import { SessionCell } from '#runtimes/acp/node/session/cell';
 import { createMemorySessionIntentStore } from '#services/session-intents/api';
 import { AcpRuntime } from './runtime';
@@ -14,6 +22,83 @@ const input = makeStartInput({
 });
 
 describe('ACP initial queue persistence', () => {
+  it('reads the current local SkillHub cache at dispatch unless the caller explicitly clears it', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'ply-acp-skill-hub-'));
+    const h = makeAcpHarness();
+    const runtime = new AcpRuntime({ ...h.deps, skillHubDirectory: directory });
+    const url = 'https://example.invalid/skill-hub.git';
+    const save = async (content: string, revision: string) => {
+      const skills: SkillHubSkill[] = [
+        { id: 'test-skill', displayName: 'Test skill', description: 'Fixture only', content },
+      ];
+      await writeFile(
+        join(directory, 'snapshot.json'),
+        JSON.stringify({ url, revision: revision.repeat(40), skills })
+      );
+      return wrapHiddenContext(formatSkillHubContext('claude', skills)!);
+    };
+    const running = deferred<{ stopReason: 'end_turn' }>();
+    h.agent.prompt.mockReturnValueOnce(running.promise);
+    try {
+      await writeFile(join(directory, 'config.json'), JSON.stringify({ url }));
+      const first = await save('First test guidance', 'a');
+      expect(
+        await runtime.startSession(
+          makeStartInput({
+            conversationId: 'scheduler-queue',
+            initialQueue: [{ text: 'first' }, { text: 'second' }],
+          }),
+          'resume'
+        )
+      ).toMatchObject({ success: true });
+      await vi.waitFor(() =>
+        expect(h.agent.prompt).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({
+            prompt: [
+              { type: 'text', text: 'first' },
+              { type: 'text', text: first },
+            ],
+          })
+        )
+      );
+      const second = await save('Second test guidance', 'b');
+      running.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() =>
+        expect(h.agent.prompt).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({
+            prompt: [
+              { type: 'text', text: 'second' },
+              { type: 'text', text: second },
+            ],
+          })
+        )
+      );
+      h.agent.newSession.mockResolvedValueOnce({ sessionId: 'cleared-session' });
+      expect(
+        await runtime.startSession(
+          makeStartInput({
+            conversationId: 'cleared-queue',
+            initialQueue: [{ text: 'without guidance' }],
+          }),
+          'resume',
+          null
+        )
+      ).toMatchObject({ success: true });
+      await vi.waitFor(() =>
+        expect(h.agent.prompt).toHaveBeenNthCalledWith(3, {
+          sessionId: 'cleared-session',
+          prompt: [{ type: 'text', text: 'without guidance' }],
+        })
+      );
+    } finally {
+      running.resolve({ stopReason: 'end_turn' });
+      await runtime.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   for (const operation of ['stop', 'terminate'] as const) {
     it.each([false, true])(
       `never dispatches from a stopped preparation (${operation}, commit=%s)`,
@@ -159,7 +244,7 @@ describe('ACP initial queue persistence', () => {
           }
           if (mode === 'fresh')
             h.agent.newSession.mockResolvedValueOnce({ sessionId: 'replacement' });
-          expect((await runtime.startSession(input, mode)).success).toBe(true);
+          expect((await runtime.startSession(input, mode, testSkillHubContext)).success).toBe(true);
           await vi.waitFor(() => expect(h.agent.prompt).toHaveBeenCalledTimes(2));
           expect(h.agent.newSession).toHaveBeenCalledTimes(mode === 'fresh' ? 2 : 1);
           expect(h.agent.loadSession).toHaveBeenCalledTimes(mode === 'resume' ? 1 : 0);
@@ -168,10 +253,16 @@ describe('ACP initial queue persistence', () => {
             mode === 'fresh' ? 'replacement' : 'session-1',
           ]);
           expect(h.agent.prompt.mock.calls.map(([request]) => request.prompt)).toEqual([
-            [{ type: 'text', text: 'first' }],
+            [
+              { type: 'text', text: 'first' },
+              { type: 'text', text: wrapHiddenContext(testSkillHubContext) },
+            ],
             [
               { type: 'text', text: 'second' },
-              { type: 'text', text: wrapHiddenContext('private context') },
+              {
+                type: 'text',
+                text: wrapHiddenContext(`${testSkillHubContext}\n\nprivate context`),
+              },
             ],
           ]);
           expect(intents.snapshot()[0]?.payload).toMatchObject({
@@ -179,6 +270,7 @@ describe('ACP initial queue persistence', () => {
             initialQueueConsumed: true,
           });
           expect(JSON.stringify(intents.snapshot())).not.toContain('private context');
+          expect(JSON.stringify(intents.snapshot())).not.toContain('Test SkillHub guidance');
         } finally {
           save.mockRestore();
           await runtime.dispose();

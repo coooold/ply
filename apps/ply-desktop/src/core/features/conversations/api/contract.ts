@@ -116,7 +116,7 @@ const conversationsAcpContract = defineContract({
     acpApiContract.terminate.output
   ),
   sendPrompt: runtimeFallibleProcedure(
-    acpApiContract.sendPrompt.input,
+    acpApiContract.sendPrompt.input.omit({ skillHubContext: true }),
     acpApiContract.sendPrompt.output
   ),
   editQueuedPrompt: runtimeFallibleProcedure(

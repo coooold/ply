@@ -1,3 +1,4 @@
+import { REQUIREMENT_QUALITY_VERSION } from '../plugins/builtin/requirements/manifest';
 import type { LockedTemplate, TemplateNode } from './plugins/graph';
 import type {
   AttemptContext,
@@ -29,6 +30,8 @@ export interface WorkflowAttempt {
   nodeId: string;
   status: WorkflowAttemptStatus;
   inputs: Bindings;
+  /** Older in-flight work keeps its original publication identity until the next user action. */
+  publicationIdentity?: 'operation-key';
   /** Frozen at start, never recomputed from the latest delivery on recovery. */
   revision?: AttemptContext['revision'];
   startedAt: string;
@@ -48,6 +51,8 @@ export interface WorkflowAttempt {
 export interface StoredArtifact {
   ref: Ref;
   attemptId?: string;
+  /** UUID-backed publications are replayed by this exact key within the attempt. */
+  operationKey?: string;
   value: Json;
 }
 
@@ -97,6 +102,8 @@ export interface WorkflowOperation {
   service: string;
   /** Legacy protocol-v1 operations did not persist a capability major and used 1. */
   serviceMajor?: number;
+  /** Missing on pre-upgrade and non-quality jobs. */
+  jobIdentity?: 'quality-ordinal';
   request: Json;
   result?: { id: string };
 }
@@ -213,7 +220,9 @@ export function workflowAvailability(
   const delivery = selectedWorkflowDelivery(state, nodeId);
   const review = state.reviews.find((item) => item.nodeId === nodeId);
   const decision = state.decisions.find((item) => item.deliveryId === delivery?.id);
-  const canDecide = !!delivery && !decision && !review;
+  const qualityGated =
+    node?.type === 'ply.requirements' && node.version === REQUIREMENT_QUALITY_VERSION;
+  const canDecide = !qualityGated && !!delivery && !decision && !review;
   const owner =
     ownerDecision ??
     (!!node &&
@@ -236,6 +245,7 @@ export function workflowAvailability(
     return: canDecide,
     reuse:
       !!review &&
+      !qualityGated &&
       !active &&
       delivery?.check === 'pass' &&
       decision?.kind !== 'returned' &&

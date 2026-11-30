@@ -8,6 +8,7 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { Client } from '@agentclientprotocol/sdk';
+import { BUNDLED_SKILL_CONTEXT_MARKER } from '@ply/builtin-skills';
 import { createScope } from '@ply/shared/concurrency';
 import { noopLogger } from '@ply/shared/logger';
 import { vi } from 'vitest';
@@ -33,6 +34,8 @@ import {
 import type { IExecutionContext } from '#services/exec/api';
 import { FakePtySpawner } from '#services/pty/testing';
 import { createMemorySessionIntentStore } from '#services/session-intents/api';
+
+export const testSkillHubContext = `${BUNDLED_SKILL_CONTEXT_MARKER}\n\nTest SkillHub guidance`;
 
 /**
  * Creates recording terminal hooks.

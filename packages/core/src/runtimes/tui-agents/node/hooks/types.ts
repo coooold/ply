@@ -4,7 +4,14 @@ export interface RawHookRequest {
   body: string;
 }
 
-export type HookHandler = (raw: RawHookRequest) => Promise<void>;
+export type HookResponse = {
+  hookSpecificOutput: {
+    hookEventName: 'SessionStart';
+    additionalContext: string;
+  };
+};
+
+export type HookHandler = (raw: RawHookRequest) => Promise<HookResponse | undefined>;
 
 export type HookServerHandle = {
   port: number;

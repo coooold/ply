@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { requirementAnalysisSectionTitles } from '../../plugins/builtin/requirements/manifest';
+import {
+  REQUIREMENT_ANALYSIS_VERSION,
+  REQUIREMENT_QUALITY_VERSION,
+  requirementAnalysisSectionTitles,
+} from '../../plugins/builtin/requirements/manifest';
 import { createBuiltinRegistry, createDefaultTemplate } from './builtins';
 import { AUTHORING_DRAFT } from './capabilities';
 import { validateInitialTemplate } from './graph';
@@ -11,12 +15,16 @@ import {
   type Ref,
   schemaRef,
 } from './protocol';
+import { requirementQualityRules, validateRequirementQualityReview } from './requirement-quality';
 import {
   REQUIREMENT_ANALYSIS_DRAFT_KIND,
   REQUIREMENT_ANALYSIS_FORM_KIND,
+  REQUIREMENT_ANALYSIS_INTERRUPTED,
   requirementAnalysisCheckpointSchema,
   requirementAnalysisDraftSchema,
   requirementDocumentSchema,
+  requirementQualityProofSchema,
+  requirementQualityResultSchema,
 } from './schemas';
 
 const initial = {
@@ -28,9 +36,9 @@ const initial = {
   markdown: '# 取消订单\n\n## 1. 需求背景与目标\n\n支持取消未支付订单。',
 };
 
-function fixture({ agent = true } = {}) {
+function fixture({ agent = true, version = REQUIREMENT_ANALYSIS_VERSION } = {}) {
   const registry = createBuiltinRegistry();
-  const { handler } = registry.require('ply.requirements', '2.0.0');
+  const { handler } = registry.require('ply.requirements', version);
   if (handler.mode !== 'resumable') throw new Error('节点应当支持恢复');
   const resumeHandler = handler.resume;
   const values = new Map<string, Json>();
@@ -99,6 +107,246 @@ function fixture({ agent = true } = {}) {
   return { ctx, host, handler, values, requests, waiting, resume, checkpoint, registry };
 }
 
+describe('需求分析插件 v3 质量门禁', () => {
+  it('分轮验收锁定正文，未通过不能签收，继续澄清后必须使用新稿重验', async () => {
+    const { ctx, handler, host, checkpoint, waiting, resume, requests, values } = fixture({
+      version: REQUIREMENT_QUALITY_VERSION,
+    });
+    ctx.config = {
+      documentInstructions: '自定义编写要求',
+      qualityGate: '覆盖权限\n\n覆盖异常流程',
+    };
+    const rules = ['覆盖权限', '覆盖异常流程'];
+    const start = await handler.run(ctx, host);
+    const review = await resume(start, 'job', { kind: 'draft', value: initial });
+    expect(checkpoint(review, 'form').qualityGate).toEqual(rules);
+
+    const forged = await resume(review, 'form', {
+      kind: 'submit',
+      markdown: initial.markdown,
+      successCriteria: ['无条件通过'],
+    });
+    expect(checkpoint(forged, 'form').qualityError).toContain('质量门禁');
+    expect(values.has('document')).toBe(false);
+    const markdown = initial.markdown + '\n\n只有订单所有人可操作。';
+    const task = await resume(forged, 'form', { kind: 'review-quality', markdown });
+    const request = waiting(task, 'job').request;
+    expect(request.id).toMatch(/^requirements-quality-review-/u);
+    expect(requests.get(request.id)).toEqual({
+      kind: 'requirement.doc',
+      inputs: ctx.inputs,
+      requirementQualityReview: { rules, markdown },
+    });
+    expect(checkpoint(task, 'job')).toMatchObject({
+      qualityReviewPending: true,
+      qualityReviewAttempted: true,
+      suggestion: { markdown },
+    });
+
+    const incomplete = await resume(task, 'job', {
+      kind: 'draft',
+      value: {
+        summary: '试图跳过异常流程规则',
+        checks: [{ ruleIndex: 0, passed: true, score: 100, evidence: '只有订单所有人可操作' }],
+      },
+    });
+    expect(checkpoint(incomplete, 'form')).toMatchObject({
+      qualityError: 'Agent 未返回完整有效的逐条验收结果，请重试。',
+      suggestion: { markdown },
+    });
+    expect(values.has('document')).toBe(false);
+
+    const retry = await resume(incomplete, 'form', { kind: 'review-quality', markdown });
+    const failed = await resume(retry, 'job', {
+      kind: 'draft',
+      value: {
+        summary: '缺少失败说明',
+        checks: [
+          { ruleIndex: 0, passed: true, score: 100, evidence: '只有订单所有人可操作' },
+          {
+            ruleIndex: 1,
+            passed: false,
+            score: 40,
+            evidence: '未写失败情况',
+            suggestion: '补齐订单已支付的处理',
+          },
+        ],
+      },
+    });
+    const failedState = checkpoint(failed, 'form');
+    expect(failedState.qualityReview?.result.checks[1].passed).toBe(false);
+    expect(failedState.suggestion?.markdown).toBe(markdown);
+    expect(failedState.qualityReview?.result.checks[1].score).toBe(40);
+    expect(
+      [...values.values()].filter(
+        (value) => requirementAnalysisDraftSchema.safeParse(value).success
+      )
+    ).toEqual([initial, { ...initial, markdown }]);
+    const denied = await resume(failed, 'form', { kind: 'sign-quality' });
+    expect(checkpoint(denied, 'form').qualityError).toContain('全部通过后才能签收');
+    expect(values.has('document')).toBe(false);
+
+    const updated = markdown + '\n\n已支付时拒绝取消。';
+    const edited = await resume(denied, 'form', { kind: 'save', markdown: updated });
+    expect(checkpoint(edited, 'form').qualityReview).toBeUndefined();
+    const approvedTask = await resume(edited, 'form', {
+      kind: 'review-quality',
+      markdown: updated,
+    });
+    const passingResult = {
+      kind: 'draft',
+      value: {
+        summary: '角色与失败处理均已明确',
+        checks: [
+          { ruleIndex: 0, passed: true, score: 100, evidence: '只有订单所有人可操作' },
+          { ruleIndex: 1, passed: true, score: 90, evidence: '已支付时拒绝取消' },
+        ],
+        goals: ['支持取消未支付订单。'],
+        successCriteria: ['已支付时拒绝取消。'],
+        outOfScope: [],
+      },
+    };
+    const passed = await resume(approvedTask, 'job', passingResult);
+    expect(waiting(passed, 'form').reason).toContain('等待负责人签收');
+    expect(checkpoint(passed, 'form').qualityReview?.result).toEqual(passingResult.value);
+    expect(values.has('document')).toBe(false);
+
+    const clarification = await resume(passed, 'form', {
+      kind: 'revise',
+      feedback: '补充订单取消后的提示',
+    });
+    expect(checkpoint(clarification, 'job').qualityReview).toBeUndefined();
+    const revised = updated + '\n\n显示取消成功提示。';
+    const revisedDraft = await resume(clarification, 'job', {
+      kind: 'draft',
+      value: { ...initial, markdown: revised },
+    });
+    expect(checkpoint(revisedDraft, 'form').qualityReviewAttempted).toBe(true);
+    const unsigned = await resume(revisedDraft, 'form', { kind: 'sign-quality' });
+    expect(values.has('document')).toBe(false);
+
+    const recheck = await resume(unsigned, 'form', { kind: 'review-quality', markdown: revised });
+    expect(requests.get(waiting(recheck, 'job').request.id)).toMatchObject({
+      requirementQualityReview: { rules, markdown: revised },
+    });
+    const checked = await resume(recheck, 'job', passingResult);
+    const delivery = await resume(checked, 'form', { kind: 'sign-quality' });
+    expect(delivery).toMatchObject({
+      kind: 'delivered',
+      outputs: {
+        document: [{ id: 'document' }],
+        quality: [{ id: 'quality-proof' }],
+      },
+    });
+    if (delivery.kind !== 'delivered') throw new Error('门禁通过必须发布交付');
+    const proof = requirementQualityProofSchema.parse(values.get('quality-proof'));
+    expect(proof.document).toEqual(delivery.outputs.document[0]);
+    const document = requirementDocumentSchema.parse(values.get('document'));
+    expect(document.markdown).toBe(revised);
+    expect(proof.result.checks.map(({ score }) => score)).toEqual([100, 90]);
+    expect(document.goals).toEqual(['支持取消未支付订单。']);
+    expect(document.successCriteria).toEqual(['已支付时拒绝取消。']);
+    expect(document.outOfScope).toEqual([]);
+  });
+
+  it('留空启用默认规则，不允许跳过关键澄清，验收执行错误后仍有原稿和重试入口', async () => {
+    const { ctx, handler, host, checkpoint, resume, values } = fixture({
+      version: REQUIREMENT_QUALITY_VERSION,
+    });
+    ctx.config = { documentInstructions: '自定义编写要求', qualityGate: '  \n  ' };
+    const start = await handler.run(ctx, host);
+    const questions = [{ question: '谁可以取消？', options: ['所有人', '管理员'] }];
+    const clarification = await resume(start, 'job', {
+      kind: 'draft',
+      value: { ...initial, questions },
+    });
+    const blocked = await resume(clarification, 'form', {
+      kind: 'review-quality',
+      markdown: initial.markdown,
+    });
+    expect(checkpoint(blocked, 'form')).toMatchObject({
+      qualityGate: requirementQualityRules(),
+      qualityError: expect.stringContaining('先完成关键澄清'),
+    });
+    const resuming = await resume(blocked, 'form', { kind: 'clarify', answers: ['管理员'] });
+    const draft = await resume(resuming, 'job', { kind: 'draft', value: initial });
+    const checking = await resume(draft, 'form', {
+      kind: 'review-quality',
+      markdown: initial.markdown,
+    });
+    const error = await resume(checking, 'job', {
+      kind: 'runner-error',
+      message: '验收作业被中断',
+    });
+    expect(checkpoint(error, 'form')).toMatchObject({
+      qualityError: '验收作业被中断',
+      suggestion: initial,
+    });
+    expect(checkpoint(error, 'form').qualityReviewPending).toBeUndefined();
+    const retry = await resume(error, 'form', {
+      kind: 'review-quality',
+      markdown: initial.markdown,
+    });
+    expect(checkpoint(retry, 'job').qualityReviewPending).toBe(true);
+    expect(values.has('document')).toBe(false);
+  });
+
+  it('不验收损坏的默认模板或结构未闭合的自定义正文，并保留原稿', async () => {
+    const locked = fixture({ version: REQUIREMENT_QUALITY_VERSION });
+    locked.ctx.config = {};
+    const start = await locked.handler.run(locked.ctx, locked.host);
+    const draft = await locked.resume(start, 'job', { kind: 'draft', value: initial });
+    const invalidTemplate = await locked.resume(draft, 'form', {
+      kind: 'review-quality',
+      markdown: initial.markdown,
+    });
+    expect(locked.checkpoint(invalidTemplate, 'form').qualityError).toContain('模板缺少章节');
+
+    const custom = fixture({ version: REQUIREMENT_QUALITY_VERSION });
+    const starting = await custom.handler.run(custom.ctx, custom.host);
+    const ready = await custom.resume(starting, 'job', { kind: 'draft', value: initial });
+    const markdown = initial.markdown + '\n\n```md\n未闭合';
+    const invalidBody = await custom.resume(ready, 'form', { kind: 'review-quality', markdown });
+    expect(custom.checkpoint(invalidBody, 'form')).toMatchObject({
+      suggestion: { markdown },
+      qualityError: expect.stringContaining('关闭需求文档中的代码块'),
+    });
+    expect(custom.requests.size).toBe(1);
+  });
+
+  it('拒绝漏评分、重复规则或缺少未通过项建议的报告', () => {
+    const rules = ['覆盖权限', '覆盖异常流程'];
+    const check = {
+      ruleIndex: 0,
+      passed: false,
+      score: 25,
+      evidence: '文档没有说明谁可以取消订单。',
+      suggestion: '补充角色及权限约束。',
+    };
+    const result = {
+      summary: '尚有待补充的规则。',
+      checks: [check, { ...check, ruleIndex: 1 }],
+    };
+    expect(requirementQualityResultSchema.safeParse(result).success).toBe(true);
+    expect(
+      requirementQualityResultSchema.safeParse({
+        ...result,
+        checks: [{ ...check, score: undefined }, result.checks[1]],
+      }).success
+    ).toBe(false);
+    expect(validateRequirementQualityReview(rules, result)).toBe(true);
+    expect(validateRequirementQualityReview(rules, { ...result, checks: [check, check] })).toBe(
+      false
+    );
+    expect(
+      validateRequirementQualityReview(rules, {
+        ...result,
+        checks: [{ ...check, suggestion: undefined }, result.checks[1]],
+      })
+    ).toBe(false);
+  });
+});
+
 describe('需求分析插件 v2', () => {
   it('按锁定 Harness 发起分析、展示首稿、阻止跳过澄清并使用已回答的问题继续修订', async () => {
     const { handler, ctx, host, waiting, resume, checkpoint, values, requests } = fixture();
@@ -137,7 +385,7 @@ describe('需求分析插件 v2', () => {
     expect(checkpoint(tooFew, 'form').clarificationQuestions).toEqual([question, followUp]);
     const pending = await resume(tooFew, 'form', {
       kind: 'clarify',
-      answers: ['订单所有人', '买家及其登记的代理人'],
+      answers: ['订单所有人', null],
     });
     expect(checkpoint(pending, 'job').suggestion).toEqual(first);
     expect(requests.get(waiting(pending, 'job').request.id)).toMatchObject({
@@ -145,7 +393,7 @@ describe('需求分析插件 v2', () => {
         previous: first,
         answers: [
           { question: question.question, answer: '订单所有人' },
-          { question: followUp.question, answer: '买家及其登记的代理人' },
+          { question: followUp.question, answer: null },
         ],
       },
     });
@@ -163,18 +411,6 @@ describe('需求分析插件 v2', () => {
       outputs: { document: [{ kind: 'requirement.doc' }] },
     });
     expect(values.get('document')).toEqual(third);
-  });
-
-  it('默认 Harness 可编辑，并要求实际读取的证据、澄清与指定的 13 节', async () => {
-    const { handler, ctx, host, requests, waiting } = fixture();
-    const started = await handler.run({ ...ctx, config: {} }, host);
-    const request = requests.get(waiting(started, 'job').request.id);
-    if (!request || typeof request !== 'object' || Array.isArray(request))
-      throw new Error('缺少分析请求');
-    const instructions = String(request.documentInstructions);
-    expect(instructions).toContain('知识库');
-    expect(instructions).toContain('不编造引用');
-    expect(instructions.match(/^## \d+\. /gm)).toHaveLength(13);
   });
 
   it('默认模板禁止提交缺节、重复或乱序的稿件，原文仍可阅读和修订', async () => {
@@ -593,7 +829,15 @@ describe('需求分析插件 v2', () => {
       kind: 'runner-error',
       message: '需求分析 Agent 未能连接。',
     });
-    const denied = await resume(failed, 'form', { kind: 'submit' });
+    const blockedRevision = await resume(failed, 'form', {
+      kind: 'revise',
+      feedback: '在关键答复尚未写入正文时尝试换题',
+    });
+    expect(checkpoint(blockedRevision, 'form')).toMatchObject({
+      feedback,
+      pendingClarification: true,
+    });
+    const denied = await resume(blockedRevision, 'form', { kind: 'submit' });
     expect(checkpoint(denied, 'form')).toMatchObject({
       suggestion: previous,
       pendingFeedback: true,
@@ -662,6 +906,40 @@ describe('需求分析插件 v2', () => {
     expect(checkpoint(retry, 'job').draftError).toBeUndefined();
   });
 
+  it('已有草稿在结束本轮后可再次澄清，中断后允许修改并重新发送自由反馈', async () => {
+    const { handler, ctx, host, resume, checkpoint, requests, waiting } = fixture();
+    const start = await handler.run(ctx, host);
+    const question = '谁可以取消订单？';
+    const asked = await resume(start, 'job', {
+      kind: 'draft',
+      value: { ...initial, questions: [question] },
+    });
+    const answered = await resume(asked, 'form', { kind: 'clarify', answers: ['下单用户'] });
+    const ready = await resume(answered, 'job', { kind: 'draft', value: initial });
+    const ended = await resume(ready, 'form', { kind: 'finish' });
+    expect(checkpoint(ended, 'form').clarificationEnded).toBe(true);
+
+    const feedback = '增加取消日志。';
+    const revising = await resume(ended, 'form', { kind: 'revise', feedback });
+    expect(checkpoint(revising, 'job').clarificationEnded).toBeUndefined();
+    const interrupted = await resume(revising, 'job', {
+      kind: 'runner-error',
+      code: REQUIREMENT_ANALYSIS_INTERRUPTED,
+      message: '已中断本轮生成。',
+    });
+    expect(checkpoint(interrupted, 'form')).toMatchObject({ feedback, pendingFeedback: true });
+
+    const corrected = '增加取消日志，并注明保留期限。';
+    const replacement = await resume(interrupted, 'form', { kind: 'revise', feedback: corrected });
+    expect(requests.get(waiting(replacement, 'job').request.id)).toMatchObject({
+      requirementAnalysis: {
+        previous: initial,
+        feedback: corrected,
+        answers: [{ question, answer: '下单用户' }],
+      },
+    });
+  });
+
   it('没有生成错误时不允许空说明重试已生成草稿', async () => {
     const { handler, ctx, host, resume, checkpoint, requests } = fixture();
     const start = await handler.run(ctx, host);
@@ -706,7 +984,7 @@ describe('需求分析插件 v2', () => {
   it('新版要求文档签收，旧版模板锁定行为不变', () => {
     const registry = createBuiltinRegistry();
     const template = createDefaultTemplate();
-    expect(validateInitialTemplate(registry, template).nodes[0].version).toBe('2.0.0');
+    expect(validateInitialTemplate(registry, template).nodes[0].version).toBe('3.0.0');
     expect(registry.require('ply.requirements', '2.0.0').manifest.outputs).toContainEqual(
       expect.objectContaining({ kind: REQUIREMENT_ANALYSIS_DRAFT_KIND })
     );

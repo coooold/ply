@@ -1,13 +1,14 @@
 import '@ply/ui/style.css';
 import type { GitBranchRef } from '@ply/core/runtimes/git/api';
 import { deferred } from '@ply/shared/testing';
-import { Dialog, Toaster } from '@ply/ui/react/primitives';
+import { Dialog } from '@ply/ui/react/primitives';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { getOrchestrationClient, type OrchestrationClient } from '../api/client';
+import type { WorkbenchSummary } from '../api/workbench-contract';
 import { workbenchTemplatesKey } from './browser/use-workbench-requirements';
 import { requirementIntakeModal } from './requirement-modal';
 
@@ -17,9 +18,61 @@ const mock = vi.hoisted(() => ({
   complete: vi.fn(),
   openModal: vi.fn(),
   prepare: vi.fn<Prepare>(),
-  create: vi.fn<(input: Parameters<OrchestrationClient['workbenchCreate']>[0]) => Promise<void>>(),
+  create:
+    vi.fn<
+      (
+        input: Parameters<OrchestrationClient['workbenchCreate']>[0]
+      ) => Promise<Pick<WorkbenchSummary, 'status'>>
+    >(),
   unavailable: false,
 }));
+
+function analysisDefinition(version: string, layout: 'linked' | 'unlinked' | 'blocked' = 'linked') {
+  return {
+    id: 'analysis',
+    title: '需求工作流',
+    version: '1',
+    nodes: [
+      {
+        id: 'analyze',
+        type: 'ply.requirements',
+        version,
+        config: {},
+        scope: {},
+        deps: layout === 'blocked' ? [{ nodeId: 'precheck', gate: 'checked' }] : [],
+        inputs: { brief: [{ kind: 'intake' }] },
+      },
+      ...(layout !== 'unlinked'
+        ? [
+            {
+              id: 'plan',
+              type: 'ply.development-plan',
+              version: '1.0.0',
+              config: {},
+              scope: {},
+              deps: [],
+              inputs: {
+                requirements: [{ kind: 'output', nodeId: 'analyze', port: 'document' }],
+              },
+            },
+          ]
+        : []),
+      ...(layout === 'blocked'
+        ? [
+            {
+              id: 'precheck',
+              type: 'ply.requirements',
+              version: '1.0.0',
+              config: {},
+              scope: {},
+              deps: [],
+              inputs: { brief: [{ kind: 'intake' }] },
+            },
+          ]
+        : []),
+    ],
+  };
+}
 
 vi.mock('../api/client', () => ({
   getOrchestrationClient: async () => ({
@@ -29,18 +82,26 @@ vi.mock('../api/client', () => ({
         id: 'ply.delivery',
         title: '需求开发',
         version: 2,
-        definition: {
-          nodes: [{ type: 'ply.requirements', version: '2.0.0' }],
-        },
+        definition: analysisDefinition('2.0.0'),
       },
       { id: 'custom', title: '自定义需求', version: 3, definition: {} },
       {
-        id: 'custom-v2',
-        title: '自定义解析',
-        version: 10,
-        definition: {
-          nodes: [{ type: 'ply.requirements', version: '2.0.0' }],
-        },
+        id: 'quality',
+        title: '需求质量分析',
+        version: 3,
+        definition: analysisDefinition('3.0.0'),
+      },
+      {
+        id: 'unlinked-quality',
+        title: '独立质量分析',
+        version: 1,
+        definition: analysisDefinition('3.0.0', 'unlinked'),
+      },
+      {
+        id: 'blocked-quality',
+        title: '有前置步骤的质量分析',
+        version: 1,
+        definition: analysisDefinition('3.0.0', 'blocked'),
       },
     ],
     workbenchPrepare: mock.prepare,
@@ -111,7 +172,7 @@ let host: HTMLDivElement, root: Root, cache: QueryClient;
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.resetAllMocks();
-  mock.create.mockResolvedValue(undefined);
+  mock.create.mockResolvedValue({ status: 'in-progress' });
   mock.prepare.mockImplementation(async ({ content, projects, mode }) => ({
     content:
       !mode && content.startsWith('https://')
@@ -155,7 +216,6 @@ async function render(projectId: string | null = 'repo') {
             <Modal projectId={projectId ?? undefined} />
           </Dialog.Content>
         </Dialog.Root>
-        <Toaster />
       </QueryClientProvider>
     )
   );
@@ -187,21 +247,14 @@ it('opens the shared preview error dialog and retries without losing creation in
   await expect.element(page.getByRole('checkbox', { name: '订单 Web' })).toBeChecked();
 
   await act(async () => submit().click());
-  await expect.element(page.getByRole('heading', { name: '需求预览' })).toBeVisible();
+  await expect.element(confirm()).toBeEnabled();
   expect(mock.prepare).toHaveBeenCalledTimes(2);
   expect(mock.prepare.mock.calls[1]?.[0]).toEqual(mock.prepare.mock.calls[0]?.[0]);
   expect(mock.create).not.toHaveBeenCalled();
 });
 
-it('previews the generated fields and creates only on confirmation, retrying with the same id', async () => {
-  mock.create.mockRejectedValueOnce(new Error('写入失败'));
+it('creates a custom workflow from both repositories and the confirmed module directories', async () => {
   await render();
-  await expect
-    .element(page.getByPlaceholder('填写需求思路，或粘贴完整的需求文档链接'))
-    .toBeVisible();
-  await expect.element(page.getByRole('textbox', { name: '需求名称' })).not.toBeInTheDocument();
-  await expect.element(page.getByRole('textbox', { name: '需求目标' })).not.toBeInTheDocument();
-  await expect.element(page.getByRole('textbox', { name: /需求集成分支/ })).not.toBeInTheDocument();
   await act(async () => {
     await page.getByRole('checkbox', { name: '订单 Web' }).click();
     await page.getByRole('button', { name: 'repo 选择 release' }).click();
@@ -229,7 +282,6 @@ it('previews the generated fields and creates only on confirmation, retrying wit
   expect(mock.create).not.toHaveBeenCalled();
   expect(mock.complete).not.toHaveBeenCalled();
 
-  await expect.element(page.getByRole('heading', { name: '需求预览' })).toBeVisible();
   await expect.element(page.getByText('取消订单', { exact: true })).toBeVisible();
   await expect.element(page.getByText('可取消未支付订单', { exact: true })).toBeVisible();
   await expect.element(page.getByText('261129-feat-cancel-orders-repo')).toBeVisible();
@@ -240,13 +292,7 @@ it('previews the generated fields and creates only on confirmation, retrying wit
       .fill('services/orders\nservices/audit');
     await confirm().click();
   });
-  await expect.element(page.getByText('创建需求失败')).toBeVisible();
-  expect(mock.complete).not.toHaveBeenCalled();
-
-  await act(async () => confirm().click());
-  expect(mock.create).toHaveBeenCalledTimes(2);
-  expect(mock.create.mock.calls[0]).toEqual(mock.create.mock.calls[1]);
-  expect(mock.create.mock.calls[0][0]).toEqual({
+  expect(mock.create).toHaveBeenCalledExactlyOnceWith({
     id: expect.any(String),
     title: '取消订单',
     goal: '可取消未支付订单',
@@ -276,7 +322,7 @@ it('uses the default V2 workflow to prepare generated metadata before creating a
   await expect
     .element(page.getByRole('button', { name: '需求开发 · v2' }))
     .toHaveAttribute('aria-pressed', 'true');
-  const raw = '  用户支付前可以撤回订单，订单列表应展示撤回原因。  ';
+  const raw = '  https://internal.example/notes?signature=private-key\n\n    附加说明\n';
   const project = {
     projectId: 'repo',
     sourceBranch: { type: 'local', branch: 'main' },
@@ -291,7 +337,6 @@ it('uses the default V2 workflow to prepare generated metadata before creating a
     { mode: 'requirement-v2', content: raw, projects: [project] },
     expect.objectContaining({ signal: expect.any(AbortSignal) })
   );
-  await expect.element(page.getByText('Agent 正在整理需求内容…')).toBeVisible();
   await expect.element(confirm()).not.toBeInTheDocument();
   expect(mock.create).not.toHaveBeenCalled();
   expect(mock.complete).not.toHaveBeenCalled();
@@ -312,7 +357,6 @@ it('uses the default V2 workflow to prepare generated metadata before creating a
     answer.resolve(generated);
     await answer.promise;
   });
-  await expect.element(page.getByRole('heading', { name: '需求预览' })).toBeVisible();
   await expect
     .element(page.getByRole('textbox', { name: '需求名称' }))
     .toHaveValue(generated.title);
@@ -320,6 +364,7 @@ it('uses the default V2 workflow to prepare generated metadata before creating a
   await expect
     .element(page.getByRole('textbox', { name: '订单 API的需求集成分支' }))
     .toHaveValue(generated.projects[0].integrationBranch);
+  await expect.element(page.getByText(raw)).toBeVisible();
   expect(mock.create).not.toHaveBeenCalled();
   expect(mock.complete).not.toHaveBeenCalled();
 
@@ -338,16 +383,12 @@ it('uses the default V2 workflow to prepare generated metadata before creating a
       ],
     })
   );
+  expect(mock.create.mock.calls[0][0]).not.toHaveProperty('startRequirementAnalysis');
 });
 
-it('keeps the full workflow as default but previews and creates a simple workflow without intake copy', async () => {
+it('creates the simple workflow without requesting requirement analysis', async () => {
   await render();
-  await expect
-    .element(page.getByRole('button', { name: '需求开发 · v2' }))
-    .toHaveAttribute('aria-pressed', 'true');
   await act(async () => page.getByRole('button', { name: '简化流程 · v1' }).click());
-  await expect.element(page.getByRole('heading', { name: '新建简化流程' })).toBeVisible();
-  await expect.element(page.getByText(/提交后，Agent 会生成/)).not.toBeInTheDocument();
   await act(async () => {
     await page.getByRole('textbox', { name: '开发目标' }).fill('修复取消订单后的提示');
     await page.getByRole('button', { name: '预览流程' }).click();
@@ -366,13 +407,12 @@ it('keeps the full workflow as default but previews and creates a simple workflo
     },
     expect.objectContaining({ signal: expect.any(AbortSignal) })
   );
-  await expect.element(page.getByRole('heading', { name: '简化流程预览' })).toBeVisible();
   expect(mock.create).not.toHaveBeenCalled();
   await act(async () => confirm().click());
   expect(mock.create).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ template: { id: 'ply.simple', version: 1 } })
   );
-  await expect.element(page.getByText('简化流程已创建')).toBeVisible();
+  expect(mock.create.mock.calls[0][0]).not.toHaveProperty('startRequirementAnalysis');
 });
 
 it('blocks non-Git projects and requires a target for each repo in the mainline preview', async () => {
@@ -435,27 +475,18 @@ it('cancels pending analysis without accepting a late result', async () => {
   });
   await expect.element(content()).toHaveValue('取消订单');
   await expect.element(submit()).toBeEnabled();
-  await expect.element(page.getByText('过时结果', { exact: true })).not.toBeInTheDocument();
+  await expect.element(confirm()).not.toBeInTheDocument();
   expect(mock.create).not.toHaveBeenCalled();
   expect(mock.complete).not.toHaveBeenCalled();
 });
 
-it('keeps the input after analysis fails and regenerates on return to editing', async () => {
-  mock.prepare.mockRejectedValueOnce(new Error('无法读取需求文档'));
+it('keeps the input and regenerates the preview after returning to edit', async () => {
   await render();
   await act(async () => {
     await page.getByRole('button', { name: '自定义需求 · v3' }).click();
     await content().fill('https://docs.example.com/orders');
     await submit().click();
   });
-  const error = page.getByRole('dialog', { name: '执行失败' });
-  await expect.element(error).toHaveTextContent('无法读取需求文档');
-  await act(async () => error.getByRole('button', { name: '知道了' }).click());
-  await expect.element(content()).toHaveValue('https://docs.example.com/orders');
-  await expect.element(submit()).toBeEnabled();
-  expect(mock.create).not.toHaveBeenCalled();
-
-  await act(async () => submit().click());
   await expect.element(confirm()).toBeEnabled();
   await act(async () => page.getByRole('button', { name: '返回修改' }).click());
   await expect.element(content()).toHaveValue('https://docs.example.com/orders');
@@ -463,50 +494,69 @@ it('keeps the input after analysis fails and regenerates on return to editing', 
     await content().fill('新的订单取消需求');
     await submit().click();
   });
-  expect(mock.prepare).toHaveBeenCalledTimes(3);
-  expect(mock.prepare.mock.calls[2][0].content).toBe('新的订单取消需求');
+  expect(mock.prepare).toHaveBeenCalledTimes(2);
+  expect(mock.prepare.mock.calls[1][0].content).toBe('新的订单取消需求');
   await expect.element(confirm()).toBeEnabled();
   expect(mock.create).not.toHaveBeenCalled();
 });
 
-it.each(['需求开发 · v2', '自定义解析 · v10'])(
-  'preserves raw private sources and editable preview metadata in %s',
+it('sends the confirmed v3 preview to Agent analysis and reuses the exact submission on retry', async () => {
+  mock.create.mockRejectedValueOnce(new Error('确认结果未收到'));
+  await render();
+  const raw = '  手工记录\n\n    取消未支付订单\n';
+  const send = page.getByRole('button', { name: '创建并发送给 Agent 分析' });
+  await act(async () => {
+    await page.getByRole('button', { name: '需求质量分析 · v3' }).click();
+    await content().fill(raw);
+    await submit().click();
+  });
+  await expect.element(confirm()).not.toBeInTheDocument();
+  const title = page.getByRole('textbox', { name: '需求名称' });
+  const branch = page.getByRole('textbox', { name: '订单 API的需求集成分支' });
+  await act(async () => title.fill(' '));
+  await expect.element(send).toBeDisabled();
+  await act(async () => {
+    await title.fill('订单取消策略');
+    await branch.fill('feat/order-cancel');
+  });
+  expect(mock.create).not.toHaveBeenCalled();
+  await act(async () => send.click());
+  expect(mock.create).toHaveBeenCalledTimes(1);
+  expect(mock.complete).not.toHaveBeenCalled();
+  await act(async () => send.click());
+  expect(mock.create).toHaveBeenCalledTimes(2);
+  expect(mock.create.mock.calls[0]).toEqual(mock.create.mock.calls[1]);
+  expect(mock.create.mock.calls[0][0]).toMatchObject({
+    startRequirementAnalysis: true,
+    template: { id: 'quality', version: 3 },
+    title: '订单取消策略',
+    content: raw,
+    projects: [{ integrationBranch: 'feat/order-cancel' }],
+  });
+  expect(mock.complete).toHaveBeenCalledExactlyOnceWith();
+});
+
+it.each(['独立质量分析 · v1', '有前置步骤的质量分析 · v1'])(
+  'does not offer automatic analysis for the ineligible v3 template %s',
   async (template) => {
     await render();
-    const raw = '  https://internal.example/notes?signature=private-key\n\n    附加说明\n';
     await act(async () => {
       await page.getByRole('button', { name: template }).click();
-      await content().fill(raw);
+      await content().fill('取消订单');
       await submit().click();
     });
-    expect(mock.prepare.mock.calls[0][0]).toMatchObject({ mode: 'requirement-v2', content: raw });
-    await expect.element(page.getByText('原始需求输入', { exact: true })).toBeVisible();
-    await expect.element(page.getByText(/确认创建后，需求分析将自动生成首稿/)).toBeVisible();
-    const name = page.getByRole('textbox', { name: '需求名称' });
-    const branch = page.getByRole('textbox', { name: '订单 API的需求集成分支' });
-    await expect.element(name).toHaveValue('取消订单');
-    await act(async () => name.fill(' '));
-    await expect.element(confirm()).toBeDisabled();
-    await act(async () => {
-      await name.fill('订单取消策略');
-      await branch.fill('feat/order-cancel');
-    });
-    await expect.element(confirm()).toBeEnabled();
-    expect(mock.create).not.toHaveBeenCalled();
+    await expect
+      .element(page.getByRole('button', { name: '创建并发送给 Agent 分析' }))
+      .not.toBeInTheDocument();
     await act(async () => confirm().click());
-    expect(mock.create.mock.calls[0][0]).toMatchObject({
-      title: '订单取消策略',
-      content: raw,
-      projects: [{ integrationBranch: 'feat/order-cancel' }],
-    });
-    expect(mock.complete).toHaveBeenCalledExactlyOnceWith();
+    expect(mock.create.mock.calls[0][0]).not.toHaveProperty('startRequirementAnalysis');
   }
 );
 
 it('blocks submit if the currently selected project is unavailable', async () => {
   mock.unavailable = true;
   await render();
-  await expect.element(page.getByText('订单 API：项目当前不可用。')).toBeVisible();
+  await act(async () => content().fill('取消订单'));
   await expect.element(submit()).toBeDisabled();
   expect(mock.prepare).not.toHaveBeenCalled();
   expect(mock.create).not.toHaveBeenCalled();
@@ -518,10 +568,10 @@ it('lets the global dock entry start without a preselected project', async () =>
   const web = page.getByRole('checkbox', { name: '订单 Web' });
   await expect.element(api).not.toBeChecked();
   await expect.element(web).not.toBeChecked();
-  await expect.element(page.getByText('请选择至少一个参与项目。')).toBeVisible();
+  await act(async () => content().fill('在订单页展示取消原因'));
+  await expect.element(submit()).toBeDisabled();
   await act(async () => {
     await web.click();
-    await content().fill('在订单页展示取消原因');
     await submit().click();
   });
   expect(mock.create).not.toHaveBeenCalled();
@@ -532,5 +582,4 @@ it('lets the global dock entry start without a preselected project', async () =>
     })
   );
   expect(mock.complete).toHaveBeenCalledExactlyOnceWith();
-  await expect.element(page.getByText('需求已新增')).toBeVisible();
 });

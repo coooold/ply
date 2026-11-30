@@ -4,23 +4,28 @@ import type { CLIAgentPluginProvider } from '#services/agent-plugins/api/plugins
 import { tuiAgentsWorkerSpec, type TuiAgentsWorkerSpecInput } from './worker-spec';
 
 describe('tuiAgentsWorkerSpec', () => {
-  it('keeps interactive sessions alive until explicit cleanup', () => {
-    const env = { PATH: '/usr/bin' };
-    const [component, options] = tuiAgentsWorkerSpec({
-      pluginRegistry: createPluginRegistry<CLIAgentPluginProvider>(),
-      executable: '/w/tui-agents.mjs',
-      env,
-      dependencies: {} as TuiAgentsWorkerSpecInput['dependencies'],
-      intentsFilePath: '/data/tui-intents.json',
-    });
-    expect(component.id).toBe('tui-agents');
-    expect(options.name).toBe('tui-agents');
-    expect(options.env).toBe(env);
-    expect(component.requirements).toHaveProperty('userEnv');
-    expect(options.supervision).toBeUndefined();
-    expect(component.configSchema.parse(options.config)).toEqual({
-      intentsFilePath: '/data/tui-intents.json',
-      lifecycle: { session: { kind: 'always' } },
-    });
-  });
+  it.each([undefined, '/data/skill-hub'])(
+    'keeps interactive sessions alive until explicit cleanup (SkillHub cache: %s)',
+    (skillHubDirectory) => {
+      const env = { PATH: '/usr/bin' };
+      const [component, options] = tuiAgentsWorkerSpec({
+        pluginRegistry: createPluginRegistry<CLIAgentPluginProvider>(),
+        executable: '/w/tui-agents.mjs',
+        env,
+        dependencies: {} as TuiAgentsWorkerSpecInput['dependencies'],
+        intentsFilePath: '/data/tui-intents.json',
+        skillHubDirectory,
+      });
+      expect(component.id).toBe('tui-agents');
+      expect(options.name).toBe('tui-agents');
+      expect(options.env).toBe(env);
+      expect(component.requirements).toHaveProperty('userEnv');
+      expect(options.supervision).toBeUndefined();
+      expect(component.configSchema.parse(options.config)).toEqual({
+        intentsFilePath: '/data/tui-intents.json',
+        ...(skillHubDirectory && { skillHubDirectory }),
+        lifecycle: { session: { kind: 'always' } },
+      });
+    }
+  );
 });

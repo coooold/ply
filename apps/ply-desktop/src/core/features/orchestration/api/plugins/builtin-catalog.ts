@@ -6,7 +6,7 @@ import { simpleManualAcceptanceManifest } from '../../plugins/builtin/manual-acc
 import { milestoneGateManifest } from '../../plugins/builtin/milestone-gate/manifest';
 import { repoIntegrateManifest } from '../../plugins/builtin/repo-integrate/manifest';
 import { simpleRepoTaskManifest } from '../../plugins/builtin/repo-task/manifest';
-import { requirementAnalysisManifest } from '../../plugins/builtin/requirements/manifest';
+import { requirementQualityManifest } from '../../plugins/builtin/requirements/manifest';
 import { technicalDesignManifest } from '../../plugins/builtin/technical-design/manifest';
 import { testDesignManifest } from '../../plugins/builtin/test-design/manifest';
 import { describeNodePlugin, type PluginDescriptor } from './protocol';
@@ -14,7 +14,7 @@ import { describeNodePlugin, type PluginDescriptor } from './protocol';
 /** Metadata only: importing the catalog does not import plugin handlers. */
 export const builtinPluginDescriptors: readonly PluginDescriptor[] = Object.freeze(
   [
-    requirementAnalysisManifest,
+    requirementQualityManifest,
     technicalDesignManifest,
     testDesignManifest,
     developmentPlanManifest,

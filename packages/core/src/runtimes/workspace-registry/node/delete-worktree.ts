@@ -11,6 +11,7 @@ export type DeleteWorktreeExecution = {
   deleteBranch: boolean;
   /** Fallback branch name when the worktree is already gone from disk. */
   branchHint: string | null;
+  expectedBranch?: string;
 };
 
 /**
@@ -46,9 +47,16 @@ export async function executeDeleteWorktree(
     return { status: 'failed', class: 'terminal', message: safe.error.message };
   }
 
-  const branch = execution.deleteBranch
-    ? ((await currentBranch(execution.git, execution.worktreePath)) ?? execution.branchHint)
-    : null;
+  if (execution.expectedBranch !== undefined) {
+    try {
+      if (execution.expectedBranch.startsWith('-') || execution.expectedBranch.startsWith('refs/'))
+        throw new Error('Expected an unqualified local branch name.');
+      await exec.exec(['check-ref-format', 'refs/heads/' + execution.expectedBranch]);
+    } catch {
+      return { status: 'failed', class: 'terminal', message: 'Invalid expected local branch.' };
+    }
+  }
+  let branch = execution.deleteBranch ? (execution.expectedBranch ?? execution.branchHint) : null;
 
   // The writer lock (spec: git concurrency model): removal mutates this worktree's
   // checkout, so probes of it wait rather than observing a half-removed tree.
@@ -56,6 +64,18 @@ export async function executeDeleteWorktree(
     execution.worktreePath,
     async (): Promise<DeleteWorktreeExecutionResult | null> => {
       if (await pathExists(execution.worktreePath)) {
+        const checkedOut =
+          execution.deleteBranch || execution.expectedBranch !== undefined
+            ? await currentBranch(execution.git, execution.worktreePath)
+            : null;
+        if (execution.expectedBranch !== undefined && checkedOut !== execution.expectedBranch)
+          return {
+            status: 'failed',
+            class: 'terminal',
+            message: 'Worktree no longer checks out the expected branch.',
+          };
+        if (execution.deleteBranch && execution.expectedBranch === undefined && checkedOut)
+          branch = checkedOut;
         try {
           await exec.exec(['worktree', 'remove', '--force', execution.worktreePath]);
         } catch (error) {
@@ -75,7 +95,7 @@ export async function executeDeleteWorktree(
 
   if (branch) {
     try {
-      await exec.exec(['branch', '-D', branch]);
+      await exec.exec(['branch', '-D', '--', branch]);
     } catch (error) {
       // A branch that is already gone satisfies the request. Git says so on stderr; the
       // error's message is redacted and truncated for sharing.

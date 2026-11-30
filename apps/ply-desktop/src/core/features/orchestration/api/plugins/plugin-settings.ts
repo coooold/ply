@@ -62,7 +62,22 @@ export function configureTemplatePlugins(
           )
         )
       : resolvedSettings(manifest, overrides[node.type]);
-    return { ...node, config: mergePluginSettings(node.config, values) };
+    const config = mergePluginSettings(node.config, values);
+    // A blank requirement gate means "use defaults". Snapshot those defaults at intake
+    // so later changes cannot alter the rules used to review or sign this workflow.
+    const gateDefault =
+      !previous && manifest.type === 'ply.requirements'
+        ? manifest.settings?.find(({ key }) => key === 'qualityGate')?.defaultValue
+        : undefined;
+    if (
+      gateDefault &&
+      isConfigObject(config) &&
+      typeof config.qualityGate === 'string' &&
+      !config.qualityGate.trim()
+    ) {
+      return { ...node, config: { ...config, qualityGate: gateDefault } };
+    }
+    return { ...node, config };
   });
   // Full workflows may only materialize the remaining nodes after signing off the plan.
   const developmentPluginSettings = previous

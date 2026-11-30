@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import type * as NodeCrypto from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deferred } from '@ply/shared/testing';
@@ -6,6 +7,18 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { PluginError, type AttemptContext } from '../../api/plugins/protocol';
 import type { HostRequest } from '../engine/engine';
 import { createWorkbenchJobs } from './jobs';
+
+const hashCalls = vi.hoisted(() => vi.fn());
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeCrypto>();
+  return {
+    ...actual,
+    createHash(...args: Parameters<typeof actual.createHash>) {
+      hashCalls(...args);
+      return actual.createHash(...args);
+    },
+  };
+});
 
 const dirs: string[] = [];
 async function directory() {
@@ -36,6 +49,146 @@ function request(key = 'dispatch'): HostRequest {
     read: async () => null,
   };
 }
+
+function qualityRequest(markdown = '验收正文不应该复制到作业账本') {
+  const verified = {
+    service: 'authoring.draft',
+    serviceMajor: 1,
+    jobIdentity: 'quality-ordinal' as const,
+    request: {
+      kind: 'requirement.doc',
+      inputs: {},
+      requirementQualityReview: { markdown, rules: ['仅由持久操作记录存储规则'] },
+    },
+  };
+  return {
+    ...request('requirements-quality-review-1'),
+    ...verified,
+    readOperation: async () => structuredClone(verified),
+  };
+}
+
+it('验收用轮次索引，无散列或原稿副本；重启时按已持久的原值拒绝换稿', async () => {
+  const dir = await directory();
+  const run = vi.fn(async () => ({ kind: 'draft', value: { summary: '摘要' } }));
+  const input = qualityRequest();
+  const first = createWorkbenchJobs({ directory: dir, run });
+  hashCalls.mockClear();
+  const started = await first.start(input);
+  expect(started.id).toBe('quality-1');
+  await vi.waitFor(async () =>
+    expect(await first.readJob(input.context, started.id)).toMatchObject({
+      id: started.id,
+      value: { kind: 'draft', value: { summary: '摘要' } },
+    })
+  );
+
+  const files = await readdir(dir, { recursive: true });
+  const row = files.find((path) => path.endsWith('quality-1.json'));
+  if (!row) throw new Error('expected a quality job record');
+  const ledger = await readFile(join(dir, row), 'utf8');
+  expect(row).toMatch(/^quality\//u);
+  expect(JSON.parse(ledger)).toMatchObject({
+    version: 2,
+    key: input.key,
+    service: input.service,
+    status: 'completed',
+  });
+  for (const value of ['fingerprint', 'requirementQualityReview', '正文不应该', '存储规则'])
+    expect(ledger).not.toContain(value);
+
+  const restarted = createWorkbenchJobs({ directory: dir, run });
+  const review = input.request.requirementQualityReview;
+  const normalized = {
+    requirementQualityReview: { rules: review.rules, markdown: review.markdown },
+    inputs: input.request.inputs,
+    kind: input.request.kind,
+  };
+  await expect(restarted.recover({ ...input, request: normalized })).resolves.toEqual(started);
+  for (const replacement of [{ markdown: '被替换的正文' }, { rules: ['替换门禁'] }]) {
+    await expect(
+      restarted.recover({
+        ...input,
+        request: {
+          ...input.request,
+          requirementQualityReview: { ...review, ...replacement },
+        },
+      })
+    ).rejects.toMatchObject({ code: 'SCOPE_DENIED' });
+  }
+  await expect(restarted.start({ ...input, readOperation: undefined })).rejects.toMatchObject({
+    code: 'SCOPE_DENIED',
+  });
+  await expect(
+    restarted.readJob({ ...input.context, nodeId: 'other-node' }, started.id)
+  ).rejects.toMatchObject({ code: 'SCOPE_DENIED' });
+  await expect(restarted.cancel(input.context, [started.id])).resolves.toBeUndefined();
+  expect(hashCalls).not.toHaveBeenCalled();
+  expect(run).toHaveBeenCalledOnce();
+  await expect(restarted.readRecords(input.context)).resolves.toMatchObject([
+    { version: 2, key: input.key, status: 'cancelled' },
+  ]);
+});
+
+it('相同验收轮次只在本轮上下文内运行和停止，路径不会采纳操作键或尝试标识中的分隔符', async () => {
+  const first = qualityRequest('第一稿');
+  const second = {
+    ...qualityRequest('第二稿'),
+    context: { ...first.context, requirementId: 'other', attemptId: '../另一个工作流' },
+  };
+  const blocked = deferred();
+  const signals = new Map<string, AbortSignal>();
+  const dir = await directory();
+  const jobs = createWorkbenchJobs({
+    directory: dir,
+    run: async ({ request: input, signal }) => {
+      signals.set(input.context.requirementId, signal);
+      await blocked.promise;
+      return { kind: 'draft', value: { summary: '摘要' } };
+    },
+  });
+  hashCalls.mockClear();
+  const [a, b] = await Promise.all([jobs.start(first), jobs.start(second)]);
+  expect(a.id).toBe(b.id);
+  const cancelling = jobs.cancel(second.context, [], [second]);
+  await vi.waitFor(() => expect(signals.get('other')?.aborted).toBe(true));
+  expect(signals.get(first.context.requirementId)?.aborted).toBe(false);
+  blocked.resolve();
+  await cancelling;
+  await vi.waitFor(async () =>
+    expect(await jobs.readJob(first.context, a.id)).toMatchObject({ id: a.id })
+  );
+  await expect(jobs.readJob(second.context, b.id)).resolves.toBeUndefined();
+  await expect(
+    jobs.start({ ...first, key: 'requirements-quality-review-../另一轮' })
+  ).rejects.toMatchObject({ code: 'SCOPE_DENIED' });
+  expect(await readdir(dir)).toEqual(['quality']);
+  expect(hashCalls).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('未知的 %s 版验收不会在重启后重发', async (marked) => {
+  const dir = await directory();
+  const input = {
+    ...qualityRequest(),
+    jobIdentity: marked ? ('quality-ordinal' as const) : undefined,
+  };
+  const onSettled = vi.fn();
+  const run = vi.fn(async () => {
+    throw new PluginError('DISPATCH_UNKNOWN', '投递确认丢失');
+  });
+  const before = createWorkbenchJobs({ directory: dir, run, onSettled });
+  const { id } = await before.start(input);
+  expect(id).toMatch(marked ? /^quality-1$/u : /^[0-9a-f]{64}$/u);
+  await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+  const restarted = createWorkbenchJobs({ directory: dir, run });
+  await expect(restarted.recover(input)).resolves.toBeNull();
+  await expect(restarted.start(input)).rejects.toMatchObject({ code: 'DISPATCH_UNKNOWN' });
+  await expect(restarted.readJob(input.context, id)).resolves.toBeUndefined();
+  await expect(restarted.cancel(input.context, [], [input])).rejects.toMatchObject({
+    code: 'RECONCILIATION_REQUIRED',
+  });
+  expect(run).toHaveBeenCalledOnce();
+});
 
 it('持久化操作键并在重启时补读同一个作业；相同键不同参数拒绝', async () => {
   const dir = await directory();

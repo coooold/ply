@@ -553,27 +553,36 @@ export class WorkspaceRegistryRuntime {
       return this.workspaceClaims.runExclusive(input.workspaceId, async () => {
         const current = this.store.get(input.workspaceId);
         if (!current) return ok(undefined);
-        const teardownFailure = await this.deactivateForRemoval(current);
-        if (teardownFailure) return err(teardownFailure);
-        if (await isDirectory(current.path)) {
-          // Structural: the artifact remains but no repository can prune it — an
-          // identical retry cannot converge without user intervention.
-          return err(
-            await this.recordRemovalFailure(input.workspaceId, {
-              stage: 'remove',
-              class: 'terminal',
-              message: `Cannot resolve the owning repository of '${current.path}'`,
-            })
-          );
+        if (input.expectedBranch === undefined) {
+          const teardownFailure = await this.deactivateForRemoval(current);
+          if (teardownFailure) return err(teardownFailure);
+          // Artifact already gone and no branch to verify: just unregister.
+          if (!(await isDirectory(current.path)))
+            return await this.removeWorkspace({ workspaceId: input.workspaceId });
         }
-        // Artifact already gone and no repository left to prune: just unregister.
-        return await this.removeWorkspace({ workspaceId: input.workspaceId });
+        // Without the owning repository we cannot remove surviving files or verify strict deletion.
+        return err(
+          await this.recordRemovalFailure(input.workspaceId, {
+            stage: 'remove',
+            class: 'terminal',
+            message: `Cannot resolve the owning repository of '${current.path}'`,
+          })
+        );
       });
     }
 
     return this.workspaceClaims.runExclusive(input.workspaceId, async () => {
       const current = this.store.get(input.workspaceId);
       if (!current) return ok(undefined);
+      if (input.expectedBranch !== undefined && input.expectedBranch !== current.creation?.branch) {
+        return err(
+          await this.recordRemovalFailure(input.workspaceId, {
+            stage: 'remove',
+            class: 'terminal',
+            message: 'The expected branch does not match the worktree creation record.',
+          })
+        );
+      }
       const teardownFailure = await this.deactivateForRemoval(current);
       if (teardownFailure) return err(teardownFailure);
       const result = await executeDeleteWorktree({
@@ -582,6 +591,7 @@ export class WorkspaceRegistryRuntime {
         worktreePath: current.path,
         deleteBranch: input.deleteBranch,
         branchHint: current.git?.branch ?? current.creation?.branch ?? null,
+        expectedBranch: input.expectedBranch,
       });
       if (result.status === 'failed') {
         return err(

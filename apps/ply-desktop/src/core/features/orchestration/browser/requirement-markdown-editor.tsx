@@ -1,3 +1,4 @@
+import { fieldFocusHighlight } from '@ply/ui/styles/recipes/input';
 import { Extension, type Editor, type JSONContent } from '@tiptap/core';
 import { TableKit } from '@tiptap/extension-table';
 import { Markdown } from '@tiptap/markdown';
@@ -344,7 +345,8 @@ export function RequirementMarkdownEditor({
     shouldRerenderOnTransaction: false,
     editorProps: {
       attributes: {
-        class: 'requirement-markdown-content',
+        class: `requirement-markdown-content rounded-md p-3 ${fieldFocusHighlight}`,
+        tabindex: '0',
         role: 'textbox',
         'aria-label': 'Markdown 正文',
         'aria-multiline': 'true',

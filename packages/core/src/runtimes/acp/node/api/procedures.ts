@@ -28,14 +28,17 @@ export type SessionDescriptorInput = AcpStartInputWire;
 
 export function createAcpProcedures(runtime: AcpRuntime) {
   return {
-    attach(input: SessionDescriptorInput): ReturnType<AcpRuntime['attachSession']> {
-      return runtime.attachSession(input);
+    attach(
+      input: SessionDescriptorInput & { skillHubContext?: string | null }
+    ): ReturnType<AcpRuntime['attachSession']> {
+      const { skillHubContext, ...descriptor } = input;
+      return runtime.attachSession(descriptor, skillHubContext);
     },
     startSession(
-      input: SessionDescriptorInput & { mode: AcpSessionStartMode }
+      input: SessionDescriptorInput & { mode: AcpSessionStartMode; skillHubContext?: string | null }
     ): ReturnType<AcpRuntime['startSession']> {
-      const { mode, ...descriptor } = input;
-      return runtime.startSession(descriptor, mode);
+      const { mode, skillHubContext, ...descriptor } = input;
+      return runtime.startSession(descriptor, mode, skillHubContext);
     },
     terminate(input: { conversationId: string }): Promise<Result<void, AcpTerminateError>> {
       return runtime.terminateSession(input.conversationId);
@@ -45,12 +48,14 @@ export function createAcpProcedures(runtime: AcpRuntime) {
       promptId: string;
       prompt: PromptInput;
       placement?: PromptPlacement;
+      skillHubContext?: string | null;
     }): Promise<Result<{ queued: boolean }, AcpSendPromptError>> {
       return runtime.sendPrompt(
         input.conversationId,
         input.prompt,
         input.placement,
-        input.promptId
+        input.promptId,
+        input.skillHubContext
       );
     },
     editQueuedPrompt(input: {

@@ -19,6 +19,8 @@ export interface TuiAgentsRuntimeDeps {
   spawner: PtySpawner;
   /** Returns a session's Git credential channel to the desktop once no session holds it. */
   releaseGitCredentialChannel?: ReleaseGitCredentialChannel;
+  /** Host-provided, validated reference text for SessionStart hooks. */
+  getSkillHubContext?(providerId: string): string | undefined | Promise<string | undefined>;
   intents: SessionIntentStore;
   /** Lifecycle reports into the conversation index (spec §3.3); defaults to a no-op. */
   conversationReports?: ConversationLifecycleReporter;

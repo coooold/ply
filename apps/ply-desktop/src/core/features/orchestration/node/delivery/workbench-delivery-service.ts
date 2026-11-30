@@ -1,5 +1,8 @@
 import { KeyedMutex } from '@ply/shared/concurrency';
+import { eq } from 'drizzle-orm';
+import { createDesktopProjectSettingsAuthority } from '@core/features/projects/node/settings/durable-project-settings';
 import type { AppDb } from '@core/services/app-db/node/db';
+import { projects, workbenchProjects } from '@core/services/app-db/node/schema';
 import { PluginError, sameRef, type Json, type Ref } from '../../api/plugins/protocol';
 import {
   archiveSchema,
@@ -14,7 +17,7 @@ import {
   type WorkflowState,
 } from '../../api/workflow-state';
 import type { HostRequest } from '../engine/engine';
-import type { LoadWorkbenchProject } from '../workbench-bindings';
+import { workbenchBranchConflicts, type LoadWorkbenchProject } from '../workbench-bindings';
 import {
   createWorkbenchRepository,
   type WorkbenchProject,
@@ -34,6 +37,7 @@ import {
   hasAncestor,
   localBranchRef,
   refCommit,
+  registeredWorktrees,
 } from './git-retention';
 import type { WorkbenchRollbackActivity } from './workbench-rollback-service';
 
@@ -90,6 +94,36 @@ function latestBranchCandidates(state: WorkflowState): Map<string, CandidateComm
   return latest;
 }
 
+/** Only nodes that can materialize the integration branch prove its ownership. */
+function signedBranchCommits(state: WorkflowState): Map<string, Set<string>> {
+  const gate =
+    state.template.workflow === 'simple' ? 'ply.manual-acceptance' : 'ply.milestone-gate';
+  const nodes = new Set(
+    state.template.nodes.filter(({ type }) => type === gate).map(({ id }) => id)
+  );
+  const deliveries = new Map(state.deliveries.map((delivery) => [delivery.id, delivery]));
+  const commits = new Map<string, Set<string>>();
+  for (const decision of state.decisions) {
+    const delivery = deliveries.get(decision.deliveryId);
+    if (
+      decision.kind !== 'accepted' ||
+      delivery?.check !== 'pass' ||
+      decision.nodeId !== delivery.nodeId ||
+      !nodes.has(delivery.nodeId) ||
+      !decision.candidate ||
+      !delivery.candidate ||
+      !sameRef(decision.candidate, delivery.candidate)
+    )
+      continue;
+    for (const candidate of candidateFor(state, delivery)) {
+      const repoCommits = commits.get(candidate.repositoryId) ?? new Set<string>();
+      repoCommits.add(candidate.commit);
+      commits.set(candidate.repositoryId, repoCommits);
+    }
+  }
+  return commits;
+}
+
 function candidateMatches(a: readonly CandidateCommit[], b: readonly CandidateCommit[]): boolean {
   if (a.length !== b.length) return false;
   const map = new Map(a.map((item) => [item.repositoryId, item.commit]));
@@ -102,6 +136,7 @@ function candidateMatches(a: readonly CandidateCommit[], b: readonly CandidateCo
 
 export function createWorkbenchDeliveryService(db: AppDb, loadProject: LoadWorkbenchProject) {
   const repo = createWorkbenchRepository<WorkflowState>(db);
+  const settings = createDesktopProjectSettingsAuthority(db);
   const lanes = new KeyedMutex();
   function requireWorkflow(id: string): ActiveRequirement {
     const record = repo.get(id);
@@ -184,6 +219,75 @@ export function createWorkbenchDeliveryService(db: AppDb, loadProject: LoadWorkb
           commit: candidate.commit,
           ...(accepted && { replaceAccepted: true }),
         });
+      }
+    });
+  }
+
+  /** Remove only owned local delivery refs, leaving historical and remote refs untouched. */
+  async function deleteIntegrationBranches(requirementId: string): Promise<void> {
+    await lanes.runExclusive(requirementId, async () => {
+      const record = requireWorkflow(requirementId);
+      const signed = signedBranchCommits(record.state);
+      const candidates = [];
+      for (const binding of record.projects) {
+        const commits = signed.get(binding.repositoryId);
+        if (!commits?.size) continue;
+        const project = await resolveProject(binding);
+        const git = deliveryGit(project.repositoryPath);
+        const ref = await localBranchRef(git, binding.integrationBranch);
+        const current = await refCommit(git, ref);
+        if (current === undefined) continue;
+
+        const projectSettings = await settings.read(binding.projectId);
+        if (!projectSettings.success) throw new Error('无法核对项目默认分支，未删除。');
+        const base = db
+          .select({ ref: projects.baseRef })
+          .from(projects)
+          .where(eq(projects.id, binding.projectId))
+          .get()?.ref;
+        const configured = projectSettings.data.gitIdentity.stored.defaultBranch?.branch;
+        const otherBindings = db
+          .select()
+          .from(workbenchProjects)
+          .where(eq(workbenchProjects.repositoryId, binding.repositoryId))
+          .all();
+        const refs = await git.exec(['for-each-ref', '--format=%(symref)', 'refs/remotes/']);
+        const remoteDefaultNameMatches = refs.stdout
+          .split('\n')
+          .some(
+            (name) =>
+              name.startsWith('refs/remotes/') &&
+              name.slice('refs/remotes/'.length).endsWith('/' + binding.integrationBranch)
+          );
+        const protectsBranch = (branch: string | null | undefined) =>
+          !!branch &&
+          workbenchBranchConflicts(
+            binding.integrationBranch,
+            branch.replace(/^refs\/heads\//u, '')
+          );
+        if (
+          !commits.has(current) ||
+          current === binding.baselineCommit ||
+          !(await hasAncestor(git, binding.baselineCommit, current)) ||
+          protectsBranch(binding.targetBranch) ||
+          protectsBranch(configured) ||
+          protectsBranch(base) ||
+          remoteDefaultNameMatches ||
+          otherBindings.some(
+            ({ requirementId: owner, integrationBranch, targetBranch }) =>
+              protectsBranch(targetBranch) ||
+              (owner !== requirementId && protectsBranch(integrationBranch))
+          ) ||
+          (await registeredWorktrees(git)).some((tree) => tree.branch === ref)
+        ) {
+          throw new Error(`集成交付分支 ${binding.integrationBranch} 已更改或正在使用，未删除。`);
+        }
+        candidates.push({ git, ref, current });
+      }
+      for (const { git, ref, current } of candidates) {
+        if ((await registeredWorktrees(git)).some((tree) => tree.branch === ref))
+          throw new Error('集成交付分支已在其他工作树检出，未删除。');
+        await git.exec(['update-ref', '--no-deref', '-d', ref, current]);
       }
     });
   }
@@ -310,5 +414,5 @@ export function createWorkbenchDeliveryService(db: AppDb, loadProject: LoadWorkb
     });
   }
 
-  return { inspect, reconcileMilestones, exportArchive };
+  return { inspect, reconcileMilestones, deleteIntegrationBranches, exportArchive };
 }

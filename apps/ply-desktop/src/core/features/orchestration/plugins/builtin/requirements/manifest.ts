@@ -1,3 +1,4 @@
+import { defaultRequirementQualityGate } from '../../../api/plugins/requirement-quality-defaults';
 import { defineBuiltinNode } from '../_shared/define-builtin-node';
 import { documentWritingSettings } from '../_shared/document-settings';
 import { inputBrief, port } from '../_shared/ports';
@@ -17,6 +18,11 @@ export const requirementsManifest = defineBuiltinNode('requirements', '需求分
 });
 
 export const REQUIREMENT_ANALYSIS_VERSION = '2.0.0';
+export const REQUIREMENT_QUALITY_VERSION = '3.0.0';
+
+export function isModernRequirementAnalysisVersion(version: string): boolean {
+  return version === REQUIREMENT_ANALYSIS_VERSION || version === REQUIREMENT_QUALITY_VERSION;
+}
 export const requirementAnalysisHarness = `# 需求分析 Harness
 
 ## 工作方法
@@ -101,4 +107,20 @@ export const requirementAnalysisManifest = {
     ],
   }),
   revisionOutput: 'document',
+};
+
+export const requirementQualityManifest = {
+  ...requirementAnalysisManifest,
+  version: REQUIREMENT_QUALITY_VERSION,
+  settings: [
+    ...(requirementAnalysisManifest.settings ?? []),
+    {
+      key: 'qualityGate',
+      label: '需求质量门禁',
+      description:
+        '每行一条规则，最多 20 条，每条最多 500 字。全部通过才可签收，留空使用默认规则。修改仅对新建流程生效。',
+      defaultValue: defaultRequirementQualityGate,
+    },
+  ],
+  outputs: [...requirementAnalysisManifest.outputs, port('quality', 'ply.requirements.quality')],
 };

@@ -27,6 +27,7 @@ import { userShellEnvContract } from '#services/shell-env/api';
 
 export const acpComponentConfigSchema = z.object({
   intentsFilePath: z.string().min(1).optional(),
+  skillHubDirectory: z.string().min(1).optional(),
   lifecycle: z
     .object({
       session: idlePolicyConfigSchema.optional(),
@@ -93,6 +94,7 @@ export function createAcpComponent(options: CreateAcpComponentOptions) {
           logger: runtimeLogger,
         }),
         lifecycle: config.lifecycle,
+        skillHubDirectory: config.skillHubDirectory,
         logger: runtimeLogger,
       } satisfies AcpRuntimeDeps);
       void acp.reconcile();

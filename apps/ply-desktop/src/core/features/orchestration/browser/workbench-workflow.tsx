@@ -2,7 +2,7 @@ import { EmptyState } from '@ply/ui/react/components';
 import { Button, Checkbox, Spinner, Tabs } from '@ply/ui/react/primitives';
 import { replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   getProjectStore,
   projectData,
@@ -36,7 +36,10 @@ import {
   type WorkflowDelivery,
   type WorkflowState,
 } from '../api/workflow-state';
-import { REQUIREMENT_ANALYSIS_VERSION } from '../plugins/builtin/requirements/manifest';
+import {
+  isModernRequirementAnalysisVersion,
+  REQUIREMENT_QUALITY_VERSION,
+} from '../plugins/builtin/requirements/manifest';
 import { useRequirementAnalysisProgress } from './use-requirement-analysis-progress';
 import type {
   RequirementDraftSave,
@@ -58,6 +61,7 @@ import { WorkbenchFlowDiagram, type WorkflowDiagramNode } from './workbench-flow
 import { WorkbenchForm } from './workbench-form';
 import { WorkbenchAttemptHistory } from './workbench-history';
 import { WorkbenchField, WorkbenchTextarea } from './workbench-plan-editor';
+import { WorkbenchRequirementAcceptanceResult } from './workbench-requirement-acceptance-result';
 import {
   WorkbenchRequirementAnalysis,
   WorkbenchRequirementDraft,
@@ -110,7 +114,10 @@ function nodeTitle(node: TemplateNode, projected?: string) {
 }
 
 const isRequirementAnalysisNode = (node: TemplateNode) =>
-  node.type === 'ply.requirements' && node.version === REQUIREMENT_ANALYSIS_VERSION;
+  node.type === 'ply.requirements' && isModernRequirementAnalysisVersion(node.version);
+
+const isQualityRequirementNode = (node: TemplateNode) =>
+  node.type === 'ply.requirements' && node.version === REQUIREMENT_QUALITY_VERSION;
 
 const decisionItem = (delivery: WorkflowDelivery): DecisionItems[number] => ({
   nodeId: delivery.nodeId,
@@ -177,19 +184,35 @@ function diagramNodeStatus(
   )
     return view('待重新核对', 'warning');
   const analysis = isRequirementAnalysisNode(node);
-  if (analysis && attempt?.status === 'waiting' && attempt.waiting?.request.kind === 'form') {
+  const quality = isQualityRequirementNode(node);
+  if (quality && !attempt && canStart) return view('待分析', 'active');
+  if (quality && attempt?.status === 'running') return view('处理中', 'active');
+  if (analysis && attempt?.status === 'waiting' && attempt.waiting) {
     const checkpoint = requirementAnalysisCheckpointSchema.safeParse(
       artifacts.get(refKey(attempt.waiting.checkpoint))?.value
     ).data;
-    if (checkpointFailure(attempt, checkpoint)) return view('草稿生成失败', 'error');
+    if (quality && checkpoint?.qualityReviewPending) return view('验收中', 'active');
+    if (attempt.waiting.request.kind === 'form') {
+      if (checkpointFailure(attempt, checkpoint)) return view('草稿生成失败', 'error');
+      if (quality && checkpoint?.qualityError) return view('验收失败', 'error');
+      if (quality && checkpoint?.qualityReview) {
+        return checkpoint.qualityReview.result.checks.every((check) => check.passed)
+          ? view('待签收', 'active')
+          : view('待完善', 'warning');
+      }
+      if (quality && checkpoint?.clarificationQuestions?.length) return view('待澄清', 'active');
+      if (quality && checkpoint?.suggestion) return view('已输出', 'active');
+    } else if (quality) {
+      return view(checkpoint?.suggestion ? '澄清中' : '分析中', 'active');
+    }
   }
   const status = nodeStatus(state, node.id, canStart);
   switch (status) {
     case '已签收':
-      return view(analysis ? '已验收' : status, 'success');
+      return view(analysis && !quality ? '已验收' : status, 'success');
     case '交付已验证':
       return actions?.accept
-        ? view(analysis ? '待验收' : '待签收', 'active')
+        ? view(analysis && !quality ? '待验收' : '待签收', 'active')
         : view(status, 'success');
     case '执行失败':
       return view(status, 'error');
@@ -258,6 +281,8 @@ function NodeCard({
   selectedForBatch,
   selectForBatch,
   nested,
+  controlsHost,
+  onQualitySigned,
 }: {
   node: TemplateNode;
   detail: DetailWithWorkflow;
@@ -273,6 +298,8 @@ function NodeCard({
   selectedForBatch: boolean;
   selectForBatch: (deliveryId: string, value: boolean) => void;
   nested: boolean;
+  controlsHost: HTMLDivElement | null;
+  onQualitySigned: () => void;
 }) {
   const queries = useQueryClient();
   const { state } = detail;
@@ -320,6 +347,7 @@ function NodeCard({
         ref.schemaVersion === request.schema.schemaVersion
     );
   const isRequirementAnalysis = isRequirementAnalysisNode(node);
+  const isQualityRequirement = isQualityRequirementNode(node);
   const terminalAnalysis = isRequirementAnalysis && attempt?.status === 'failed';
   const checkpointValue = waiting
     ? artifacts.get(refKey(waiting.checkpoint))?.value
@@ -365,46 +393,79 @@ function NodeCard({
   const analysisJob = isRequirementAnalysis && request?.kind === 'job' ? request : undefined;
   const pendingFormValue =
     attempt?.pendingEvent?.kind === 'form' ? attempt.pendingEvent.value : undefined;
-  const analysisSaving =
-    analysisForm &&
-    attempt?.status === 'running' &&
+  const pendingFormKind =
     pendingFormValue !== null &&
     typeof pendingFormValue === 'object' &&
-    !Array.isArray(pendingFormValue) &&
-    pendingFormValue.kind === 'save';
+    !Array.isArray(pendingFormValue)
+      ? pendingFormValue.kind
+      : undefined;
+  const analysisSaving =
+    analysisForm && attempt?.status === 'running' && pendingFormKind === 'save';
+  const pendingStop =
+    analysisJob &&
+    attempt?.pendingEvent?.kind === 'job' &&
+    attempt.pendingEvent.id === analysisJob.id
+      ? authoringResultSchema.safeParse(attempt.pendingEvent.value).data
+      : undefined;
+  const analysisStopping =
+    !!analysisJob &&
+    (attempt?.status === 'cancelling' ||
+      (pendingStop?.kind === 'runner-error' &&
+        (pendingStop.code === REQUIREMENT_ANALYSIS_INTERRUPTED ||
+          pendingStop.code === REQUIREMENT_ANALYSIS_FINISHED)));
   const analysisRunning =
     isRequirementAnalysis &&
+    !analysisStopping &&
     ((attempt?.status === 'running' && !analysisSaving) ||
       (!!analysisJob && attempt?.status === 'waiting'));
-  const analysisStopping = !!analysisJob && attempt?.status === 'cancelling';
+  const qualityReviewRunning =
+    isQualityRequirement &&
+    (analysisRunning || analysisStopping) &&
+    (analysis?.qualityReviewPending === true || pendingFormKind === 'review-quality');
   const liveProgress = useRequirementAnalysisProgress(
     detail.id,
-    analysisRunning && analysisJob ? attempt?.id : undefined,
-    analysisRunning ? analysisJob?.id : undefined,
+    analysisJob && (analysisRunning || analysisStopping) ? attempt?.id : undefined,
+    analysisRunning || analysisStopping ? analysisJob?.id : undefined,
     detail.requirementAnalysisProgress
   );
   const analysisEditable =
     analysisForm && (!!actions?.resume || analysisSaving) && detail.status !== 'archived';
   const analysisBusy = analysisRunning || analysisStopping;
-  const showAnalysisEditor =
-    analysisBusy || analysisEditable || (terminalAnalysis && (!selected || !!analysisDraft));
+  const lastAnalysisJob =
+    isRequirementAnalysis && !analysisBusy && attempt
+      ? authoringResultSchema.safeParse(
+          [...attempt.consumedEvents].reverse().find((event) => event.kind === 'job')?.value
+        ).data
+      : undefined;
+  const qualityReviewStatus =
+    liveProgress?.phase === 'validating' ? '正在校验验收结果…' : 'Agent 验收中…';
+  let analysisActivity: string | undefined;
+  if (analysisStopping) analysisActivity = '正在停止本轮分析…';
+  else if (qualityReviewRunning) analysisActivity = qualityReviewStatus;
+  else if (analysisRunning) analysisActivity = liveProgress?.activity ?? '正在生成需求文档…';
+  else if (isRequirementAnalysis) {
+    if (attempt?.status === 'cancelled') analysisActivity = '本轮分析已停止。';
+    else if (attempt?.status === 'paused') analysisActivity = '本轮分析已暂停，等待核对。';
+    else if (lastAnalysisJob?.kind === 'runner-error') {
+      if (
+        lastAnalysisJob.code === REQUIREMENT_ANALYSIS_INTERRUPTED &&
+        lastAnalysisJob.message === analysis?.draftError
+      ) {
+        analysisActivity = lastAnalysisJob.message;
+      } else if (
+        lastAnalysisJob.code === REQUIREMENT_ANALYSIS_FINISHED &&
+        analysis?.clarificationEnded
+      ) {
+        analysisActivity = '本轮澄清已结束。';
+      }
+    }
+  }
 
   function controlAnalysis(kind: 'interrupt-requirement-analysis' | 'finish-requirement-analysis') {
     if (busy || !analysisRunning || !attempt || !analysisJob) return;
     void execute({ kind, nodeId: node.id, attemptId: attempt.id, requestId: analysisJob.id });
   }
 
-  // Do not list analysis history, but preserve exact upstream document links from other stages.
-  const shownDeliveries = isRequirementAnalysis
-    ? deliveries.filter(
-        (delivery) =>
-          delivery.id === selected?.id ||
-          (requestedDocumentId &&
-            Object.values(delivery.outputs)
-              .flat()
-              .some((ref) => documents.anchorId(delivery.id, ref) === requestedDocumentId))
-      )
-    : deliveries;
   const analysisInFlight =
     isRequirementAnalysis &&
     (attempt?.status === 'running' ||
@@ -423,6 +484,26 @@ function NodeCard({
     (isRequirementAnalysis
       ? !!actions?.accept && !analysisInFlight
       : !!(actions?.accept || actions?.return));
+  const canStartAnalysis = isRequirementAnalysis && !!actions?.start && !selected;
+  const showAnalysisEditor =
+    canStartAnalysis ||
+    retryAnalysis ||
+    analysisBusy ||
+    !!analysisActivity ||
+    analysisEditable ||
+    (terminalAnalysis && (!selected || !!analysisDraft));
+  // Do not show the previous delivery beneath an active draft or treat its review as
+  // current. Explicit links from downstream stages can still open an exact version.
+  const shownDeliveries = isRequirementAnalysis
+    ? deliveries.filter(
+        (delivery) =>
+          (delivery.id === selected?.id && (!isQualityRequirement || !showAnalysisEditor)) ||
+          (requestedDocumentId &&
+            Object.values(delivery.outputs)
+              .flat()
+              .some((ref) => documents.anchorId(delivery.id, ref) === requestedDocumentId))
+      )
+    : deliveries;
   const actual =
     node.type === 'ply.archive' && request?.kind === 'form'
       ? refSchema.safeParse(checkpoint?.actual).data
@@ -525,14 +606,33 @@ function NodeCard({
 
   async function decide(decision: Decide['decision']) {
     if (!selected) return;
-    if (await execute({ kind: 'decide', decision, items: [decisionItem(selected)], note }))
+    if (await execute({ kind: 'decide', decision, items: [decisionItem(selected)], note })) {
       setNote('');
+    }
+  }
+
+  async function submitAnalysis(value: Json, requestId?: string) {
+    const submitted = await submit(value, requestId);
+    if (
+      submitted &&
+      value !== null &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      value.kind === 'sign-quality'
+    ) {
+      onQualitySigned();
+    }
+    return submitted;
   }
 
   const title = titleById(node.id);
   const dependencies = workflowDependencies(node);
   const analysisStatus =
-    isRequirementAnalysis && actions?.accept && showDecision ? '待验收' : undefined;
+    isRequirementAnalysis && actions?.accept && showDecision
+      ? isQualityRequirement
+        ? '待签收'
+        : '待验收'
+      : undefined;
   const status = canExport
     ? '归档完成'
     : node.type === 'ply.archive' && selected && !attempt && actions?.start
@@ -589,9 +689,13 @@ function NodeCard({
           </p>
         </header>
       )}
-      {isRequirementAnalysis && (status === '待验收' || status === '已签收') && (
-        <p className="text-xs text-foreground-muted">{status === '已签收' ? '已验收' : status}</p>
-      )}
+      {isRequirementAnalysis &&
+        !isQualityRequirement &&
+        (status === '待验收' || status === '待签收' || status === '已签收') && (
+          <p className="text-xs text-foreground-muted">
+            {status === '已签收' && !isQualityRequirement ? '已验收' : status}
+          </p>
+        )}
       {actions?.pluginEnabled === false && (
         <p className="text-sm text-foreground-muted">
           此插件已禁用。要执行此节点，请在设置中启用「{detail.nodeTitles[node.id] ?? node.type}」。
@@ -659,34 +763,14 @@ function NodeCard({
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 empty:hidden">
-        {actions?.start && !(isRequirementAnalysis && selected) && (
+        {actions?.start && !isRequirementAnalysis && (
           <Button
             size="sm"
             variant="primary"
             disabled={busy}
             onClick={() => void execute({ kind: 'start', nodeId: node.id })}
           >
-            {node.type === 'ply.archive'
-              ? '核对交付并归档'
-              : isRequirementAnalysis
-                ? '生成需求文档'
-                : '开始'}
-          </Button>
-        )}
-        {retryAnalysis && (
-          <Button
-            size="sm"
-            disabled={busy}
-            onClick={() =>
-              void (attempt?.status === 'paused'
-                ? execute({ kind: 'recover' })
-                : execute(
-                    { kind: 'revise', nodeId: node.id, reason: '重试首次需求分析' },
-                    'retry-requirement-analysis'
-                  ))
-            }
-          >
-            重试
+            {node.type === 'ply.archive' ? '核对交付并归档' : '开始'}
           </Button>
         )}
         {!isRequirementAnalysis && task && (
@@ -771,39 +855,55 @@ function NodeCard({
           </Button>
         </div>
       )}
-      {showAnalysisEditor && attempt ? (
+      {showAnalysisEditor ? (
         <WorkbenchRequirementAnalysis
-          key={attempt.id}
+          key={attempt?.id}
           busy={busy || analysisStopping}
           analysis={analysis}
+          controlsHost={isQualityRequirement ? controlsHost : undefined}
+          onStart={
+            canStartAnalysis ? () => void execute({ kind: 'start', nodeId: node.id }) : undefined
+          }
+          onRetry={
+            retryAnalysis
+              ? () =>
+                  void (attempt?.status === 'paused'
+                    ? execute({ kind: 'recover' })
+                    : execute(
+                        { kind: 'revise', nodeId: node.id, reason: '重试首次需求分析' },
+                        'retry-requirement-analysis'
+                      ))
+              : undefined
+          }
           terminalFailure={terminalAnalysis}
           diskSaveFailed={!!diskFailure}
           draftFailureReported={!!draftFailure}
           running={analysisBusy}
-          liveMarkdown={liveProgress?.markdown}
-          activity={
-            analysisStopping
-              ? '正在停止本轮分析…'
-              : analysisRunning
-                ? (liveProgress?.activity ?? '正在生成需求文档…')
-                : undefined
-          }
+          liveMarkdown={qualityReviewRunning ? undefined : liveProgress?.markdown}
+          activity={analysisActivity}
+          progress={{ provider: liveProgress?.provider, animated: analysisRunning }}
           onInterrupt={
-            analysisRunning && analysisJob
+            analysisRunning && analysisJob && !qualityReviewRunning
               ? () => controlAnalysis('interrupt-requirement-analysis')
               : undefined
           }
           onFinish={
-            analysisRunning && analysisJob && analysisDraft
+            analysisRunning && analysisJob && analysisDraft && !qualityReviewRunning
               ? () => controlAnalysis('finish-requirement-analysis')
               : undefined
           }
+          quality={isQualityRequirement ? { reviewRunning: qualityReviewRunning } : undefined}
           visible={activePanel}
           onSaveDraft={saveDraft}
-          onSubmit={submit}
+          onSubmit={isQualityRequirement ? submitAnalysis : submit}
         />
       ) : isRequirementAnalysis && analysisDraft ? (
-        <WorkbenchRequirementDraft markdown={analysisDraft} />
+        <>
+          {isQualityRequirement && analysis?.qualityReview && (
+            <WorkbenchRequirementAcceptanceResult report={analysis.qualityReview} />
+          )}
+          <WorkbenchRequirementDraft markdown={analysisDraft} />
+        </>
       ) : null}
       {!isRequirementAnalysis && actions?.resume && request?.kind === 'form' && attempt && (
         <WorkbenchForm
@@ -845,9 +945,10 @@ function NodeCard({
           artifacts={artifacts}
           projectNames={projects}
           documents={documents}
+          qualityReviewedRequirement={isQualityRequirement}
         />
       ))}
-      {selected && actions && showDecision && (
+      {selected && actions && showDecision && !isQualityRequirement && (
         <div className="space-y-2">
           {!isRequirementAnalysis && (
             <WorkbenchField title={actions.accept ? '签收备注（退回时必填）' : '退回原因'}>
@@ -1001,15 +1102,16 @@ function WorkflowNodes({
   execute,
   pending,
   errors,
-  scrollHost,
+  notices,
 }: {
   detail: DetailWithWorkflow;
   projects: ReadonlyMap<string, string>;
   execute: Invoke;
   pending: ReadonlySet<string>;
   errors: Readonly<Record<string, CommandError>>;
-  scrollHost: RefObject<HTMLDivElement | null>;
+  notices: ReactNode;
 }) {
+  const queries = useQueryClient();
   const { state } = detail;
   const [batchSelected, setBatchSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [batchNotes, setBatchNotes] = useState<Record<string, string>>({});
@@ -1079,12 +1181,18 @@ function WorkflowNodes({
   }));
   const selectedTabId =
     tabs.selected && reachedTabs.has(tabs.selected) ? tabs.selected : suggestedTabId;
-  const showingRequirementAnalysis = steps.some(
-    (step) =>
-      step.tabId === selectedTabId && step.kind === 'node' && isRequirementAnalysisNode(step.node)
-  );
+  const selectedStep = steps.find((step) => step.tabId === selectedTabId);
+  const showingRequirementAnalysis =
+    selectedStep?.kind === 'node' && isRequirementAnalysisNode(selectedStep.node);
+  const showingQualityRequirement =
+    selectedStep?.kind === 'node' && isQualityRequirementNode(selectedStep.node);
   const documentScope = useId();
-  const flowHeader = useRef<HTMLDivElement>(null);
+  const scrollHost = useRef<HTMLDivElement>(null);
+  const activeTab = useRef(selectedTabId);
+  const [controlsHost, setControlsHost] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    activeTab.current = selectedTabId;
+  }, [selectedTabId]);
   const [pendingDocument, setPendingDocument] = useState<WorkbenchDocumentTarget>();
   const documentTabs = new Map(
     steps.flatMap((step) => (step.kind === 'node' ? [[step.id, step.tabId]] : []))
@@ -1104,10 +1212,39 @@ function WorkflowNodes({
   }
   function selectTab(tabId: string) {
     if (!reachedTabs.has(tabId) || tabId === selectedTabId) return;
+    activeTab.current = tabId;
     setTabs((current) => ({
       selected: tabId,
       visited: new Set([...current.visited, ...(selectedTabId ? [selectedTabId, tabId] : [tabId])]),
     }));
+  }
+  function moveAfterQualitySignOff(nodeId: string) {
+    const source = steps.find((step) => step.id === nodeId);
+    if (!source || activeTab.current !== source.tabId) return;
+    const latest = queries.getQueryData<WorkbenchDetail>(detailKey(detail.id));
+    const latestState = latest?.state;
+    if (!latestState || decisionsFor(latestState, nodeId)?.kind !== 'accepted') return;
+    const { lanes, development } = layoutWorkbenchSteps(
+      latestState.template.nodes,
+      latestState.template.workflow
+    );
+    const next = lanes
+      .flat()
+      .find(
+        (step) =>
+          step.dependencies.includes(nodeId) &&
+          (step.kind === 'node'
+            ? resolveWorkflowInputs(latestState, step.node) !== null
+            : step.kind === 'development' &&
+              development.some((node) => resolveWorkflowInputs(latestState, node) !== null))
+      );
+    if (!next) return;
+    activeTab.current = next.tabId;
+    setTabs((current) => ({
+      selected: next.tabId,
+      visited: new Set([...current.visited, source.tabId, next.tabId]),
+    }));
+    scrollHost.current?.scrollTo({ top: 0 });
   }
   const documents: WorkbenchDocumentNavigation = {
     anchorId: documentAnchorId,
@@ -1122,12 +1259,9 @@ function WorkflowNodes({
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById(pendingDocument.id);
       const viewport = scrollHost.current;
-      const header = flowHeader.current;
-      if (!target || !viewport || !header) return;
-      const { bottom } = viewport.getBoundingClientRect();
-      const top = header.getBoundingClientRect().bottom;
+      if (!target || !viewport) return;
+      const { top, bottom } = viewport.getBoundingClientRect();
       const bounds = target.getBoundingClientRect();
-      // The sticky diagram covers the viewport's first row; place the document below it.
       if (bounds.top < top || (bounds.bottom > bottom && bounds.height > bottom - top)) {
         viewport.scrollBy({ top: bounds.top - top });
       } else if (bounds.bottom > bottom) {
@@ -1136,7 +1270,7 @@ function WorkflowNodes({
       target.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [pendingDocument, scrollHost]);
+  }, [pendingDocument]);
   const groups = new Map<string | undefined, TemplateNode[]>();
   for (const node of development) {
     const id = node.scope.milestoneId;
@@ -1171,6 +1305,8 @@ function WorkflowNodes({
         titleById={titleById}
         selectedForBatch={!!selected && batchSelected.has(selected.id)}
         selectForBatch={selectForBatch}
+        controlsHost={controlsHost}
+        onQualitySigned={() => moveAfterQualitySignOff(node.id)}
       />
     );
   }
@@ -1268,7 +1404,7 @@ function WorkflowNodes({
   return (
     <section
       aria-label={state.template.workflow === 'simple' ? '流程步骤' : '需求步骤'}
-      className="min-w-0 space-y-5"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
     >
       <Tabs.Root
         value={selectedTabId ?? null}
@@ -1278,37 +1414,60 @@ function WorkflowNodes({
           selectTab(value);
           scrollHost.current?.scrollTo({ top: 0 });
         }}
-        className="min-w-0 space-y-3"
+        className="flex min-h-0 min-w-0 flex-1 flex-col"
       >
-        <div ref={flowHeader} className="sticky top-0 z-10 bg-background">
-          <WorkbenchFlowDiagram
-            label={state.template.workflow === 'simple' ? '流程步骤' : '需求步骤'}
-            lanes={diagramLanes}
-            selectedTabId={selectedTabId}
+        <header className="flex max-h-[45%] shrink-0 flex-col bg-background">
+          <div className="mx-auto flex min-h-0 w-full max-w-screen-xl flex-col px-4">
+            <WorkbenchFlowDiagram
+              label={state.template.workflow === 'simple' ? '流程步骤' : '需求步骤'}
+              lanes={diagramLanes}
+              selectedTabId={selectedTabId}
+            />
+          </div>
+        </header>
+        {showingQualityRequirement && (
+          <div
+            ref={setControlsHost}
+            role="group"
+            aria-label="需求分析操作"
+            className="min-w-0 shrink-0 empty:hidden"
           />
+        )}
+        <div
+          ref={scrollHost}
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain"
+        >
+          <div className="mx-auto w-full max-w-screen-xl space-y-3 px-4 pt-3 pb-4">
+            {notices}
+            {steps.map((step) => (
+              <Tabs.Panel
+                key={step.tabId}
+                value={step.tabId}
+                keepMounted
+                className="group/step-panel"
+              >
+                {step.kind !== 'planned' &&
+                  (selectedTabId === step.tabId || tabs.visited.has(step.tabId)) && (
+                    <div className="rounded-lg group-focus-visible/step-panel:ring-2 group-focus-visible/step-panel:ring-border-primary">
+                      {step.kind === 'node'
+                        ? nodeCard(step.node, false, selectedTabId === step.tabId)
+                        : developmentSection(step.id, step.dependencies)}
+                    </div>
+                  )}
+              </Tabs.Panel>
+            ))}
+            {!showingRequirementAnalysis && (
+              <WorkbenchRollbackStatus
+                detail={detail}
+                projects={projects}
+                titleById={titleById}
+                busy={pending.has('*') || pending.size > 0}
+                onSubmit={execute}
+              />
+            )}
+          </div>
         </div>
-        {steps.map((step) => (
-          <Tabs.Panel key={step.tabId} value={step.tabId} keepMounted className="group/step-panel">
-            {step.kind !== 'planned' &&
-              (selectedTabId === step.tabId || tabs.visited.has(step.tabId)) && (
-                <div className="rounded-lg group-focus-visible/step-panel:ring-2 group-focus-visible/step-panel:ring-border-primary">
-                  {step.kind === 'node'
-                    ? nodeCard(step.node, false, selectedTabId === step.tabId)
-                    : developmentSection(step.id, step.dependencies)}
-                </div>
-              )}
-          </Tabs.Panel>
-        ))}
       </Tabs.Root>
-      {!showingRequirementAnalysis && (
-        <WorkbenchRollbackStatus
-          detail={detail}
-          projects={projects}
-          titleById={titleById}
-          busy={pending.has('*') || pending.size > 0}
-          onSubmit={execute}
-        />
-      )}
     </section>
   );
 }
@@ -1320,9 +1479,11 @@ function projectName(binding: ProjectBinding) {
 export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
   requirementId,
   renderLegacy,
+  onDeleted,
 }: {
   requirementId: string;
   renderLegacy: (projectId: string, requirementId: string) => ReactNode;
+  onDeleted?: (id: string) => void;
 }) {
   const queries = useQueryClient();
   const query = useQuery({
@@ -1340,7 +1501,6 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
   const [errors, setErrors] = useState<Record<string, CommandError>>({});
   const errorSequence = useRef(0);
   const running = useRef(new Set<string>());
-  const scrollHost = useRef<HTMLDivElement>(null);
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     let disposed = false;
@@ -1444,12 +1604,43 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
   const projects = new Map(
     detail.projects.map((project) => [project.repositoryId, projectName(project)])
   );
+  const notices = (
+    <>
+      {errors['*']?.requirementId === detail.id && (
+        <p role="alert" className="text-sm break-words">
+          {errors['*'].message}
+        </p>
+      )}
+      {query.error && (
+        <p role="status" className="text-sm">
+          更新工作流失败，显示上次读取的记录。{' '}
+          <Button size="xs" onClick={() => void query.refetch()}>
+            重新读取
+          </Button>
+        </p>
+      )}
+    </>
+  );
   return (
-    <div ref={scrollHost} className="min-h-0 min-w-0 flex-1 space-y-7 overflow-y-auto pb-4">
+    <>
       <WorkbenchRequirementHeader
         key={detail.id}
         detail={detail}
         projects={projects}
+        onDelete={async (deleteWorktrees) => {
+          if (running.current.size) throw new Error('需求有操作尚未完成，请稍后重试。');
+          running.current.add('*');
+          try {
+            const client = await getOrchestrationClient();
+            await client.workbenchDelete({ id: detail.id, deleteWorktrees });
+          } finally {
+            running.current.delete('*');
+          }
+        }}
+        onDeleted={() => {
+          onDeleted?.(detail.id);
+          queries.removeQueries({ queryKey: detailKey(detail.id), exact: true });
+        }}
         onSave={(field, value, previous) =>
           run(['*'], async () => {
             const latest = queries.getQueryData<WorkbenchDetail>(detailKey(requirementId));
@@ -1466,19 +1657,6 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
           })
         }
       />
-      {errors['*']?.requirementId === detail.id && (
-        <p role="alert" className="text-sm break-words">
-          {errors['*'].message}
-        </p>
-      )}
-      {query.error && (
-        <p role="status" className="text-sm">
-          更新工作流失败，显示上次读取的记录。{' '}
-          <Button size="xs" onClick={() => void query.refetch()}>
-            重新读取
-          </Button>
-        </p>
-      )}
       {detail.state ? (
         <WorkflowNodes
           key={'workflow:' + detail.id}
@@ -1486,7 +1664,7 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
           projects={projects}
           pending={pending}
           errors={errors}
-          scrollHost={scrollHost}
+          notices={notices}
           execute={(action, followUp) =>
             run(
               'nodeId' in action
@@ -1512,16 +1690,18 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
           }
         />
       ) : (
-        detail.mode === 'legacy' &&
-        detail.projects[0] && (
-          <div className="space-y-2">
-            <p className="text-xs text-foreground-muted">
-              兼容旧工作流：保留原角色、会话和交付历史；旧完成记录不等同于签收。
-            </p>
-            {renderLegacy(detail.projects[0].projectId, detail.id)}
-          </div>
-        )
+        <div className="mx-auto min-h-0 w-full max-w-screen-xl flex-1 space-y-7 overflow-y-auto px-4 pt-2 pb-4">
+          {notices}
+          {detail.mode === 'legacy' && detail.projects[0] && (
+            <div className="space-y-2">
+              <p className="text-xs text-foreground-muted">
+                兼容旧工作流：保留原角色、会话和交付历史；旧完成记录不等同于签收。
+              </p>
+              {renderLegacy(detail.projects[0].projectId, detail.id)}
+            </div>
+          )}
+        </div>
       )}
-    </div>
+    </>
   );
 });

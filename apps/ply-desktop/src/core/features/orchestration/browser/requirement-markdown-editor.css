@@ -6,12 +6,6 @@
   overflow-wrap: anywhere;
 }
 
-.requirement-markdown-content:focus-visible {
-  outline: 2px solid var(--border-primary);
-  outline-offset: 4px;
-  border-radius: 4px;
-}
-
 .requirement-markdown-content > :where(p, blockquote, pre, ul, ol, table, .tableWrapper) {
   margin-block: 0.375rem;
 }

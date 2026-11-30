@@ -22,6 +22,7 @@ import {
   withAttachedProject,
 } from '@core/features/projects/api/node/attached-project';
 import type { ProjectAttachmentManager } from '@core/features/projects/api/node/project-attachment-manager';
+import { getSkillHubContext } from '@core/features/skills/api/node/skill-hub-context';
 import type { TaskSessionLaunchContextResolver } from '@core/features/tasks/api/node/task-session-launch-context';
 import { isProjectRootConversation } from '@core/primitives/conversations/api';
 import type { AppDb } from '@core/services/app-db/node/db';
@@ -86,6 +87,8 @@ export function createConversationsWireController(
     workspaceIdentity: options.workspaceIdentity,
   });
   const target = (conversationId: string) => resolveTarget(conversationId);
+  const skillHub = (runtimeTarget: ConversationRuntimeTarget) =>
+    runtimeTarget.providerId ? (getSkillHubContext(runtimeTarget.providerId) ?? null) : null;
   const run = <T, E>(
     conversationId: string,
     work: (
@@ -241,7 +244,10 @@ export function createConversationsWireController(
         const input = runtimeTarget.acpInput;
         if (!input) throw missingAcpInputError(runtimeTarget);
         return withConversationRuntime(options, Promise.resolve(runtimeTarget), (client) =>
-          client.acp.attach(input, callOptions(meta))
+          client.acp.attach(
+            { ...input, skillHubContext: skillHub(runtimeTarget) },
+            callOptions(meta)
+          )
         );
       },
       startSession: async ({ conversationId, mode }, meta) => {
@@ -250,7 +256,7 @@ export function createConversationsWireController(
         if (!input) throw missingAcpInputError(runtimeTarget);
         return withConversationRuntime(options, Promise.resolve(runtimeTarget), async (client) => {
           const result = await client.acp.startSession(
-            { ...input, mode },
+            { ...input, mode, skillHubContext: skillHub(runtimeTarget) },
             { ...callOptions(meta), timeoutMs: 0 }
           );
           return result;
@@ -261,8 +267,11 @@ export function createConversationsWireController(
       terminate: (input, meta) =>
         run(input.conversationId, (client) => client.acp.terminate(input, callOptions(meta))),
       sendPrompt: (input, meta) =>
-        run(input.conversationId, (client) =>
-          client.acp.sendPrompt(input, { ...callOptions(meta), timeoutMs: 0 })
+        run(input.conversationId, (client, runtimeTarget) =>
+          client.acp.sendPrompt(
+            { ...input, skillHubContext: skillHub(runtimeTarget) },
+            { ...callOptions(meta), timeoutMs: 0 }
+          )
         ),
       editQueuedPrompt: (input, meta) =>
         run(input.conversationId, (client) =>
