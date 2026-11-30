@@ -22,7 +22,6 @@ import {
   createBrowserWireController,
   type BrowserOperations,
 } from '@core/features/browser/node/wire-controller';
-import { createCatalogWireController } from '@core/features/catalog/node/wire-controller';
 import { createConversation } from '@core/features/conversations/node/createConversation';
 import { createConversationsWireController } from '@core/features/conversations/node/wire-controller';
 import {
@@ -248,6 +247,11 @@ export const desktopNodeControllers = {
         directory: () => appSettings.getCurrent('orchestration').requirementDocumentsDirectory,
         state: (id) => repo.get(id)?.state,
       });
+      const technicalDocuments = createRequirementDocumentSaver({
+        kind: 'technical.doc',
+        directory: () => appSettings.getCurrent('orchestration').requirementDocumentsDirectory,
+        state: (id) => repo.get(id)?.state,
+      });
       const delivery = createWorkbenchDeliveryService(db, loadProject);
       let closing = false;
       const recovering = new Map<string, Promise<void>>();
@@ -345,6 +349,7 @@ export const desktopNodeControllers = {
         host,
         async (id) => {
           await requirementDocuments.reconcile(id);
+          await technicalDocuments.reconcile(id);
           await delivery.reconcileMilestones(id);
         },
         async (id) => delivery.exportArchive(id, await rollback.read(id)),
@@ -361,7 +366,8 @@ export const desktopNodeControllers = {
           deletePrivateWorkspace: (workspace) =>
             privateTrees.deleteWorkspace(workspace, host.canDeletePrivateWorkspace),
           deleteIntegrationBranches: delivery.deleteIntegrationBranches,
-        })
+        }),
+        technicalDocuments.errorFor
       );
       const stopWatchingPlugins = pluginPolicy.subscribe((previous, next) => {
         try {
@@ -476,7 +482,7 @@ export const desktopNodeControllers = {
     create: ({ runtimes }) => createMcpWireController({ runtimes }),
   },
   skills: {
-    create: ({ runtimes, skillHub }) => createSkillsWireController({ runtimes, skillHub }),
+    create: ({ skillHub }) => createSkillsWireController({ skillHub }),
   },
   terminals: {
     create: ({
@@ -513,10 +519,6 @@ export const desktopNodeControllers = {
   },
   notifications: {
     create: ({ notifications }) => createNotificationsWireController(notifications),
-  },
-  catalog: {
-    create: ({ scope }) =>
-      controllerFromImpl(desktopDomainContracts.catalog, createCatalogWireController(), scope),
   },
   workspaces: {
     create: ({ db, projects, runtimes, scope, workspaces }) => {

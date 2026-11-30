@@ -10,7 +10,11 @@ import type * as navigationHooks from '@core/primitives/navigation/browser/navig
 import { createDefaultTemplate } from '../api/plugins/builtins';
 import { bindRequirement, type TemplateNode } from '../api/plugins/graph';
 import type { Json, Ref } from '../api/plugins/protocol';
-import { REQUIREMENT_ANALYSIS_FORM_KIND } from '../api/plugins/schemas';
+import {
+  REQUIREMENT_ANALYSIS_FORM_KIND,
+  TECHNICAL_ANALYSIS_FORM_KIND,
+  TECHNICAL_QUALITY_PROOF_KIND,
+} from '../api/plugins/schemas';
 import type { WorkbenchAction, WorkbenchDetail } from '../api/workbench-contract';
 import { workflowActionsFor, type WorkflowState } from '../api/workflow-state';
 import { requirementsViewRuntime } from '../contributions/browser/requirements-view';
@@ -19,6 +23,7 @@ import {
   requirementAnalysisHarness,
   requirementAnalysisSectionTitles,
 } from '../plugins/builtin/requirements/manifest';
+import { TECHNICAL_DESIGN_QUALITY_VERSION } from '../plugins/builtin/technical-design/manifest';
 import { WorkbenchForm } from './workbench-form';
 
 const wire = vi.hoisted(() => ({
@@ -1504,12 +1509,16 @@ function analysisWaiting({
   requestId,
   checkpointValue,
   attemptId = analysisAttempt.id,
+  nodeId = analysisNode.id,
+  formKind = REQUIREMENT_ANALYSIS_FORM_KIND,
   job = false,
 }: {
   state?: WorkflowState;
   requestId: string;
   checkpointValue: Record<string, Json>;
   attemptId?: string;
+  nodeId?: string;
+  formKind?: string;
   job?: boolean;
 }): WorkflowState {
   const request = job
@@ -1517,16 +1526,17 @@ function analysisWaiting({
     : {
         kind: 'form' as const,
         id: requestId,
-        schema: { kind: REQUIREMENT_ANALYSIS_FORM_KIND, schemaVersion: 1 },
+        schema: { kind: formKind, schemaVersion: 1 },
       };
   return {
     ...state,
-    active: { [analysisNode.id]: attemptId },
+    active: { ...state.active, [nodeId]: attemptId },
     attempts: [
       ...state.attempts.filter((attempt) => attempt.id !== attemptId),
       {
         ...analysisAttempt,
         id: attemptId,
+        nodeId,
         waiting: { reason: job ? '正在生成需求草稿' : '请核对需求分析', checkpoint, request },
       },
     ],
@@ -1568,9 +1578,13 @@ function analysisDetail(state: WorkflowState, revision: number) {
   };
 }
 
-async function appendToRequirementHeading(suffix: string, title = '需求草稿一') {
+async function appendToRequirementHeading(
+  suffix: string,
+  title = '需求草稿一',
+  region = '需求文档草稿'
+) {
   const heading = page
-    .getByRole('region', { name: '需求文档草稿' })
+    .getByRole('region', { name: region })
     .getByRole('heading', { name: title, exact: true });
   await act(async () => {
     await heading.click();
@@ -2931,6 +2945,231 @@ it('fixes v3 controls at the top, reviews the latest draft, and advances only af
     value: { kind: 'sign-quality' },
   });
   await expect.element(next).toHaveAttribute('aria-selected', 'true');
-  await expect.element(page.getByRole('tabpanel', { name: '技术方案' })).toBeVisible();
+  // The next stage starts in the fixed action bar, before any body is generated.
+  await expect
+    .element(
+      page.getByRole('group', { name: '技术方案操作' }).getByRole('button', { name: '启动设计' })
+    )
+    .toBeVisible();
   await expect.element(sign).not.toBeInTheDocument();
+});
+
+const technicalNode: TemplateNode = {
+  ...node,
+  id: 'design-document',
+  type: 'ply.technical-design',
+  version: TECHNICAL_DESIGN_QUALITY_VERSION,
+  deps: [{ nodeId: analysisNode.id, gate: 'accepted' }],
+  inputs: { requirements: [{ kind: 'output', nodeId: analysisNode.id, port: 'document' }] },
+};
+const downstreamTest: TemplateNode = {
+  ...node,
+  id: 'test-document',
+  type: 'ply.test-design',
+  deps: [{ nodeId: technicalNode.id, gate: 'accepted' }],
+  inputs: { technical: [{ kind: 'output', nodeId: technicalNode.id, port: 'document' }] },
+};
+
+function technicalWorkflow() {
+  const technicalScope = { ...template, nodes: [analysisNode, technicalNode, downstreamTest] };
+  return {
+    ...analysisDelivered(analysisAttempt.id),
+    template: technicalScope,
+    baseTemplate: technicalScope,
+    decisions: [
+      {
+        kind: 'accepted' as const,
+        ownerId: 'owner',
+        deliveryId: analysisDelivery.id,
+        nodeId: analysisNode.id,
+        note: '',
+        createdAt: analysisDelivery.createdAt,
+      },
+    ],
+  };
+}
+
+it('starts the technical authoring job only from its fixed action bar', async () => {
+  const state = technicalWorkflow();
+  const detail = makeDetail(state);
+  wire.get.mockResolvedValue(detail);
+  const pending = analysisWaiting({
+    state,
+    nodeId: technicalNode.id,
+    attemptId: 'technical-attempt',
+    requestId: 'technical-draft-job',
+    checkpointValue: { documentInstructions: '', round: 0, canRevise: true },
+    job: true,
+  });
+  wire.act.mockImplementation(async () => {
+    const next = { ...makeDetail(pending), revision: 2 };
+    wire.get.mockResolvedValue(next);
+    return next;
+  });
+  await render();
+
+  const technical = page.getByRole('tab', { name: '技术方案', exact: true });
+  await expect.element(technical).toBeEnabled();
+  await expect.element(page.getByRole('tab', { name: '测试方案' })).toBeDisabled();
+  await act(async () => page.getByRole('tab', { name: '需求分析' }).click());
+  await act(async () => technical.click());
+  expect(wire.act).not.toHaveBeenCalled();
+
+  const controls = page.getByRole('group', { name: '技术方案操作' });
+  const start = controls.getByRole('button', { name: '启动设计' });
+  await expect.element(start).toBeEnabled();
+  await act(async () => start.click());
+  expect(wire.act.mock.calls[0]?.[0].action).toEqual({ kind: 'start', nodeId: technicalNode.id });
+  await expect.element(controls.getByText('正在生成技术文档…')).toBeVisible();
+  await expect
+    .element(page.getByRole('region', { name: '技术文档草稿' }).getByRole('textbox'))
+    .toHaveAttribute('aria-readonly', 'true');
+  await expect.element(controls.getByRole('button', { name: '停止' })).toBeVisible();
+});
+
+it('edits technical Markdown, requires review again, and signs off the technical delivery', async () => {
+  const state = technicalWorkflow();
+  const markdown = '# 取消订单技术方案\n\n取消操作使用相同幂等键。';
+  const edited = '# 取消订单技术方案 已修订\n\n取消操作使用相同幂等键。';
+  const rules = ['说明重复取消时的接口行为'];
+  const technical = {
+    summary: '取消操作使用相同幂等键。',
+    modules: [{ repositoryId: 'api', path: '.', description: '取消操作使用相同幂等键。' }],
+    interfaces: [{ id: 'cancel', title: '取消订单', contract: '取消操作使用相同幂等键。' }],
+  };
+  const qualityReview = {
+    rules,
+    result: {
+      summary: '说明了如何保持接口幂等',
+      checks: [{ ruleIndex: 0, score: 96, passed: true, evidence: '取消操作使用相同幂等键。' }],
+      technical,
+    },
+  };
+  function waiting(requestId: string, body: string, passed: boolean) {
+    return analysisWaiting({
+      state,
+      nodeId: technicalNode.id,
+      attemptId: 'technical-attempt',
+      formKind: TECHNICAL_ANALYSIS_FORM_KIND,
+      requestId,
+      checkpointValue: {
+        documentInstructions: '',
+        canRevise: true,
+        round: 0,
+        suggestion: { kind: 'technical', markdown: body, questions: [] },
+        qualityGate: rules,
+        qualityReviewAttempted: true,
+        ...(passed && { qualityReview }),
+      },
+    });
+  }
+  const initial = waiting('technical-passed-old', markdown, true);
+  const saved = waiting('technical-saved', edited, false);
+  const reviewed = waiting('technical-passed-current', edited, true);
+  const doc: Ref = { kind: 'technical.doc', schemaVersion: 1, id: 'technical-doc', revision: '1' };
+  const proof: Ref = { ...doc, kind: TECHNICAL_QUALITY_PROOF_KIND, id: 'technical-proof' };
+  const delivery = {
+    ...analysisDelivery,
+    id: 'technical-delivery',
+    attemptId: 'technical-attempt',
+    nodeId: technicalNode.id,
+    outputs: { document: [doc], quality: [proof] },
+  };
+  const signed: WorkflowState = {
+    ...reviewed,
+    attempts: reviewed.attempts.map((attempt) =>
+      attempt.id === delivery.attemptId
+        ? { ...attempt, status: 'delivered', waiting: undefined, deliveryId: delivery.id }
+        : attempt
+    ),
+    selected: { ...state.selected, [technicalNode.id]: delivery.id },
+    deliveries: [...state.deliveries, delivery],
+    decisions: [
+      ...state.decisions,
+      { ...state.decisions[0], nodeId: technicalNode.id, deliveryId: delivery.id },
+    ],
+    artifacts: [
+      ...state.artifacts,
+      { ref: doc, value: { ...technical, markdown: edited, questions: [] } },
+      { ref: proof, value: { ...qualityReview, document: doc } },
+    ],
+  };
+  wire.get.mockResolvedValue(makeDetail(initial));
+  const transition = (next: WorkflowState, revision: number) => async () => {
+    const detail = { ...makeDetail(next), revision };
+    wire.get.mockResolvedValue(detail);
+    return detail;
+  };
+  wire.act
+    .mockImplementationOnce(transition(saved, 2))
+    .mockImplementationOnce(transition(reviewed, 3))
+    .mockImplementationOnce(transition(signed, 4));
+  await render();
+
+  const controls = page.getByRole('group', { name: '技术方案操作' });
+  const acceptance = page.getByRole('region', { name: '逐项验收结果' });
+  const sign = controls.getByRole('button', { name: '签收', exact: true });
+  const downstream = page.getByRole('tab', { name: '测试方案' });
+  await expect.element(acceptance.getByText(rules[0])).toBeVisible();
+  await expect.element(sign).toBeEnabled();
+  await expect.element(downstream).toBeDisabled();
+  await appendToRequirementHeading(' 已修订', '取消订单技术方案', '技术文档草稿');
+
+  await vi.waitFor(() => expect(wire.act).toHaveBeenCalledOnce());
+  await expect.element(sign).not.toBeInTheDocument();
+  await expect.element(downstream).toBeDisabled();
+  expect(wire.act.mock.calls[0]?.[0].action).toMatchObject({
+    kind: 'resume',
+    nodeId: technicalNode.id,
+    requestId: 'technical-passed-old',
+    value: { kind: 'save', markdown: edited },
+  });
+
+  const review = controls.getByRole('button', { name: '重新验收' });
+  await expect.element(review).toBeEnabled();
+  await act(async () => review.click());
+  expect(wire.act.mock.calls[1]?.[0].action).toMatchObject({
+    kind: 'resume',
+    nodeId: technicalNode.id,
+    requestId: 'technical-saved',
+    value: { kind: 'review-quality', markdown: edited },
+  });
+  await expect.element(sign).toBeEnabled();
+  await expect.element(downstream).toBeDisabled();
+  await act(async () => sign.click());
+  expect(wire.act.mock.calls[2]?.[0].action).toMatchObject({
+    kind: 'resume',
+    nodeId: technicalNode.id,
+    requestId: 'technical-passed-current',
+    value: { kind: 'sign-quality' },
+  });
+  await expect.element(downstream).toHaveAttribute('aria-selected', 'true');
+  await act(async () => page.getByRole('tab', { name: '技术方案' }).click());
+  const deliveryPanel = page.getByRole('article', { name: '当前交付' });
+  await expect.element(deliveryPanel.getByText('负责人已签收')).toBeVisible();
+  await expect.element(deliveryPanel.getByText('96/100')).toBeVisible();
+  await expect.element(deliveryPanel.getByRole('button', { name: '下载 .md' })).toBeVisible();
+
+  // An older signed delivery must not hide recovery for a paused revision.
+  const pendingRevision = analysisWaiting({
+    state: signed,
+    nodeId: technicalNode.id,
+    attemptId: 'paused-revision',
+    requestId: 'revision-job',
+    checkpointValue: { documentInstructions: '', canRevise: true, round: 0 },
+    job: true,
+  });
+  const paused: WorkflowState = {
+    ...pendingRevision,
+    attempts: pendingRevision.attempts.map((attempt) =>
+      attempt.id === 'paused-revision' ? { ...attempt, status: 'paused' } : attempt
+    ),
+  };
+  wire.get.mockResolvedValue({ ...makeDetail(paused), revision: 5 });
+  await act(async () => wire.subscribe.mock.calls[0]?.[1].onEvent());
+  const recover = controls.getByRole('button', { name: '重试', exact: true });
+  await expect.element(recover).toBeEnabled();
+  wire.act.mockImplementationOnce(transition(pendingRevision, 6));
+  await act(async () => recover.click());
+  expect(wire.act.mock.calls[3]?.[0].action).toEqual({ kind: 'recover' });
 });

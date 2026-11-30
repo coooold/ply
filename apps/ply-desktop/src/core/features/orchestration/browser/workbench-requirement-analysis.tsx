@@ -4,7 +4,10 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Shortcut } from '@core/primitives/keybindings/browser/shortcut';
 import type { Json } from '../api/plugins/protocol';
-import { validateRequirementQualityReview } from '../api/plugins/requirement-quality';
+import {
+  validateRequirementQualityReview,
+  validateTechnicalQualityReview,
+} from '../api/plugins/requirement-quality';
 import {
   canReviseRequirementDraft,
   hasUnappliedRequirementClarifications,
@@ -34,15 +37,17 @@ type SubmittedPrompt = {
 
 export function WorkbenchRequirementDraft({
   markdown,
+  documentLabel,
 }: {
   markdown: string;
-  sourceMaterial?: boolean;
+  documentLabel?: string;
 }) {
-  return <RequirementMarkdownEditor markdown={markdown} readOnly />;
+  return <RequirementMarkdownEditor markdown={markdown} readOnly documentLabel={documentLabel} />;
 }
 
 export function WorkbenchRequirementAnalysis({
   analysis,
+  technical = false,
   busy,
   terminalFailure = false,
   draftFailureReported = false,
@@ -62,6 +67,7 @@ export function WorkbenchRequirementAnalysis({
   onFinish,
 }: {
   analysis?: RequirementAnalysisCheckpoint;
+  technical?: boolean;
   busy: boolean;
   terminalFailure?: boolean;
   draftFailureReported?: boolean;
@@ -91,7 +97,10 @@ export function WorkbenchRequirementAnalysis({
   const questions = analysis?.clarificationQuestions ?? NO_QUESTIONS;
   const questionsKey = JSON.stringify(questions);
   const draftMarkdown = draft?.markdown;
-  const draftCriteria = draft?.successCriteria.join('\n') ?? '';
+  const documentLabel = technical ? '技术文档' : '需求文档';
+  const analysisLabel = technical ? '技术方案设计' : '需求分析';
+  const savedCriteria = draft && 'successCriteria' in draft ? draft.successCriteria : undefined;
+  const draftCriteria = savedCriteria?.join('\n') ?? '';
   const request = running
     ? (analysis?.jobId ?? `job:${analysis?.round ?? 0}`)
     : (analysis?.formId ?? `form:${analysis?.round ?? 0}`);
@@ -186,7 +195,6 @@ export function WorkbenchRequirementAnalysis({
       : projectStreamingRequirementMarkdown(baselineMarkdown, liveMarkdown)
     : markdown;
   const edited = markdown !== (draftMarkdown ?? '');
-  const savedCriteria = draft?.successCriteria;
   const successCriteria = useMemo(
     () =>
       quality || savedCriteria?.length
@@ -221,7 +229,10 @@ export function WorkbenchRequirementAnalysis({
   const report = quality && !running && !edited ? analysis?.qualityReview : undefined;
   const passed =
     !!report &&
-    validateRequirementQualityReview(report.rules, report.result) &&
+    (technical ? validateTechnicalQualityReview : validateRequirementQualityReview)(
+      report.rules,
+      report.result
+    ) &&
     report.result.checks.every((check) => check.passed);
   const canSign = passed && showSubmit && !!analysis?.formId;
   const hasReviewed = !!(
@@ -390,7 +401,7 @@ export function WorkbenchRequirementAnalysis({
     <>
       {onStart && (
         <Button size="sm" type="button" variant="primary" disabled={controlBusy} onClick={onStart}>
-          {quality ? '启动分析' : '生成需求文档'}
+          {quality ? (technical ? '启动设计' : '启动分析') : '生成需求文档'}
         </Button>
       )}
       {(onRetry || canRetry) && (
@@ -458,7 +469,9 @@ export function WorkbenchRequirementAnalysis({
       escapeInterruptShortcut={<Shortcut hotkey="Escape" bare />}
       placeholder={
         waitingToStart
-          ? '启动分析后可以补充澄清'
+          ? technical
+            ? '启动设计后可以补充澄清'
+            : '启动分析后可以补充澄清'
           : asking
             ? '请先回答澄清问题'
             : canCompose
@@ -503,9 +516,9 @@ export function WorkbenchRequirementAnalysis({
           {actionButtons}
         </div>
       )}
-      {report && <WorkbenchRequirementAcceptanceResult report={report} />}
+      {report && <WorkbenchRequirementAcceptanceResult report={report} technical={technical} />}
       {!analysis && !running && !activity && !terminalFailure && !onStart && !onRetry && (
-        <p role="alert">无法读取本轮需求分析。请重新读取工作流后重试。</p>
+        <p role="alert">无法读取本轮{analysisLabel}。请重新读取工作流后重试。</p>
       )}
       {!running &&
         !draftFailureReported &&
@@ -519,6 +532,7 @@ export function WorkbenchRequirementAnalysis({
       {showEditor && (
         <RequirementMarkdownEditor
           markdown={visibleMarkdown}
+          documentLabel={documentLabel}
           readOnly={running || busy || locked || (!!quality && autosave.queuedAction)}
           onChange={(value) => {
             if (!running && !busy && !locked && (!quality || !autosave.queuedAction))
@@ -545,6 +559,7 @@ export function WorkbenchRequirementAnalysis({
       {asking && !running && !locked && (
         <RequirementClarificationDialog
           questions={questions}
+          title={technical ? '技术方案澄清' : '需求澄清'}
           requestKey={questionsKey}
           visible={visible}
           disabled={controlBusy || conflict}

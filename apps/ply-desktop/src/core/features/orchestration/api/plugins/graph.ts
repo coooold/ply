@@ -186,6 +186,15 @@ export function lockTemplate(
           ) {
             differentScope('同仓整合不能绑定其他仓库的提交：' + node.id);
           }
+          // Generated execution nodes already depend on the approved plan or milestone.
+          if (
+            (node.type === 'ply.test-design' || node.type === 'ply.development-plan') &&
+            upstream?.type === 'ply.technical-design' &&
+            manifests.get(upstream.id)?.decision === 'owner' &&
+            !node.deps.some(({ nodeId, gate }) => nodeId === upstream.id && gate === 'accepted')
+          ) {
+            throw new PluginError('INVALID_PLAN', '技术文档须经负责人签收后才能用于后续阶段');
+          }
           sourcePort = port;
         } else {
           sourcePort = {
@@ -256,8 +265,16 @@ export function validateInitialTemplate(registry: NodeRegistry, input: Template)
   ) {
     throw new PluginError('INVALID_PLAN', '模板必须从需求入口绑定同一套文档、接口和测试计划');
   }
+  const requirementNeedsOwner =
+    registry.require(requirements.type, requirements.version).manifest.decision === 'owner';
   if (
-    registry.require(requirements.type, requirements.version).manifest.decision === 'owner' &&
+    registry.require(technical.type, technical.version).manifest.decision === 'owner' &&
+    !requirementNeedsOwner
+  ) {
+    throw new PluginError('INVALID_PLAN', '新版技术方案必须使用支持负责人签收的需求分析节点');
+  }
+  if (
+    requirementNeedsOwner &&
     [technical, tests, plan].some(
       ({ deps }) =>
         !deps.some(({ nodeId, gate }) => nodeId === requirements.id && gate === 'accepted')

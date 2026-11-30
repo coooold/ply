@@ -5,9 +5,6 @@ import {
   agentConfigAuthErrorSchema,
   agentConfigListSchema,
   agentConfigMcpErrorSchema,
-  agentConfigSkillsErrorSchema,
-  createSkillInputSchema,
-  installedSkillsSchema,
   hooksStatusSchema,
   markUrlHandledCommandSchema,
   mcpServerListSchema,
@@ -15,7 +12,6 @@ import {
   providerCommandSchema,
   resizeLoginCommandSchema,
   sendLoginInputCommandSchema,
-  skillInstallPayloadSchema,
   startLoginCommandSchema,
 } from './schemas';
 
@@ -88,28 +84,6 @@ export const agentConfigContract = defineContract({
     input: providerCommandSchema,
     data: z.object({ servers: mcpServerListSchema }),
     error: agentConfigMcpErrorSchema,
-  }),
-
-  skills: liveModel({
-    key: z.void().optional(),
-    states: {
-      list: liveState({ data: installedSkillsSchema }),
-    },
-  }),
-  installSkill: fallible({
-    input: z.object({ skill: skillInstallPayloadSchema }),
-    data: z.object({ skills: installedSkillsSchema }),
-    error: agentConfigSkillsErrorSchema,
-  }),
-  removeSkill: fallible({
-    input: z.object({ name: z.string() }),
-    data: z.object({ skills: installedSkillsSchema }),
-    error: agentConfigSkillsErrorSchema,
-  }),
-  createSkill: fallible({
-    input: createSkillInputSchema,
-    data: z.object({ skills: installedSkillsSchema }),
-    error: agentConfigSkillsErrorSchema,
   }),
 });
 

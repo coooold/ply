@@ -6,6 +6,7 @@ import type { AppDb } from '@core/services/app-db/node/db';
 import { notifyRequirementsChanged } from '../api/node/requirement-events';
 import { createBuiltinRegistry, createDefaultTemplate } from '../api/plugins/builtins';
 import { REPO_INTEGRATE, REPO_TASK } from '../api/plugins/capabilities';
+import { getDocumentWorkflow } from '../api/plugins/document-workflow';
 import {
   bindRequirement,
   lockTemplate,
@@ -17,6 +18,7 @@ import { configureTemplatePlugins, type PluginTextSettings } from '../api/plugin
 import type { Json, Ref } from '../api/plugins/protocol';
 import {
   REQUIREMENT_ANALYSIS_DRAFT_KIND,
+  TECHNICAL_ANALYSIS_DRAFT_KIND,
   requirementBriefSchema,
   testPlanSchema,
 } from '../api/plugins/schemas';
@@ -99,7 +101,8 @@ export function createWorkbenchService(
   readPluginSettings: () => PluginTextSettings = () => ({}),
   requirementDocumentSaveError?: (id: string) => string | undefined,
   readAnalysisProgress?: ReadRequirementAnalysisProgress,
-  removeWorktrees?: (record: Record, workspaces: readonly AttemptWorkspace[]) => Promise<void>
+  removeWorktrees?: (record: Record, workspaces: readonly AttemptWorkspace[]) => Promise<void>,
+  technicalDocumentSaveError?: (id: string) => string | undefined
 ) {
   const repo = createWorkbenchRepository<WorkflowState, Json>(db);
   const registry = createBuiltinRegistry();
@@ -147,6 +150,7 @@ export function createWorkbenchService(
     const currentFull = repo.getTemplate(fullDefaults.id);
     const previousDefinitions = currentFull
       ? [
+          createDefaultTemplate('independent', { technicalDesignVersion: '1.0.0' }),
           ...(currentFull.version === 1
             ? [createDefaultTemplate('independent', { legacyRequirements: true })]
             : []),
@@ -289,11 +293,7 @@ export function createWorkbenchService(
   function progressSnapshot(record: Record): WorkbenchDetail['requirementAnalysisProgress'] {
     if (!readAnalysisProgress || !record.state) return;
     for (const node of record.state.template.nodes) {
-      if (
-        node.type !== requirementAnalysisManifest.type ||
-        !isModernRequirementAnalysisVersion(node.version)
-      )
-        continue;
+      if (!getDocumentWorkflow(node)) continue;
       const attempt = activeWorkflowAttempt(record.state, node.id);
       const request = attempt?.waiting?.request;
       if (attempt?.status !== 'waiting' || request?.kind !== 'job') continue;
@@ -326,6 +326,7 @@ export function createWorkbenchService(
       ),
       nativeTaskByNode,
       requirementDocumentSaveError: requirementDocumentSaveError?.(record.id),
+      technicalDocumentSaveError: technicalDocumentSaveError?.(record.id),
       requirementAnalysisProgress: progressSnapshot(record),
       rollbackStatus: rollbackService
         ? await rollbackService.read(record.id)
@@ -575,7 +576,9 @@ export function createWorkbenchService(
           (record.state.dispatchEnabled ||
             record.state.revisions.some((item) => item.kind === 'rollback') ||
             record.state.artifacts.some(
-              ({ ref }) => ref.kind === REQUIREMENT_ANALYSIS_DRAFT_KIND
+              ({ ref }) =>
+                ref.kind === REQUIREMENT_ANALYSIS_DRAFT_KIND ||
+                ref.kind === TECHNICAL_ANALYSIS_DRAFT_KIND
             ) ||
             record.state.decisions.some((item) => item.kind === 'accepted') ||
             record.state.attempts.some((item) =>

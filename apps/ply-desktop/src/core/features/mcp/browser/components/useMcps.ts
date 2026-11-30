@@ -1,19 +1,15 @@
 import type { HostRef } from '@ply/core/primitives/host/api';
 import type { McpProvidersResponse, McpServer } from '@ply/core/primitives/mcp/api';
 import { useToast } from '@ply/ui/react/primitives';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 import { useAgentInstallationStatuses } from '@core/features/agents/api/browser/use-agent-installation-statuses';
 import { useAgents } from '@core/features/agents/api/browser/use-agents';
-import { getCatalogClient } from '@core/features/catalog/api/browser/client';
 import { getMcpClient } from '@core/features/mcp/api/browser/client';
 import { useInstalledMcpServersLiveModel } from '../live-model-hooks';
 
-const MCP_CATALOG_QUERY_KEY = ['mcp', 'catalog'] as const;
-
 export function useMcps(host: HostRef) {
   const { toast } = useToast();
-  const queryClient = useQueryClient();
   const { data: installed, isLoading: isLoadingInstalled } = useInstalledMcpServersLiveModel(host);
   const { data: agents } = useAgents(host);
   const {
@@ -21,22 +17,6 @@ export function useMcps(host: HostRef) {
     isPending: isLoadingAgentStatuses,
     probeAll,
   } = useAgentInstallationStatuses(host);
-
-  // ── Queries ──────────────────────────────────────────────────────────
-
-  const {
-    data: catalog = [],
-    isPending: isLoadingCatalog,
-    refetch: reload,
-  } = useQuery({
-    queryKey: MCP_CATALOG_QUERY_KEY,
-    queryFn: async () => {
-      const client = await getCatalogClient();
-      const result = await client.getMcpCatalog(undefined);
-      if (result.success) return result.data;
-      throw new Error(result.error.message);
-    },
-  });
 
   const providers = useMemo<McpProvidersResponse[]>(() => {
     const statusesById = new Map((agentStatuses ?? []).map((status) => [status.id, status]));
@@ -47,7 +27,7 @@ export function useMcps(host: HostRef) {
     }));
   }, [agents, agentStatuses]);
 
-  const isLoading = isLoadingCatalog || isLoadingInstalled || isLoadingAgentStatuses;
+  const isLoading = isLoadingInstalled || isLoadingAgentStatuses;
 
   // ── Mutations ────────────────────────────────────────────────────────
 
@@ -92,7 +72,6 @@ export function useMcps(host: HostRef) {
       await new Promise<void>((resolve) => {
         probeAll(undefined, { onSettled: () => resolve() });
       });
-      await queryClient.invalidateQueries({ queryKey: MCP_CATALOG_QUERY_KEY });
     },
     onError: () => {
       toast.error('Failed to refresh MCP data');
@@ -103,14 +82,12 @@ export function useMcps(host: HostRef) {
 
   return {
     installed,
-    catalog,
     providers,
     isLoading,
     isRefreshing: refreshMutation.isPending,
     saveServer,
     removeServer,
     refresh,
-    reload,
   };
 }
 

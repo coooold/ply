@@ -14,6 +14,7 @@ import {
   authoringRequestSchema,
   requirementAnalysisCheckpointSchema,
   requirementQualityProofSchema,
+  technicalQualityProofSchema,
 } from '../api/plugins/schemas';
 import { DEFAULT_WORKBENCH_TEMPLATE_ID, type WorkbenchAction } from '../api/workbench-contract';
 import {
@@ -83,6 +84,33 @@ it('验收报告独立保存；澄清后必须重验，且仅签收能解锁下�
       },
     ],
   };
+  const technicalGate = '明确定义取消接口契约。';
+  const technicalSummary = '取消接口只更新未支付订单。';
+  const technicalModule = '订单模块负责原子状态更新。';
+  const technicalContract = '重复请求返回相同的取消状态。';
+  const technicalInitial = '# 取消订单技术方案\n\n' + technicalSummary + '\n\n' + technicalModule;
+  const technicalFinal = technicalInitial + '\n\ncancel：取消订单。' + technicalContract;
+  const technicalRejected = {
+    summary: '缺少接口契约。',
+    checks: [
+      {
+        ruleIndex: 0,
+        passed: false,
+        score: 30,
+        evidence: '接口未定义。',
+        suggestion: '补齐契约。',
+      },
+    ],
+  };
+  const technicalAccepted = {
+    summary: '契约明确。',
+    checks: [{ ruleIndex: 0, passed: true, score: 100, evidence: technicalContract }],
+    technical: {
+      summary: technicalSummary,
+      modules: [{ repositoryId, path: '.', description: technicalModule }],
+      interfaces: [{ id: 'cancel', title: '取消订单', contract: technicalContract }],
+    },
+  };
   const runGeneralTask = vi
     .fn<GeneralAgentTaskRunner>()
     .mockResolvedValueOnce(JSON.stringify(initialDraft))
@@ -90,6 +118,13 @@ it('验收报告独立保存；澄清后必须重验，且仅签收能解锁下�
     .mockResolvedValueOnce(JSON.stringify(pass))
     .mockResolvedValueOnce(JSON.stringify({ ...initialDraft, markdown: finalMarkdown }))
     .mockResolvedValueOnce(JSON.stringify(finalPass));
+  const runTechnicalTask = vi
+    .fn<GeneralAgentTaskRunner>()
+    .mockResolvedValueOnce(
+      JSON.stringify({ kind: 'technical', markdown: technicalInitial, questions: [] })
+    )
+    .mockResolvedValueOnce(JSON.stringify(technicalRejected))
+    .mockResolvedValueOnce(JSON.stringify(technicalAccepted));
   let host: ReturnType<typeof createWorkbenchHost> | undefined;
   let service: ReturnType<typeof createWorkbenchService> | undefined;
   try {
@@ -142,6 +177,11 @@ it('验收报告独立保存；澄清后必须重验，且仅签收能解锁下�
       runGeneralTask,
       getExecution: () => execution,
     });
+    const authorTechnicalDraft = createReadonlyWorkbenchAuthoring({
+      resolveRepository,
+      runGeneralTask: runTechnicalTask,
+      getExecution: () => execution,
+    });
     host = createWorkbenchHost({
       directory: join(root, 'jobs'),
       resolveRepository,
@@ -154,10 +194,15 @@ it('验收报告独立保存；澄清后必须重验，且仅签收能解锁下�
         },
         cancel: async () => {},
       },
-      authorDraft: (request, signal, jobId) =>
-        authoringRequestSchema.parse(request.request).kind === 'requirement.doc'
-          ? authorDraft(request, signal, jobId)
-          : Promise.resolve({ kind: 'runner-error', message: '测试不运行技术方案 Agent' }),
+      authorDraft: (request, signal, jobId) => {
+        const { kind } = authoringRequestSchema.parse(request.request);
+        if (kind === 'requirement.doc') return authorDraft(request, signal, jobId);
+        if (kind === 'technical.doc') return authorTechnicalDraft(request, signal, jobId);
+        return Promise.resolve({
+          kind: 'runner-error',
+          message: '本测试仅运行需求和技术文档 Agent',
+        });
+      },
     });
     const settings = () =>
       createAppSettingsService({ db: fixture.db, contributions: appSettingsContributions });
@@ -171,6 +216,10 @@ it('验收报告独立保存；澄清后必须重验，且仅签收能解锁下�
       disabledPluginIds: [],
       textOverrides: {
         'ply.requirements': { documentInstructions: '根据材料编写需求正文。', qualityGate: gate },
+        'ply.technical-design': {
+          documentInstructions: '根据需求设计接口。',
+          qualityGate: technicalGate,
+        },
       },
     });
     const open = () => {
@@ -179,19 +228,30 @@ it('验收报告独立保存；澄清后必须重验，且仅签收能解锁下�
         directory: () => join(root, 'documents'),
         state: (key) => repository.get(key)?.state,
       });
+      const technicalSaver = createRequirementDocumentSaver({
+        kind: 'technical.doc',
+        directory: () => join(root, 'documents'),
+        state: (key) => repository.get(key)?.state,
+      });
       const policy = createWorkflowPluginPolicy(settings());
       const result = createWorkbenchService(
         fixture.db,
         loadProject,
         host,
-        saver.reconcile,
+        async (key) => {
+          await saver.reconcile(key);
+          await technicalSaver.reconcile(key);
+        },
         undefined,
         undefined,
         policy.isEnabled,
         policy.readTextOverrides,
-        saver.errorFor
+        saver.errorFor,
+        undefined,
+        undefined,
+        technicalSaver.errorFor
       );
-      return { result, saver };
+      return { result, saver, technicalSaver };
     };
     const opened = open();
     service = opened.result;
@@ -217,12 +277,12 @@ it('验收报告独立保存；澄清后必须重验，且仅签收能解锁下�
     const act = (action: WorkbenchAction) =>
       required(service).procedures.workbenchAct({ id, action });
     const currentState = async () => required((await get()).state);
-    async function until(status: 'waiting' | 'delivered') {
+    async function until(status: 'waiting' | 'delivered', targetId = nodeId) {
       await expect
         .poll(
           async () => {
             await required(service).recover(id);
-            const current = activeWorkflowAttempt(await currentState(), nodeId);
+            const current = activeWorkflowAttempt(await currentState(), targetId);
             return (
               current?.status === status &&
               (status === 'delivered' || current.waiting?.request.kind === 'form')
@@ -231,10 +291,10 @@ it('验收报告独立保存；澄清后必须重验，且仅签收能解锁下�
           { timeout: 10_000 }
         )
         .toBe(true);
-      return required(activeWorkflowAttempt(await currentState(), nodeId));
+      return required(activeWorkflowAttempt(await currentState(), targetId));
     }
-    async function form() {
-      const attempt = await until('waiting');
+    async function form(targetId = nodeId) {
+      const attempt = await until('waiting', targetId);
       const waiting = required(attempt.waiting);
       const state = await currentState();
       const checkpoint = requirementAnalysisCheckpointSchema.parse(
@@ -248,7 +308,7 @@ it('验收报告独立保存；澄清后必须重验，且仅签收能解锁下�
       value: Json
     ): WorkbenchAction => ({
       kind: 'resume',
-      nodeId,
+      nodeId: attempt.nodeId,
       attemptId: attempt.id,
       requestId: waiting.request.id,
       eventId: crypto.randomUUID(),
@@ -391,11 +451,66 @@ it('验收报告独立保存；澄清后必须重验，且仅签收能解锁下�
       const body = await readFile(join(documents, name), 'utf8');
       expect(body).not.toMatch(/需求质量验收报告|ply:requirements-quality-review/u);
     }
-    const downstream = await get();
-    expect(
-      !!downstream.availableActions[technicalId].start ||
-        !!activeWorkflowAttempt(required(downstream.state), technicalId)
-    ).toBe(true);
+    // The full workflow dispatches the technical draft only after the requirement is signed.
+    const technical = await form(technicalId);
+    expect(technical.checkpoint).toMatchObject({
+      qualityGate: [technicalGate],
+      suggestion: { kind: 'technical', markdown: technicalInitial },
+    });
+    const technicalPrompt = runTechnicalTask.mock.calls[0]?.[0];
+    expect(technicalPrompt?.prompt).toContain(finalEvidence);
+    expect(technicalPrompt?.prompt).toContain('根据需求设计接口。');
+    expect(technicalPrompt?.research).toBeUndefined();
+    const downstreamIds = ['test-design', 'development-plan'];
+    const expectBlocked = async () => {
+      const detail = await get();
+      for (const downstreamId of downstreamIds) {
+        expect(detail.availableActions[downstreamId].start).toBe(false);
+        expect(activeWorkflowAttempt(required(detail.state), downstreamId)).toBeUndefined();
+      }
+    };
+    const technicalReply = async (value: Json) => act(replyTo(await form(technicalId), value));
+    await expectBlocked();
+    await technicalReply({ kind: 'review-quality', markdown: technicalInitial });
+    expect((await form(technicalId)).checkpoint.qualityReview?.result).toEqual(technicalRejected);
+    await technicalReply({ kind: 'sign-quality' });
+    expect(selectedWorkflowDelivery(await currentState(), technicalId)).toBeUndefined();
+    await expectBlocked();
+    await technicalReply({ kind: 'save', markdown: technicalFinal });
+    expect((await form(technicalId)).checkpoint.qualityReview).toBeUndefined();
+    await technicalReply({ kind: 'review-quality', markdown: technicalFinal });
+    expect((await form(technicalId)).checkpoint.qualityReview?.result).toEqual(technicalAccepted);
+    expect(runTechnicalTask.mock.calls[2]?.[0]).toMatchObject({
+      prompt: expect.stringContaining(technicalContract),
+    });
+    expect(runTechnicalTask.mock.calls[2]?.[0].research).toBeUndefined();
+    await expectBlocked();
+    await technicalReply({ kind: 'sign-quality' });
+    await until('delivered', technicalId);
+    const afterTechnical = await currentState();
+    const signedTechnical = required(selectedWorkflowDelivery(afterTechnical, technicalId));
+    const valueFor = (ref: { id: string; kind: string; schemaVersion: number; revision: string }) =>
+      afterTechnical.artifacts.find((item) => refKey(item.ref) === refKey(ref))?.value;
+    expect(valueFor(signedTechnical.outputs.document[0])).toEqual({
+      ...technicalAccepted.technical,
+      markdown: technicalFinal,
+      questions: [],
+    });
+    expect(valueFor(signedTechnical.outputs.interfaces[0])).toEqual({
+      interfaces: technicalAccepted.technical.interfaces,
+    });
+    const technicalProof = technicalQualityProofSchema.parse(
+      valueFor(signedTechnical.outputs.quality[0])
+    );
+    expect(technicalProof.document).toEqual(signedTechnical.outputs.document[0]);
+    expect(activeWorkflowAttempt(afterTechnical, 'test-design')?.inputs.technical).toEqual(
+      signedTechnical.outputs.document
+    );
+    const savedTechnical = (await readdir(documents)).find((name) =>
+      /^技术方案-.*-已验收-/u.test(name)
+    );
+    expect(await readFile(join(documents, required(savedTechnical)), 'utf8')).toBe(technicalFinal);
+    expect(await readFile(workingPath, 'utf8')).toBe(finalMarkdown);
   } finally {
     service?.dispose();
     await host?.dispose();

@@ -1,9 +1,5 @@
 import type { HostRef } from '@ply/core/primitives/host/api';
-import type {
-  McpCatalogEntry,
-  McpProvidersResponse,
-  McpServer,
-} from '@ply/core/primitives/mcp/api';
+import type { McpProvidersResponse, McpServer } from '@ply/core/primitives/mcp/api';
 import { isSupportedAgentProviderId } from '@ply/plugins/agents/types';
 import { Button, Field, Input, MicroLabel, Select, Sheet } from '@ply/ui/react/primitives';
 import { useForm } from '@tanstack/react-form';
@@ -18,10 +14,7 @@ import { useViewScope, ViewScopeInstanceProvider } from '@core/primitives/view-s
 import { KeyValueSection, type KVEntry } from './KeyValueSection';
 import { SyncToAgentsSection } from './SyncToAgentsSection';
 
-export type McpDrawerMode =
-  | { type: 'add-catalog'; entry: McpCatalogEntry }
-  | { type: 'add-custom' }
-  | { type: 'edit'; server: McpServer };
+export type McpDrawerMode = { type: 'add-custom' } | { type: 'edit'; server: McpServer };
 
 interface McpDrawerProps {
   open: boolean;
@@ -94,10 +87,6 @@ const McpDrawerContent: React.FC<McpDrawerContentProps> = ({
   onRemove,
 }) => {
   const isEdit = mode.type === 'edit';
-  const isCatalog = mode.type === 'add-catalog';
-  const credentialKeys = isCatalog
-    ? new Map(mode.entry.credentialKeys.map((c) => [c.key, c.required]))
-    : new Map<string, boolean>();
 
   const nextId = useRef(0);
   const makeId = () => nextId.current++;
@@ -166,19 +155,10 @@ const McpDrawerContent: React.FC<McpDrawerContentProps> = ({
     <>
       <Sheet.Header>
         <MicroLabel>MCP Server</MicroLabel>
-        <Sheet.Title>
-          {isEdit
-            ? 'Edit MCP Server'
-            : isCatalog
-              ? `Add ${form.state.values.name}`
-              : 'Add Custom MCP Server'}
-        </Sheet.Title>
+        <Sheet.Title>{isEdit ? 'Edit MCP Server' : 'Add Custom MCP Server'}</Sheet.Title>
       </Sheet.Header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        {isCatalog && mode.entry.description && (
-          <p className="text-muted-foreground mb-4 text-xs">{mode.entry.description}</p>
-        )}
         <Field.Group>
           <form.Field name="name">
             {(field) => (
@@ -187,37 +167,35 @@ const McpDrawerContent: React.FC<McpDrawerContentProps> = ({
                 <Input
                   value={field.state.value}
                   onChange={(e) => field.handleChange(e.target.value)}
-                  disabled={isCatalog || isEdit}
+                  disabled={isEdit}
                   placeholder="my-server"
                 />
               </Field.Root>
             )}
           </form.Field>
 
-          {!isCatalog && (
-            <form.Field name="transport">
-              {(field) => (
-                <Field.Root>
-                  <Field.Label>Transport</Field.Label>
-                  <Select.Root
-                    value={field.state.value}
-                    onValueChange={(v) => {
-                      const next = v as 'stdio' | 'http';
-                      field.handleChange(next);
-                    }}
-                  >
-                    <Select.Trigger>
-                      <Select.Value />
-                    </Select.Trigger>
-                    <Select.Content>
-                      <Select.Item value="stdio">stdio</Select.Item>
-                      <Select.Item value="http">http</Select.Item>
-                    </Select.Content>
-                  </Select.Root>
-                </Field.Root>
-              )}
-            </form.Field>
-          )}
+          <form.Field name="transport">
+            {(field) => (
+              <Field.Root>
+                <Field.Label>Transport</Field.Label>
+                <Select.Root
+                  value={field.state.value}
+                  onValueChange={(v) => {
+                    const next = v as 'stdio' | 'http';
+                    field.handleChange(next);
+                  }}
+                >
+                  <Select.Trigger>
+                    <Select.Value />
+                  </Select.Trigger>
+                  <Select.Content>
+                    <Select.Item value="stdio">stdio</Select.Item>
+                    <Select.Item value="http">http</Select.Item>
+                  </Select.Content>
+                </Select.Root>
+              </Field.Root>
+            )}
+          </form.Field>
 
           <form.Subscribe selector={(state) => state.values.transport}>
             {(transport) => (
@@ -231,7 +209,6 @@ const McpDrawerContent: React.FC<McpDrawerContentProps> = ({
                           <Input
                             value={field.state.value}
                             onChange={(e) => field.handleChange(e.target.value)}
-                            disabled={isCatalog}
                             placeholder="npx"
                           />
                         </Field.Root>
@@ -244,10 +221,9 @@ const McpDrawerContent: React.FC<McpDrawerContentProps> = ({
                           <textarea
                             value={field.state.value}
                             onChange={(e) => field.handleChange(e.target.value)}
-                            disabled={isCatalog}
                             placeholder={'-y\nmy-mcp-server'}
                             rows={3}
-                            className="border-input placeholder:text-muted-foreground focus-visible:ring-ring flex w-full rounded-md border bg-background px-3 py-2 text-sm ring-offset-background focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                            className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none"
                           />
                         </Field.Root>
                       )}
@@ -263,7 +239,6 @@ const McpDrawerContent: React.FC<McpDrawerContentProps> = ({
                         <Input
                           value={field.state.value}
                           onChange={(e) => field.handleChange(e.target.value)}
-                          disabled={isCatalog}
                           placeholder="https://mcp.example.com"
                         />
                       </Field.Root>
@@ -282,7 +257,6 @@ const McpDrawerContent: React.FC<McpDrawerContentProps> = ({
                 onChange={(entries) => field.handleChange(entries)}
                 addLabel="+ Add env var"
                 makeId={makeId}
-                credentialKeys={credentialKeys}
                 splitEnvPaste
               />
             )}
@@ -299,7 +273,6 @@ const McpDrawerContent: React.FC<McpDrawerContentProps> = ({
                       onChange={(entries) => field.handleChange(entries)}
                       addLabel="+ Add header"
                       makeId={makeId}
-                      credentialKeys={credentialKeys}
                     />
                   )}
                 </form.Field>
@@ -383,31 +356,6 @@ function getInitialState(mode: McpDrawerMode) {
       cwd: s.cwd,
       timeout: s.timeout,
       oauth: s.oauth,
-    };
-  }
-  if (mode.type === 'add-catalog') {
-    const cfg = mode.entry.defaultConfig;
-    const isHttp = cfg.type === 'http' || ('url' in cfg && !('command' in cfg));
-    const clearPlaceholders = (entries: [string, string][]): [string, string][] =>
-      entries.map(([k, v]) => [k, typeof v === 'string' && v.includes('YOUR_') ? '' : v]);
-    return {
-      name: mode.entry.key,
-      transport: (isHttp ? 'http' : 'stdio') as 'stdio' | 'http',
-      command: (cfg.command as string) ?? '',
-      args: Array.isArray(cfg.args) ? (cfg.args as string[]).join('\n') : '',
-      url: (cfg.url as string) ?? '',
-      env: clearPlaceholders(Object.entries((cfg.env as Record<string, string>) ?? {})),
-      headers: clearPlaceholders(Object.entries((cfg.headers as Record<string, string>) ?? {})),
-      providers: [] as string[],
-      enabled: typeof cfg.enabled === 'boolean' ? cfg.enabled : undefined,
-      cwd: typeof cfg.cwd === 'string' ? cfg.cwd : undefined,
-      timeout: typeof cfg.timeout === 'number' ? cfg.timeout : undefined,
-      oauth:
-        cfg.oauth === true
-          ? {}
-          : cfg.oauth === false || (typeof cfg.oauth === 'object' && cfg.oauth !== null)
-            ? (cfg.oauth as Record<string, unknown> | false)
-            : undefined,
     };
   }
   return {

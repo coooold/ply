@@ -1,17 +1,25 @@
 import { CircleCheck, CircleX } from 'lucide-react';
 import { useId } from 'react';
-import { validateRequirementQualityReview } from '../api/plugins/requirement-quality';
-import type { RequirementQualityReview } from '../api/plugins/schemas';
+import {
+  validateRequirementQualityReview,
+  validateTechnicalQualityReview,
+} from '../api/plugins/requirement-quality';
+import type { RequirementAnalysisCheckpoint } from '../api/plugins/schemas';
 
 export function WorkbenchRequirementAcceptanceResult({
   report,
+  technical = false,
 }: {
-  report: RequirementQualityReview;
+  report: NonNullable<RequirementAnalysisCheckpoint['qualityReview']>;
+  technical?: boolean;
 }) {
   const titleId = useId();
   const { rules, result } = report;
   const byRule = new Map(result.checks.map((check) => [check.ruleIndex, check]));
-  const valid = validateRequirementQualityReview(rules, result);
+  const valid = (technical ? validateTechnicalQualityReview : validateRequirementQualityReview)(
+    rules,
+    result
+  );
   const passed = valid && result.checks.every((check) => check.passed);
   const passedCount = result.checks.filter((check) => check.passed).length;
   const average = valid

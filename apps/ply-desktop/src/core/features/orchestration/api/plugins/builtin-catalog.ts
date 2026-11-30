@@ -7,7 +7,7 @@ import { milestoneGateManifest } from '../../plugins/builtin/milestone-gate/mani
 import { repoIntegrateManifest } from '../../plugins/builtin/repo-integrate/manifest';
 import { simpleRepoTaskManifest } from '../../plugins/builtin/repo-task/manifest';
 import { requirementQualityManifest } from '../../plugins/builtin/requirements/manifest';
-import { technicalDesignManifest } from '../../plugins/builtin/technical-design/manifest';
+import { technicalDesignQualityManifest } from '../../plugins/builtin/technical-design/manifest';
 import { testDesignManifest } from '../../plugins/builtin/test-design/manifest';
 import { describeNodePlugin, type PluginDescriptor } from './protocol';
 
@@ -15,7 +15,7 @@ import { describeNodePlugin, type PluginDescriptor } from './protocol';
 export const builtinPluginDescriptors: readonly PluginDescriptor[] = Object.freeze(
   [
     requirementQualityManifest,
-    technicalDesignManifest,
+    technicalDesignQualityManifest,
     testDesignManifest,
     developmentPlanManifest,
     simpleRepoTaskManifest,

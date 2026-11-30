@@ -78,6 +78,7 @@ const detail = summary.extend({
   requirementAnalysisProgress: requirementAnalysisProgressSchema.optional(),
   rollbackStatus: activitySchema,
   requirementDocumentSaveError: z.string().optional(),
+  technicalDocumentSaveError: z.string().optional(),
 });
 const json = z.json();
 const template = templateKey.extend({ title, definition: json });

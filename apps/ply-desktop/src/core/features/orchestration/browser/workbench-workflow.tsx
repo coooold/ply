@@ -10,6 +10,7 @@ import {
 import { getHostClient } from '@core/primitives/desktop-host/browser/host-client';
 import { getOrchestrationClient } from '../api/client';
 import { allRequirementsEventKey } from '../api/contract';
+import { getDocumentWorkflow } from '../api/plugins/document-workflow';
 import type { TemplateNode } from '../api/plugins/graph';
 import { refSchema, type Json, type Ref } from '../api/plugins/protocol';
 import {
@@ -17,7 +18,6 @@ import {
   candidateSetSchema,
   developmentPlanSchema,
   REQUIREMENT_ANALYSIS_FINISHED,
-  REQUIREMENT_ANALYSIS_FORM_KIND,
   REQUIREMENT_ANALYSIS_INTERRUPTED,
   requirementAnalysisCheckpointSchema,
   taskConfigSchema,
@@ -36,10 +36,6 @@ import {
   type WorkflowDelivery,
   type WorkflowState,
 } from '../api/workflow-state';
-import {
-  isModernRequirementAnalysisVersion,
-  REQUIREMENT_QUALITY_VERSION,
-} from '../plugins/builtin/requirements/manifest';
 import { useRequirementAnalysisProgress } from './use-requirement-analysis-progress';
 import type {
   RequirementDraftSave,
@@ -78,7 +74,7 @@ type Decide = Extract<WorkbenchAction, { kind: 'decide' }>;
 type DecisionItems = Decide['items'];
 type Invoke = (
   action: WorkbenchAction,
-  followUp?: 'retry-requirement-analysis' | 'autosave-requirement-draft'
+  followUp?: 'restart-document-authoring' | 'autosave-requirement-draft'
 ) => Promise<boolean>;
 type DetailWithWorkflow = WorkbenchDetail & { state: WorkflowState };
 type ProjectBinding = WorkbenchDetail['projects'][number];
@@ -112,12 +108,6 @@ function nodeTitle(node: TemplateNode, projected?: string) {
   }
   return projected ?? types[node.type] ?? node.type;
 }
-
-const isRequirementAnalysisNode = (node: TemplateNode) =>
-  node.type === 'ply.requirements' && isModernRequirementAnalysisVersion(node.version);
-
-const isQualityRequirementNode = (node: TemplateNode) =>
-  node.type === 'ply.requirements' && node.version === REQUIREMENT_QUALITY_VERSION;
 
 const decisionItem = (delivery: WorkflowDelivery): DecisionItems[number] => ({
   nodeId: delivery.nodeId,
@@ -183,9 +173,10 @@ function diagramNodeStatus(
     selectedWorkflowDelivery(state, node.id)
   )
     return view('待重新核对', 'warning');
-  const analysis = isRequirementAnalysisNode(node);
-  const quality = isQualityRequirementNode(node);
-  if (quality && !attempt && canStart) return view('待分析', 'active');
+  const analysis = getDocumentWorkflow(node);
+  const quality = !!analysis?.qualityKind;
+  if (quality && !attempt && canStart)
+    return view(analysis?.documentKind === 'technical.doc' ? '待设计' : '待分析', 'active');
   if (quality && attempt?.status === 'running') return view('处理中', 'active');
   if (analysis && attempt?.status === 'waiting' && attempt.waiting) {
     const checkpoint = requirementAnalysisCheckpointSchema.safeParse(
@@ -346,9 +337,12 @@ function NodeCard({
         ref.kind === request.schema.kind &&
         ref.schemaVersion === request.schema.schemaVersion
     );
-  const isRequirementAnalysis = isRequirementAnalysisNode(node);
-  const isQualityRequirement = isQualityRequirementNode(node);
-  const terminalAnalysis = isRequirementAnalysis && attempt?.status === 'failed';
+  const documentWorkflow = getDocumentWorkflow(node);
+  const interactiveDocument = !!documentWorkflow;
+  const qualityDocument = !!documentWorkflow?.qualityKind;
+  const technicalDocument = documentWorkflow?.documentKind === 'technical.doc';
+  const documentLabel = documentWorkflow?.documentLabel ?? '需求文档';
+  const terminalAnalysis = interactiveDocument && attempt?.status === 'failed';
   const checkpointValue = waiting
     ? artifacts.get(refKey(waiting.checkpoint))?.value
     : terminalAnalysis
@@ -365,32 +359,35 @@ function NodeCard({
   const suggestion = checkpoint?.suggestion;
   const draft = suggestion ?? (previous && artifacts.get(refKey(previous))?.value);
   const analysisForm =
-    isRequirementAnalysis &&
+    interactiveDocument &&
     request?.kind === 'form' &&
-    request.schema.kind === REQUIREMENT_ANALYSIS_FORM_KIND &&
+    request.schema.kind === documentWorkflow.formKind &&
     request.schema.schemaVersion === 1;
-  const analysis = isRequirementAnalysis
+  const analysis = interactiveDocument
     ? requirementAnalysisCheckpointSchema.safeParse(checkpoint).data
     : undefined;
   const analysisDraft = analysis?.suggestion?.markdown;
-  const draftFailure = isRequirementAnalysis ? checkpointFailure(attempt, analysis) : undefined;
+  const draftFailure = interactiveDocument ? checkpointFailure(attempt, analysis) : undefined;
   const jobFailure =
     terminalAnalysis && attempt.failure
       ? { id: 'attempt:' + attempt.id, ...attempt.failure }
       : draftFailure && { ...draftFailure, id: 'job:' + attempt?.id + '/' + draftFailure.id };
-  const diskFailure = detail.requirementDocumentSaveError
+  const diskSaveError = technicalDocument
+    ? detail.technicalDocumentSaveError
+    : detail.requirementDocumentSaveError;
+  const diskFailure = diskSaveError
     ? {
-        id: 'document:' + detail.requirementDocumentSaveError,
-        message: '需求文档保存失败：' + detail.requirementDocumentSaveError,
+        id: 'document:' + diskSaveError,
+        message: documentLabel + '保存失败：' + diskSaveError,
       }
     : undefined;
   const activeFailure =
-    isRequirementAnalysis && activePanel
+    interactiveDocument && activePanel
       ? [commandError, diskFailure, jobFailure].find(
           (item) => item && !dismissedFailures.has(item.id)
         )
       : undefined;
-  const analysisJob = isRequirementAnalysis && request?.kind === 'job' ? request : undefined;
+  const analysisJob = interactiveDocument && request?.kind === 'job' ? request : undefined;
   const pendingFormValue =
     attempt?.pendingEvent?.kind === 'form' ? attempt.pendingEvent.value : undefined;
   const pendingFormKind =
@@ -414,25 +411,26 @@ function NodeCard({
         (pendingStop.code === REQUIREMENT_ANALYSIS_INTERRUPTED ||
           pendingStop.code === REQUIREMENT_ANALYSIS_FINISHED)));
   const analysisRunning =
-    isRequirementAnalysis &&
+    interactiveDocument &&
     !analysisStopping &&
     ((attempt?.status === 'running' && !analysisSaving) ||
       (!!analysisJob && attempt?.status === 'waiting'));
   const qualityReviewRunning =
-    isQualityRequirement &&
+    qualityDocument &&
     (analysisRunning || analysisStopping) &&
     (analysis?.qualityReviewPending === true || pendingFormKind === 'review-quality');
   const liveProgress = useRequirementAnalysisProgress(
     detail.id,
     analysisJob && (analysisRunning || analysisStopping) ? attempt?.id : undefined,
     analysisRunning || analysisStopping ? analysisJob?.id : undefined,
-    detail.requirementAnalysisProgress
+    detail.requirementAnalysisProgress,
+    documentLabel
   );
   const analysisEditable =
     analysisForm && (!!actions?.resume || analysisSaving) && detail.status !== 'archived';
   const analysisBusy = analysisRunning || analysisStopping;
   const lastAnalysisJob =
-    isRequirementAnalysis && !analysisBusy && attempt
+    interactiveDocument && !analysisBusy && attempt
       ? authoringResultSchema.safeParse(
           [...attempt.consumedEvents].reverse().find((event) => event.kind === 'job')?.value
         ).data
@@ -442,8 +440,9 @@ function NodeCard({
   let analysisActivity: string | undefined;
   if (analysisStopping) analysisActivity = '正在停止本轮分析…';
   else if (qualityReviewRunning) analysisActivity = qualityReviewStatus;
-  else if (analysisRunning) analysisActivity = liveProgress?.activity ?? '正在生成需求文档…';
-  else if (isRequirementAnalysis) {
+  else if (analysisRunning)
+    analysisActivity = liveProgress?.activity ?? `正在生成${documentLabel}…`;
+  else if (interactiveDocument) {
     if (attempt?.status === 'cancelled') analysisActivity = '本轮分析已停止。';
     else if (attempt?.status === 'paused') analysisActivity = '本轮分析已暂停，等待核对。';
     else if (lastAnalysisJob?.kind === 'runner-error') {
@@ -467,24 +466,33 @@ function NodeCard({
   }
 
   const analysisInFlight =
-    isRequirementAnalysis &&
+    interactiveDocument &&
     (attempt?.status === 'running' ||
       attempt?.status === 'waiting' ||
       attempt?.status === 'paused' ||
       attempt?.status === 'cancelling');
-  const showRevision = !isRequirementAnalysis && !!actions?.revise;
   const retryAnalysis =
-    isRequirementAnalysis &&
-    !selected &&
+    interactiveDocument &&
+    (!selected || technicalDocument) &&
     actions?.pluginEnabled !== false &&
     ((actions?.revise && ['failed', 'cancelled'].includes(attempt?.status ?? '')) ||
       attempt?.status === 'paused');
+  const showRevision =
+    !!actions?.revise &&
+    (!interactiveDocument ||
+      (technicalDocument &&
+        actions.pluginEnabled !== false &&
+        !actions.start &&
+        !analysisInFlight &&
+        !retryAnalysis &&
+        !!(review || selected)));
   const showDecision =
     !!selected &&
-    (isRequirementAnalysis
+    (interactiveDocument
       ? !!actions?.accept && !analysisInFlight
       : !!(actions?.accept || actions?.return));
-  const canStartAnalysis = isRequirementAnalysis && !!actions?.start && !selected;
+  const canStartAnalysis =
+    interactiveDocument && !!actions?.start && (!selected || technicalDocument);
   const showAnalysisEditor =
     canStartAnalysis ||
     retryAnalysis ||
@@ -494,10 +502,10 @@ function NodeCard({
     (terminalAnalysis && (!selected || !!analysisDraft));
   // Do not show the previous delivery beneath an active draft or treat its review as
   // current. Explicit links from downstream stages can still open an exact version.
-  const shownDeliveries = isRequirementAnalysis
+  const shownDeliveries = interactiveDocument
     ? deliveries.filter(
         (delivery) =>
-          (delivery.id === selected?.id && (!isQualityRequirement || !showAnalysisEditor)) ||
+          (delivery.id === selected?.id && (!qualityDocument || !showAnalysisEditor)) ||
           (requestedDocumentId &&
             Object.values(delivery.outputs)
               .flat()
@@ -587,10 +595,12 @@ function NodeCard({
       formEvent.current?.request === attempt?.id + '/' + expectedRequestId &&
       formEvent.current.value === encoded;
     if (before.requestId !== expectedRequestId && !exactReplay) return;
+    const storedCriteria = (suggestion: NonNullable<RequirementAnalysisCheckpoint['suggestion']>) =>
+      'successCriteria' in suggestion ? suggestion.successCriteria : [];
     const criteria =
       exactReplay && draftSaveEvent.current
         ? draftSaveEvent.current.criteria
-        : (value.successCriteria ?? before.suggestion.successCriteria).join('\n');
+        : (value.successCriteria ?? storedCriteria(before.suggestion)).join('\n');
     draftSaveEvent.current = { requestId: expectedRequestId, value: encoded, criteria };
     if (!(await submit(value, expectedRequestId, true))) return;
     const after = cachedAnalysisForm();
@@ -598,7 +608,7 @@ function NodeCard({
       !after ||
       after.requestId === expectedRequestId ||
       after.suggestion.markdown !== value.markdown ||
-      after.suggestion.successCriteria.join('\n') !== criteria
+      storedCriteria(after.suggestion).join('\n') !== criteria
     )
       return;
     return { requestId: after.requestId, markdown: value.markdown, criteria };
@@ -628,8 +638,8 @@ function NodeCard({
   const title = titleById(node.id);
   const dependencies = workflowDependencies(node);
   const analysisStatus =
-    isRequirementAnalysis && actions?.accept && showDecision
-      ? isQualityRequirement
+    interactiveDocument && actions?.accept && showDecision
+      ? qualityDocument
         ? '待签收'
         : '待验收'
       : undefined;
@@ -650,14 +660,14 @@ function NodeCard({
     <article
       aria-label={title}
       className={
-        isRequirementAnalysis
+        interactiveDocument
           ? 'min-w-0 space-y-3'
           : nested
             ? 'min-w-0 space-y-3 rounded-md bg-background p-3'
             : noteSurface
       }
     >
-      {!isRequirementAnalysis && (
+      {!interactiveDocument && (
         <header className="space-y-2">
           <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <Heading className="min-w-0 text-sm font-semibold wrap-anywhere">{title}</Heading>
@@ -689,11 +699,11 @@ function NodeCard({
           </p>
         </header>
       )}
-      {isRequirementAnalysis &&
-        !isQualityRequirement &&
+      {interactiveDocument &&
+        !qualityDocument &&
         (status === '待验收' || status === '待签收' || status === '已签收') && (
           <p className="text-xs text-foreground-muted">
-            {status === '已签收' && !isQualityRequirement ? '已验收' : status}
+            {status === '已签收' && !qualityDocument ? '已验收' : status}
           </p>
         )}
       {actions?.pluginEnabled === false && (
@@ -701,7 +711,7 @@ function NodeCard({
           此插件已禁用。要执行此节点，请在设置中启用「{detail.nodeTitles[node.id] ?? node.type}」。
         </p>
       )}
-      {!isRequirementAnalysis && commandError && (
+      {!interactiveDocument && commandError && (
         <p role="alert" className="text-sm break-words">
           {commandError.message}
         </p>
@@ -713,13 +723,17 @@ function NodeCard({
           savingDraft={'savingDraft' in activeFailure && activeFailure.savingDraft === true}
           retryDocument={
             activeFailure === diskFailure
-              ? { run: () => void execute({ kind: 'recover' }), busy }
+              ? {
+                  run: () => void execute({ kind: 'recover' }),
+                  busy,
+                  ...(technicalDocument && { hint: '请检查文档保存目录是否可写，再重试。' }),
+                }
               : undefined
           }
           dismiss={() => setDismissedFailures((seen) => new Set([...seen, activeFailure.id]))}
         />
       )}
-      {!isRequirementAnalysis && waiting && (
+      {!interactiveDocument && waiting && (
         <p role="status" className="text-sm">
           {waiting.reason}
         </p>
@@ -740,7 +754,7 @@ function NodeCard({
           )}
         </div>
       )}
-      {!isRequirementAnalysis && attempt?.failure && (
+      {!interactiveDocument && attempt?.failure && (
         <div role="alert" className="space-y-1 text-sm">
           <p>
             {attempt.failure.message}（{attempt.failure.code}）
@@ -763,7 +777,7 @@ function NodeCard({
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 empty:hidden">
-        {actions?.start && !isRequirementAnalysis && (
+        {actions?.start && !interactiveDocument && (
           <Button
             size="sm"
             variant="primary"
@@ -773,7 +787,7 @@ function NodeCard({
             {node.type === 'ply.archive' ? '核对交付并归档' : '开始'}
           </Button>
         )}
-        {!isRequirementAnalysis && task && (
+        {!interactiveDocument && task && (
           <Button
             size="sm"
             disabled={openingTask}
@@ -798,7 +812,7 @@ function NodeCard({
             打开任务 IDE
           </Button>
         )}
-        {!isRequirementAnalysis && actions?.cancel && attempt && (
+        {!interactiveDocument && actions?.cancel && attempt && (
           <Button
             size="sm"
             disabled={busy}
@@ -807,7 +821,7 @@ function NodeCard({
             停止本轮
           </Button>
         )}
-        {!isRequirementAnalysis &&
+        {!interactiveDocument &&
           attempt?.status === 'paused' &&
           actions?.pluginEnabled !== false && (
             <Button size="sm" disabled={busy} onClick={() => void execute({ kind: 'recover' })}>
@@ -847,9 +861,9 @@ function NodeCard({
           {openError}
         </p>
       )}
-      {isRequirementAnalysis && diskFailure && dismissedFailures.has(diskFailure.id) && (
+      {interactiveDocument && diskFailure && dismissedFailures.has(diskFailure.id) && (
         <div role="alert" className="space-y-2 text-sm wrap-anywhere">
-          <p>需求文档保存失败：{detail.requirementDocumentSaveError}</p>
+          <p>{diskFailure.message}</p>
           <Button size="sm" disabled={busy} onClick={() => void execute({ kind: 'recover' })}>
             重试保存
           </Button>
@@ -860,7 +874,8 @@ function NodeCard({
           key={attempt?.id}
           busy={busy || analysisStopping}
           analysis={analysis}
-          controlsHost={isQualityRequirement ? controlsHost : undefined}
+          technical={technicalDocument}
+          controlsHost={qualityDocument ? controlsHost : undefined}
           onStart={
             canStartAnalysis ? () => void execute({ kind: 'start', nodeId: node.id }) : undefined
           }
@@ -870,8 +885,12 @@ function NodeCard({
                   void (attempt?.status === 'paused'
                     ? execute({ kind: 'recover' })
                     : execute(
-                        { kind: 'revise', nodeId: node.id, reason: '重试首次需求分析' },
-                        'retry-requirement-analysis'
+                        {
+                          kind: 'revise',
+                          nodeId: node.id,
+                          reason: technicalDocument ? '重试技术方案设计' : '重试首次需求分析',
+                        },
+                        'restart-document-authoring'
                       ))
               : undefined
           }
@@ -892,20 +911,23 @@ function NodeCard({
               ? () => controlAnalysis('finish-requirement-analysis')
               : undefined
           }
-          quality={isQualityRequirement ? { reviewRunning: qualityReviewRunning } : undefined}
+          quality={qualityDocument ? { reviewRunning: qualityReviewRunning } : undefined}
           visible={activePanel}
           onSaveDraft={saveDraft}
-          onSubmit={isQualityRequirement ? submitAnalysis : submit}
+          onSubmit={qualityDocument ? submitAnalysis : submit}
         />
-      ) : isRequirementAnalysis && analysisDraft ? (
+      ) : interactiveDocument && analysisDraft ? (
         <>
-          {isQualityRequirement && analysis?.qualityReview && (
-            <WorkbenchRequirementAcceptanceResult report={analysis.qualityReview} />
+          {qualityDocument && analysis?.qualityReview && (
+            <WorkbenchRequirementAcceptanceResult
+              report={analysis.qualityReview}
+              technical={technicalDocument}
+            />
           )}
-          <WorkbenchRequirementDraft markdown={analysisDraft} />
+          <WorkbenchRequirementDraft markdown={analysisDraft} documentLabel={documentLabel} />
         </>
       ) : null}
-      {!isRequirementAnalysis && actions?.resume && request?.kind === 'form' && attempt && (
+      {!interactiveDocument && actions?.resume && request?.kind === 'form' && attempt && (
         <WorkbenchForm
           key={attempt.id + '/' + request.id}
           schema={request.schema}
@@ -922,7 +944,7 @@ function NodeCard({
           onSubmit={submit}
         />
       )}
-      {!isRequirementAnalysis && review && (
+      {(!interactiveDocument || technicalDocument) && review && (
         <div className="space-y-1 text-sm">
           <p>
             <strong>上游输入已变更，待复核</strong> · {review.reason}
@@ -945,12 +967,12 @@ function NodeCard({
           artifacts={artifacts}
           projectNames={projects}
           documents={documents}
-          qualityReviewedRequirement={isQualityRequirement}
+          documentWorkflow={documentWorkflow}
         />
       ))}
-      {selected && actions && showDecision && !isQualityRequirement && (
+      {selected && actions && showDecision && !qualityDocument && (
         <div className="space-y-2">
-          {!isRequirementAnalysis && (
+          {!interactiveDocument && (
             <WorkbenchField title={actions.accept ? '签收备注（退回时必填）' : '退回原因'}>
               <WorkbenchTextarea value={note} onChange={setNote} />
             </WorkbenchField>
@@ -963,14 +985,14 @@ function NodeCard({
                 disabled={busy}
                 onClick={() => void decide('accept')}
               >
-                {isRequirementAnalysis
+                {interactiveDocument
                   ? '验收通过'
                   : node.type === 'ply.development-plan'
                     ? '批准此版计划'
                     : '签收此版'}
               </Button>
             )}
-            {!isRequirementAnalysis && actions.return && (
+            {!interactiveDocument && actions.return && (
               <Button
                 size="sm"
                 disabled={busy || !note.trim()}
@@ -995,7 +1017,7 @@ function NodeCard({
           </div>
         </div>
       )}
-      {!isRequirementAnalysis && actions && (showRevision || actions.reuse) && (
+      {actions && (showRevision || (!interactiveDocument && actions.reuse)) && (
         <div className="space-y-2">
           <WorkbenchField title={review ? '复核意见' : '修订原因'}>
             <WorkbenchTextarea value={reason} onChange={setReason} maxLength={8000} />
@@ -1006,7 +1028,9 @@ function NodeCard({
                 size="sm"
                 disabled={busy || !reason.trim()}
                 onClick={async () => {
-                  if (await execute({ kind: 'revise', nodeId: node.id, reason })) setReason('');
+                  const followUp = technicalDocument ? 'restart-document-authoring' : undefined;
+                  if (await execute({ kind: 'revise', nodeId: node.id, reason }, followUp))
+                    setReason('');
                 }}
               >
                 {node.type === 'ply.archive' ? '重新核对交付' : '开始新一轮'}
@@ -1040,7 +1064,7 @@ function NodeCard({
         .map((entry) => (
           <WorkbenchAttemptHistory key={entry.id} requirementId={detail.id} attempt={entry} />
         ))}
-      {!isRequirementAnalysis &&
+      {(!interactiveDocument || technicalDocument) &&
         state.revisions
           .filter((revision) => revision.nodeId === node.id)
           .map((revision, index) => (
@@ -1182,10 +1206,8 @@ function WorkflowNodes({
   const selectedTabId =
     tabs.selected && reachedTabs.has(tabs.selected) ? tabs.selected : suggestedTabId;
   const selectedStep = steps.find((step) => step.tabId === selectedTabId);
-  const showingRequirementAnalysis =
-    selectedStep?.kind === 'node' && isRequirementAnalysisNode(selectedStep.node);
-  const showingQualityRequirement =
-    selectedStep?.kind === 'node' && isQualityRequirementNode(selectedStep.node);
+  const selectedDocumentWorkflow =
+    selectedStep?.kind === 'node' ? getDocumentWorkflow(selectedStep.node) : undefined;
   const documentScope = useId();
   const scrollHost = useRef<HTMLDivElement>(null);
   const activeTab = useRef(selectedTabId);
@@ -1425,11 +1447,11 @@ function WorkflowNodes({
             />
           </div>
         </header>
-        {showingQualityRequirement && (
+        {selectedDocumentWorkflow?.qualityKind && (
           <div
             ref={setControlsHost}
             role="group"
-            aria-label="需求分析操作"
+            aria-label={`${selectedDocumentWorkflow.label}操作`}
             className="min-w-0 shrink-0 empty:hidden"
           />
         )}
@@ -1456,7 +1478,7 @@ function WorkflowNodes({
                   )}
               </Tabs.Panel>
             ))}
-            {!showingRequirementAnalysis && (
+            {!selectedDocumentWorkflow && (
               <WorkbenchRollbackStatus
                 detail={detail}
                 projects={projects}
@@ -1675,7 +1697,7 @@ export const WorkbenchWorkflow = observer(function WorkbenchWorkflow({
               async () => {
                 const api = await getOrchestrationClient();
                 const latest = await api.workbenchAct({ id: requirementId, action });
-                if (followUp === 'retry-requirement-analysis' && action.kind === 'revise') {
+                if (followUp === 'restart-document-authoring' && action.kind === 'revise') {
                   // Keep the reset visible if dispatch fails so the owner can retry the start.
                   updateDetailCache(latest);
                   return api.workbenchAct({

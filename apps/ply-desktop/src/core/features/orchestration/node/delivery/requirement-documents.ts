@@ -5,12 +5,16 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { KeyedMutex } from '@ply/shared/concurrency';
 import { z } from 'zod';
+import { getDocumentWorkflow } from '../../api/plugins/document-workflow';
 import type { Ref } from '../../api/plugins/protocol';
 import {
   REQUIREMENT_ANALYSIS_DRAFT_KIND,
+  TECHNICAL_ANALYSIS_DRAFT_KIND,
   requirementAnalysisCheckpointSchema,
   requirementAnalysisDraftSchema,
   requirementDocumentSchema,
+  technicalAnalysisDraftSchema,
+  technicalDocumentSchema,
 } from '../../api/plugins/schemas';
 import {
   activeWorkflowAttempt,
@@ -19,12 +23,9 @@ import {
   type WorkflowState,
 } from '../../api/workflow-state';
 import { requirementDocumentsDirectorySchema } from '../../contributions/settings';
-import {
-  REQUIREMENT_QUALITY_VERSION,
-  isModernRequirementAnalysisVersion,
-} from '../../plugins/builtin/requirements/manifest';
 
 type DocumentFormat = 'legacy' | 'quality';
+type DocumentKind = 'requirement.doc' | 'technical.doc';
 type SaveVersion = {
   format: DocumentFormat;
   index: number;
@@ -111,11 +112,15 @@ function qualityFileId(id: string) {
   return `v3-${Buffer.from(id, 'utf16le').toString('hex')}`;
 }
 
-function documentName(id: string, { format, index, ref, phase, title }: SaveVersion) {
+function documentName(
+  id: string,
+  { format, index, ref, phase, title }: SaveVersion,
+  kind: DocumentKind
+) {
   if (format === 'quality') {
     // Keep the owner-approved snapshot separate from any external edits to the
     // earlier review export. Only the working-copy path is shared across phases.
-    return `需求-${qualityFileId(id)}-${phase}-${index}.md`;
+    return `${kind === 'technical.doc' ? '技术方案' : '需求'}-${qualityFileId(id)}-${phase}-${index}.md`;
   }
   const label = title
     .normalize('NFC')
@@ -125,17 +130,32 @@ function documentName(id: string, { format, index, ref, phase, title }: SaveVers
   return `${short}-${hash(id).slice(0, 16)}-${phase}-${hash(refKey(ref)).slice(0, 24)}.md`;
 }
 
-function requirementNodes(state: WorkflowState) {
+function documentNodes(state: WorkflowState, kind: DocumentKind) {
   return new Map<string, DocumentFormat>(
-    state.template.nodes.flatMap(({ id, type, version }) =>
-      type === 'ply.requirements' && isModernRequirementAnalysisVersion(version)
-        ? [[id, version === REQUIREMENT_QUALITY_VERSION ? 'quality' : 'legacy']]
-        : []
-    )
+    state.template.nodes.flatMap((node) => {
+      const workflow = getDocumentWorkflow(node);
+      return workflow?.documentKind === kind
+        ? [[node.id, workflow.qualityKind ? 'quality' : 'legacy']]
+        : [];
+    })
   );
 }
 
-function requirementAttempts(state: WorkflowState, nodes: ReadonlyMap<string, DocumentFormat>) {
+function documentSchemas(kind: DocumentKind) {
+  return kind === 'technical.doc'
+    ? {
+        draftKind: TECHNICAL_ANALYSIS_DRAFT_KIND,
+        draft: technicalAnalysisDraftSchema,
+        document: technicalDocumentSchema,
+      }
+    : {
+        draftKind: REQUIREMENT_ANALYSIS_DRAFT_KIND,
+        draft: requirementAnalysisDraftSchema,
+        document: requirementDocumentSchema,
+      };
+}
+
+function documentAttempts(state: WorkflowState, nodes: ReadonlyMap<string, DocumentFormat>) {
   return new Map(
     state.attempts.flatMap(({ id, nodeId }) => {
       const format = nodes.get(nodeId);
@@ -144,9 +164,10 @@ function requirementAttempts(state: WorkflowState, nodes: ReadonlyMap<string, Do
   );
 }
 
-function documentVersions(state: WorkflowState): SaveVersion[] {
-  const nodes = requirementNodes(state);
-  const attempts = requirementAttempts(state, nodes);
+function documentVersions(state: WorkflowState, kind: DocumentKind): SaveVersion[] {
+  const nodes = documentNodes(state, kind);
+  const schemas = documentSchemas(kind);
+  const attempts = documentAttempts(state, nodes);
   const decisions = new Map(state.decisions.map(({ deliveryId, kind }) => [deliveryId, kind]));
   const deliveryPhases = new Map<string, { format: DocumentFormat; phase: '待验收' | '已验收' }>();
   for (const { id, nodeId, check, outputs } of state.deliveries) {
@@ -163,7 +184,7 @@ function documentVersions(state: WorkflowState): SaveVersion[] {
           : null;
     if (!phase) continue;
     for (const ref of Object.values(outputs).flat()) {
-      if (ref.kind !== 'requirement.doc') continue;
+      if (ref.kind !== kind) continue;
       const key = refKey(ref);
       if (phase === '已验收' || !deliveryPhases.has(key))
         deliveryPhases.set(key, { format, phase });
@@ -174,26 +195,26 @@ function documentVersions(state: WorkflowState): SaveVersion[] {
   for (const [index, artifact] of state.artifacts.entries()) {
     const { ref, attemptId, value } = artifact;
     const format = attemptId && attempts.get(attemptId);
-    if (ref.kind === REQUIREMENT_ANALYSIS_DRAFT_KIND && format) {
-      const draft = requirementAnalysisDraftSchema.parse(value);
+    if (ref.kind === schemas.draftKind && format) {
+      const draft = schemas.draft.parse(value);
       versions.push({
         format,
         index,
         ref,
         phase: '草稿',
-        title: draft.title,
+        title: 'title' in draft ? draft.title : '技术方案',
         markdown: draft.markdown,
       });
-    } else if (ref.kind === 'requirement.doc') {
+    } else if (ref.kind === kind) {
       const delivery = deliveryPhases.get(refKey(ref));
       if (!delivery) continue;
-      const document = requirementDocumentSchema.parse(value);
+      const document = schemas.document.parse(value);
       if (document.markdown)
         versions.push({
           ...delivery,
           index,
           ref,
-          title: document.title,
+          title: 'title' in document ? document.title : '技术方案',
           markdown: document.markdown,
         });
     }
@@ -203,11 +224,16 @@ function documentVersions(state: WorkflowState): SaveVersion[] {
 
 type WorkingCopy = { index: number; markdown: string };
 
-function workingCopy(state: WorkflowState, format: DocumentFormat): WorkingCopy | undefined {
+function workingCopy(
+  state: WorkflowState,
+  format: DocumentFormat,
+  kind: DocumentKind
+): WorkingCopy | undefined {
+  const schemas = documentSchemas(kind);
   const candidates: WorkingCopy[] = [];
   const indexOf = (ref: Ref) =>
     state.artifacts.findIndex((item) => refKey(item.ref) === refKey(ref));
-  for (const [id, nodeFormat] of requirementNodes(state)) {
+  for (const [id, nodeFormat] of documentNodes(state, kind)) {
     if (nodeFormat !== format) continue;
     const delivery = selectedWorkflowDelivery(state, id);
     const formal = delivery?.check === 'pass' && delivery.outputs.document?.[0];
@@ -216,7 +242,7 @@ function workingCopy(state: WorkflowState, format: DocumentFormat): WorkingCopy 
       !state.decisions.some((item) => item.deliveryId === delivery.id && item.kind === 'returned')
     ) {
       const index = indexOf(formal);
-      const document = requirementDocumentSchema.safeParse(state.artifacts[index]?.value).data;
+      const document = schemas.document.safeParse(state.artifacts[index]?.value).data;
       if (document?.markdown) candidates.push({ index, markdown: document.markdown });
     }
 
@@ -233,8 +259,8 @@ function workingCopy(state: WorkflowState, format: DocumentFormat): WorkingCopy 
       const { ref, value, attemptId } = state.artifacts[index];
       if (
         attemptId === attempt.id &&
-        ref.kind === REQUIREMENT_ANALYSIS_DRAFT_KIND &&
-        isDeepStrictEqual(requirementAnalysisDraftSchema.safeParse(value).data, committedDraft)
+        ref.kind === schemas.draftKind &&
+        isDeepStrictEqual(schemas.draft.safeParse(value).data, committedDraft)
       ) {
         candidates.push({ index, markdown: committedDraft.markdown });
         break;
@@ -247,15 +273,15 @@ function workingCopy(state: WorkflowState, format: DocumentFormat): WorkingCopy 
 function qualityDraftMarkdownAt(
   state: WorkflowState,
   attempts: ReadonlyMap<string, DocumentFormat>,
-  index: number
+  index: number,
+  kind: DocumentKind
 ): string | undefined {
+  const schemas = documentSchemas(kind);
   const artifact = state.artifacts[index];
   if (!artifact?.attemptId || attempts.get(artifact.attemptId) !== 'quality') return;
   const { ref, value } = artifact;
-  if (ref.kind === REQUIREMENT_ANALYSIS_DRAFT_KIND)
-    return requirementAnalysisDraftSchema.safeParse(value).data?.markdown;
-  if (ref.kind === 'requirement.doc')
-    return requirementDocumentSchema.safeParse(value).data?.markdown;
+  if (ref.kind === schemas.draftKind) return schemas.draft.safeParse(value).data?.markdown;
+  if (ref.kind === kind) return schemas.document.safeParse(value).data?.markdown;
 }
 
 async function alreadySaved(destination: string, text: Buffer): Promise<boolean> {
@@ -346,13 +372,14 @@ const qualityReceiptSchema = z.strictObject({
 type WorkingStamp = { index: number; hash?: string };
 type WorkingReceipt = { current?: WorkingStamp; pending?: WorkingStamp & { backup: string } };
 
-function workingFileId(id: string, format: DocumentFormat) {
+function workingFileId(id: string, format: DocumentFormat, kind: DocumentKind) {
+  if (kind === 'technical.doc') return 'technical-' + qualityFileId(id);
   return format === 'quality' ? qualityFileId(id) : hash(id).slice(0, 16);
 }
 
-function workingName(identity: string) {
+function workingName(identity: string, kind: DocumentKind) {
   // Titles are editable; only the immutable requirement identity owns this file.
-  return `需求-${identity}-工作稿.md`;
+  return `${kind === 'technical.doc' ? '技术方案' : '需求'}-${identity}-工作稿.md`;
 }
 
 function workingConflict(path: string) {
@@ -393,12 +420,13 @@ async function readWorkingFile(path: string, limit: number) {
 async function writeWorkingCopy(
   directory: Awaited<ReturnType<typeof prepareDirectory>>,
   identity: string,
+  kind: DocumentKind,
   format: DocumentFormat,
   copy: WorkingCopy | undefined,
   markdownAt: (index: number) => string | undefined,
   isCurrent: () => boolean
 ) {
-  const target = join(directory.path, workingName(identity));
+  const target = join(directory.path, workingName(identity, kind));
   const journal = join(directory.path, `.ply-working-${identity}.json`);
   const limit = 512_000; // 128k UTF-16 code units in the Markdown schema.
   const read = (path: string) => readWorkingFile(path, limit);
@@ -541,8 +569,10 @@ async function writeWorkingCopy(
 
 export function createRequirementDocumentSaver(options: {
   directory: () => string;
+  kind?: DocumentKind;
   state: (id: string) => WorkflowState | null | undefined;
 }) {
+  const kind = options.kind ?? 'requirement.doc';
   const errors = new Map<string, string>();
   const saved = new Map<
     string,
@@ -562,10 +592,10 @@ export function createRequirementDocumentSaver(options: {
         try {
           const state = options.state(id);
           if (!state) return;
-          const versions = documentVersions(state);
-          const nodes = requirementNodes(state);
+          const versions = documentVersions(state, kind);
+          const nodes = documentNodes(state, kind);
           const workings = [...new Set(nodes.values())]
-            .map((format) => ({ format, copy: workingCopy(state, format) }))
+            .map((format) => ({ format, copy: workingCopy(state, format, kind) }))
             .sort((a, b) => (b.copy?.index ?? -1) - (a.copy?.index ?? -1));
           if (!versions.length && !workings.some(({ copy }) => copy)) return;
           const directory = options.directory();
@@ -575,7 +605,7 @@ export function createRequirementDocumentSaver(options: {
               ? existing
               : { directory, versions: new Set<string>() };
           const pending = versions
-            .map((version) => ({ version, name: documentName(id, version) }))
+            .map((version) => ({ version, name: documentName(id, version, kind) }))
             .filter(({ name }) => !memo.versions.has(name));
           const root = await prepareDirectory(directory);
           // Bound the cache. The files themselves are the durable receipts;
@@ -599,27 +629,28 @@ export function createRequirementDocumentSaver(options: {
           }
           // Restore an interrupted replacement even when today’s attempt has
           // no publishable version (for example, while it is running or stopped).
-          const attempts = requirementAttempts(state, nodes);
+          const attempts = documentAttempts(state, nodes);
           let workingPath: string | undefined;
           for (const { format, copy } of workings) {
             try {
-              const identity = workingFileId(id, format);
+              const identity = workingFileId(id, format, kind);
               await writeWorkingCopy(
                 root,
                 identity,
+                kind,
                 format,
                 copy,
-                (index) => qualityDraftMarkdownAt(state, attempts, index),
+                (index) => qualityDraftMarkdownAt(state, attempts, index, kind),
                 () => {
                   const latest = options.state(id);
                   return (
                     options.directory() === directory &&
                     !!latest &&
-                    isDeepStrictEqual(copy, workingCopy(latest, format))
+                    isDeepStrictEqual(copy, workingCopy(latest, format, kind))
                   );
                 }
               );
-              const file = join(root.path, workingName(identity));
+              const file = join(root.path, workingName(identity, kind));
               if (!workingPath && (await statIfPresent(file))?.isFile()) workingPath = file;
             } catch (error) {
               failures.unshift(error);

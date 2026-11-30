@@ -141,24 +141,23 @@ describe('AgentConfigRuntime', () => {
     await runtime.dispose();
   });
 
-  it('creates and removes local skills through plugin fs', async () => {
-    const { runtime } = makeRuntime();
-
-    const created = await runtime.createSkill({
-      name: 'reviewer',
-      description: 'Review code changes',
-      content: 'Check the diff carefully.',
-    });
-    const removed = await runtime.removeSkill('reviewer');
-
-    expect(created.success).toBe(true);
-    if (created.success) {
-      expect(created.data).toHaveLength(1);
-      expect(created.data[0]?.installId).toBe('reviewer');
-      expect(created.data[0]?.description).toBe('Review code changes');
-    }
-    expect(removed).toEqual(ok([]));
+  it('does not scan or modify existing local skills when starting or disposing', async () => {
+    const fs = new MemoryPluginFs();
+    const skillPath = '.agentskills/reviewer/SKILL.md';
+    const skillMarkdown = '# Existing user skill';
+    await fs.write(skillPath, skillMarkdown);
+    const spies = [
+      vi.spyOn(fs, 'list'),
+      vi.spyOn(fs, 'read'),
+      vi.spyOn(fs, 'write'),
+      vi.spyOn(fs, 'delete'),
+    ];
+    const { runtime } = makeRuntime({ fs });
     await runtime.dispose();
+
+    const accessedPaths = spies.flatMap((spy) => spy.mock.calls.map(([path]) => path));
+    expect(accessedPaths.some((path) => /^\.agentskills(?:\/|$)/u.test(path))).toBe(false);
+    expect(await fs.read(skillPath)).toBe(skillMarkdown);
   });
 
   it('starts login through a managed PTY and exposes output', async () => {
@@ -413,11 +412,12 @@ function makeRuntime(
     platform?: NodeJS.Platform;
     providerPath?: string;
     exec?: IExecutionContext;
+    fs?: PluginFs;
     sourceEnv?: Record<string, string>;
   } = {}
 ) {
   const exec = options.exec ?? new FakeExecutionContext();
-  const fs = new MemoryPluginFs();
+  const fs = options.fs ?? new MemoryPluginFs();
   const mcpServers: McpServerRegistration[] = [];
   const registry = createPluginRegistry<CLIAgentPluginProvider>();
   registry.register({

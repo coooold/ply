@@ -4,17 +4,15 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { openFixture, reopenFixture, type FixtureDb } from '@tooling/utils/db';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createWorkspaceRegistry } from '@core/features/workspaces/api/node/registry';
 import type { AppDb } from '@core/services/app-db/node/db';
 import { projects } from '@core/services/app-db/node/schema';
+import { createDefaultTemplate } from '../api/plugins/builtins';
 import { type Json, type Ref } from '../api/plugins/protocol';
 import { candidateSetSchema, commitSchema } from '../api/plugins/schemas';
 import { SIMPLE_WORKBENCH_TEMPLATE_ID } from '../api/plugins/simple-workflow';
-import {
-  DEFAULT_WORKBENCH_TEMPLATE_ID,
-  type WorkbenchAction,
-  type WorkbenchCreate,
-} from '../api/workbench-contract';
+import { type WorkbenchAction, type WorkbenchCreate } from '../api/workbench-contract';
 import {
   activeWorkflowAttempt,
   refKey,
@@ -251,11 +249,15 @@ describe.skipIf(process.platform !== 'darwin')('取消订单：双真实 Git 仓
         }
         let service = launch(fixture.db);
         const id = randomUUID();
-        const templates = service.procedures.workbenchTemplates();
-        const builtin = required(
-          templates.find(({ id }) => id === DEFAULT_WORKBENCH_TEMPLATE_ID),
-          '没有完整流程模板'
-        );
+        // This scenario covers the historical, manually filled technical form.
+        const builtin = service.procedures.workbenchPublishTemplate({
+          id: 'fixture-historical-full',
+          title: '历史完整流程',
+          expectedVersion: 0,
+          definition: z
+            .json()
+            .parse(createDefaultTemplate('independent', { requirementAnalysisVersion: '2.0.0' })),
+        });
         const create: WorkbenchCreate = {
           id,
           strategy,

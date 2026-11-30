@@ -15,7 +15,8 @@ export function useRequirementAnalysisProgress(
   requirementId: string,
   attemptId?: string,
   jobId?: string,
-  initial?: RequirementAnalysisProgress
+  initial?: RequirementAnalysisProgress,
+  documentLabel = '需求文档'
 ) {
   const [received, setReceived] = useState<{
     requirementId: string;
@@ -82,5 +83,15 @@ export function useRequirementAnalysisProgress(
   const frame = received?.requirementId === requirementId ? received.frame : undefined;
   const latest =
     matches(frame) && frame && (!snapshot || frame.sequence > snapshot.sequence) ? frame : snapshot;
-  return latest && { ...latest, activity: activities[latest.phase] };
+  if (!latest) return;
+  const activity =
+    documentLabel === '需求文档'
+      ? activities[latest.phase]
+      : {
+          ...activities,
+          analyzing: '正在分析已签收需求和澄清说明',
+          writing: `正在更新${documentLabel}`,
+          repairing: `正在校正${documentLabel}结构`,
+        }[latest.phase];
+  return { ...latest, activity };
 }

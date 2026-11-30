@@ -25,6 +25,15 @@ describe('searchSettings', () => {
       expect.objectContaining({ id: 'general-agent-task', tab: 'general' })
     );
   });
+
+  it('finds Git SkillHub settings by product name or repository keywords', () => {
+    for (const query of ['SkillHub', '技能库', 'Git 仓库']) {
+      expect(searchSettings(query)).toContainEqual(
+        expect.objectContaining({ id: 'skills', tab: 'skills' })
+      );
+    }
+  });
+
   it('returns nothing for an empty or whitespace query', () => {
     expect(searchSettings('', FIXTURE_INDEX)).toEqual([]);
     expect(searchSettings('   ', FIXTURE_INDEX)).toEqual([]);

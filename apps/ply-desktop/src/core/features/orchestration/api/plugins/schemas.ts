@@ -23,6 +23,8 @@ import {
   MAX_REQUIREMENT_QUALITY_RULE_LENGTH,
   MAX_REQUIREMENT_QUALITY_RULES,
   requirementQualityRules,
+  technicalQualityRules,
+  validateTechnicalQualityReview,
   validateRequirementQualityReview,
 } from './requirement-quality';
 
@@ -91,6 +93,20 @@ export const requirementAnalysisConfigSchema = documentAuthoringConfigSchema.ext
     }, '需求质量门禁最多 20 条规则，每条最多 500 字。')
     .optional(),
 });
+export const technicalAnalysisConfigSchema = documentAuthoringConfigSchema.extend({
+  qualityGate: pluginSettingTextSchema
+    .refine((setting) => {
+      const rules = technicalQualityRules(setting);
+      return (
+        rules.length <= MAX_REQUIREMENT_QUALITY_RULES &&
+        rules.every((rule) => rule.length <= MAX_REQUIREMENT_QUALITY_RULE_LENGTH)
+      );
+    }, '技术文档质量门禁最多 20 条规则，每条最多 500 字。')
+    .optional(),
+});
+export const TECHNICAL_ANALYSIS_FORM_KIND = 'ply.technical-design.analysis';
+export const TECHNICAL_ANALYSIS_DRAFT_KIND = 'ply.technical-design.draft';
+export const TECHNICAL_QUALITY_PROOF_KIND = 'ply.technical-design.quality';
 export const REQUIREMENT_ANALYSIS_FORM_KIND = 'ply.requirements.analysis';
 export const REQUIREMENT_ANALYSIS_DRAFT_KIND = 'ply.requirements.draft';
 export const REQUIREMENT_QUALITY_PROOF_KIND = 'ply.requirements.quality';
@@ -160,6 +176,12 @@ export const requirementAnalysisGeneratedDraftSchema = analysisDraftFields
   });
 export type RequirementAnalysisDraft = z.infer<typeof requirementAnalysisDraftSchema>;
 
+export const technicalAnalysisDraftSchema = z.strictObject({
+  markdown: markdownDocumentSchema,
+  kind: z.literal('technical'),
+  questions: generatedAnalysisQuestions.refine(uniqueQuestions, '澄清问题不能重复'),
+});
+
 export const requirementAnalysisFormSchema = z.union([
   z.strictObject({ kind: z.literal('finish') }),
   z.strictObject({
@@ -189,13 +211,25 @@ export const requirementAnalysisFormSchema = z.union([
   }),
 ]);
 
+const interfaceSchema = z.strictObject({ id: idSchema, title: idSchema, contract: textSchema });
+export const technicalDocumentSchema = z.strictObject({
+  ...markdownDocumentFields,
+  summary: textSchema,
+  modules: items(
+    z.strictObject({ repositoryId: idSchema, path: repoPath, description: textSchema })
+  ).min(1),
+  interfaces: items(interfaceSchema),
+  questions: texts,
+});
+export const interfaceSetSchema = z.strictObject({ interfaces: items(interfaceSchema) });
+
 const requirementQualityRulesSchema = z
   .array(z.string().trim().min(1).max(MAX_REQUIREMENT_QUALITY_RULE_LENGTH))
   .min(1)
   .max(MAX_REQUIREMENT_QUALITY_RULES);
 const requirementQualityText = z.string().trim().min(1).max(500);
 const requirementOutcomeItems = z.array(requirementQualityText).max(20);
-export const requirementQualityResultSchema = z.strictObject({
+const commonQualityResultSchema = z.strictObject({
   summary: requirementQualityText,
   checks: z
     .array(
@@ -213,6 +247,8 @@ export const requirementQualityResultSchema = z.strictObject({
     )
     .min(1)
     .max(MAX_REQUIREMENT_QUALITY_RULES),
+});
+export const requirementQualityResultSchema = commonQualityResultSchema.extend({
   // With a passing review, use material from this exact Markdown instead of
   // carrying the older draft's hidden structured fields into downstream stages.
   goals: requirementOutcomeItems.min(1).optional(),
@@ -220,6 +256,11 @@ export const requirementQualityResultSchema = z.strictObject({
   outOfScope: requirementOutcomeItems.optional(),
 });
 export type RequirementQualityResult = z.infer<typeof requirementQualityResultSchema>;
+
+export const technicalQualityResultSchema = commonQualityResultSchema.extend({
+  technical: technicalDocumentSchema.omit({ markdown: true, questions: true }).optional(),
+});
+export type TechnicalQualityResult = z.infer<typeof technicalQualityResultSchema>;
 
 const requirementQualityReviewFields = z.strictObject({
   rules: requirementQualityRulesSchema,
@@ -241,6 +282,25 @@ export const requirementQualityProofSchema = requirementQualityReviewFields
     '门禁证明必须对应本次需求文档，且全部规则通过。'
   );
 
+const technicalQualityReviewFields = z.strictObject({
+  rules: requirementQualityRulesSchema,
+  result: technicalQualityResultSchema,
+});
+const technicalQualityReviewSchema = technicalQualityReviewFields.refine(
+  ({ rules, result }) => validateTechnicalQualityReview(rules, result),
+  '技术文档验收结果必须逐条对应锁定门禁规则，通过时必须包含结构化技术交付。'
+);
+export const technicalQualityProofSchema = technicalQualityReviewFields
+  .extend({ document: refSchema })
+  .refine(
+    ({ rules, result, document }) =>
+      document.kind === 'technical.doc' &&
+      document.schemaVersion === 1 &&
+      validateTechnicalQualityReview(rules, result) &&
+      result.checks.every((check) => check.passed),
+    '门禁证明必须对应本次技术文档，且全部规则通过。'
+  );
+
 const requirementAnalysisContextSchema = z.strictObject({
   previous: requirementAnalysisDraftSchema.optional(),
   sourceMaterialDraft: z.boolean().optional(),
@@ -248,12 +308,16 @@ const requirementAnalysisContextSchema = z.strictObject({
   feedback: analysisAnswer.optional(),
   answers: analysisAnswers.optional(),
 });
+const technicalAnalysisContextSchema = requirementAnalysisContextSchema
+  .pick({ feedback: true, answers: true })
+  .extend({ previous: technicalAnalysisDraftSchema.optional() });
+
 export const requirementAnalysisCheckpointSchema = z.strictObject({
   documentInstructions: pluginSettingTextSchema,
   round: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   canRevise: z.boolean(),
   clarificationEnded: z.literal(true).optional(),
-  suggestion: requirementAnalysisDraftSchema.optional(),
+  suggestion: z.union([requirementAnalysisDraftSchema, technicalAnalysisDraftSchema]).optional(),
   sourceMaterialDraft: z.boolean().optional(),
   manualDraft: z.boolean().optional(),
   clarificationQuestions: analysisQuestions.optional(),
@@ -267,7 +331,7 @@ export const requirementAnalysisCheckpointSchema = z.strictObject({
   qualityGate: requirementQualityRulesSchema.optional(),
   qualityReviewPending: z.literal(true).optional(),
   qualityReviewAttempted: z.literal(true).optional(),
-  qualityReview: requirementQualityReviewSchema.optional(),
+  qualityReview: z.union([requirementQualityReviewSchema, technicalQualityReviewSchema]).optional(),
   qualityError: textSchema.optional(),
   formId: idSchema.optional(),
   jobId: idSchema.optional(),
@@ -306,18 +370,6 @@ export function canReviseRequirementDraft(state: RequirementAnalysisCheckpoint):
     !hasUnappliedRequirementClarifications({ ...state, pendingFeedback: undefined })
   );
 }
-
-const interfaceSchema = z.strictObject({ id: idSchema, title: idSchema, contract: textSchema });
-export const technicalDocumentSchema = z.strictObject({
-  ...markdownDocumentFields,
-  summary: textSchema,
-  modules: items(
-    z.strictObject({ repositoryId: idSchema, path: repoPath, description: textSchema })
-  ).min(1),
-  interfaces: items(interfaceSchema),
-  questions: texts,
-});
-export const interfaceSetSchema = z.strictObject({ interfaces: items(interfaceSchema) });
 
 export const testScenarioSchema = z.strictObject({
   id: idSchema,
@@ -505,6 +557,7 @@ export const authoringRequestSchema = z
     inputs: bindingsSchema,
     documentInstructions: pluginSettingTextSchema.optional(),
     requirementAnalysis: requirementAnalysisContextSchema.optional(),
+    technicalAnalysis: technicalAnalysisContextSchema.optional(),
     requirementQualityReview: z
       .strictObject({ markdown: markdownDocumentSchema, rules: requirementQualityRulesSchema })
       .optional(),
@@ -515,12 +568,23 @@ export const authoringRequestSchema = z
     '需求研判上下文只能用于需求文档'
   )
   .refine(
-    ({ kind, requirementAnalysis, requirementQualityReview, documentInstructions }) =>
+    ({ kind, technicalAnalysis }) => technicalAnalysis === undefined || kind === 'technical.doc',
+    '技术方案上下文只能用于技术文档'
+  )
+  .refine(
+    ({
+      kind,
+      requirementAnalysis,
+      technicalAnalysis,
+      requirementQualityReview,
+      documentInstructions,
+    }) =>
       requirementQualityReview === undefined ||
-      (kind === 'requirement.doc' &&
+      ((kind === 'requirement.doc' || kind === 'technical.doc') &&
         requirementAnalysis === undefined &&
+        technicalAnalysis === undefined &&
         documentInstructions === undefined),
-    '需求质量验收不可混用资料调研或草稿编写上下文。'
+    '文档质量验收不可混用资料调研或草稿编写上下文。'
   );
 export type DraftKind = z.infer<typeof authoringRequestSchema>['kind'];
 export const authoringResultSchema = z.discriminatedUnion('kind', [
@@ -580,6 +644,7 @@ export function registerBuiltinSchemas(registry: NodeRegistry): void {
     'config.empty': emptyConfigSchema,
     'config.document-authoring': documentAuthoringConfigSchema,
     'config.requirement-analysis': requirementAnalysisConfigSchema,
+    'config.technical-analysis': technicalAnalysisConfigSchema,
     'config.repo-task': taskConfigSchema,
     'config.repo-integrate': integrateConfigSchema,
     'config.milestone': milestoneConfigSchema,

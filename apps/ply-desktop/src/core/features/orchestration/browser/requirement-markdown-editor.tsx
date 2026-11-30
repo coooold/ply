@@ -323,11 +323,13 @@ function replaceExternalContent(editor: Editor, next: EditorNode, flashes: Decor
 
 export function RequirementMarkdownEditor({
   markdown,
+  documentLabel = '需求文档',
   onChange,
   readOnly,
   agentUpdate,
 }: {
   markdown: string;
+  documentLabel?: string;
   onChange?: (markdown: string) => void;
   readOnly: boolean;
   /** Stable identifier for the current stream/final Agent edit, not a token counter. */
@@ -351,7 +353,7 @@ export function RequirementMarkdownEditor({
         'aria-label': 'Markdown 正文',
         'aria-multiline': 'true',
         'aria-readonly': String(readOnly),
-        'data-placeholder': '编写需求文档…',
+        'data-placeholder': `编写${documentLabel}…`,
       },
       // ProseMirror parses clipboard/drop input before calling handlePaste/handleDrop. Strip
       // the HTML before that step, so untrusted subresource tags are never constructed.
@@ -418,7 +420,7 @@ export function RequirementMarkdownEditor({
   useLayoutEffect(() => () => clearTimeout(flashTimer.current), []);
 
   return (
-    <section aria-label="需求文档草稿" className="min-w-0">
+    <section aria-label={`${documentLabel}草稿`} className="min-w-0">
       <EditorContent editor={editor} />
     </section>
   );

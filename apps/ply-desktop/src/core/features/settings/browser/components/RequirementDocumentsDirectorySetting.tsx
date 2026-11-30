@@ -38,7 +38,7 @@ export function RequirementDocumentsDirectorySetting() {
     <div className="space-y-2">
       <p className="text-sm font-medium">需求文档保存目录</p>
       <p className="text-sm text-foreground-muted">
-        草稿、待验收版和已验收版自动保存为独立的 Markdown 文件。请选择 Git
+        需求和技术文档的各个版本自动保存为独立的 Markdown 文件。请选择 Git
         仓库和工作树之外的目录；更改目录不会删除旧文件。
       </p>
       {value ? (

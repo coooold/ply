@@ -13,6 +13,7 @@ interface RequirementClarificationDialogProps {
   /** Identifies the question set, not a form ID that can change on document autosave. */
   requestKey: string;
   questions: readonly RequirementAnalysisQuestion[];
+  title?: string;
   disabled?: boolean;
   /** Hide the portal while the parent tab is inactive without forgetting answers. */
   visible?: boolean;
@@ -54,6 +55,7 @@ export function RequirementClarificationDialog({
 
 function ClarificationRequest({
   questions,
+  title = '需求澄清',
   disabled,
   visible = true,
   onSubmit,
@@ -131,7 +133,7 @@ function ClarificationRequest({
     >
       <Dialog.Content initialFocus={questionHeading}>
         <Dialog.Header showCloseButton={false}>
-          <Dialog.Title>需求澄清</Dialog.Title>
+          <Dialog.Title>{title}</Dialog.Title>
         </Dialog.Header>
         <form className="flex min-h-0 flex-col" onSubmit={submit}>
           <Dialog.Body className="min-h-0 overflow-y-auto" topFade={false}>

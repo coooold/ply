@@ -121,8 +121,8 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     id: 'skills',
     label: '技能',
     tab: 'skills',
-    description: '管理可复用的本地智能体技能。',
-    keywords: ['skills', 'skill modules', 'agents'],
+    description: '配置 SkillHub 的 Git 仓库地址、检查更新和查看技能。',
+    keywords: ['SkillHub', 'skills', '技能库', 'Git 仓库', '同步'],
   },
 
   // Repository

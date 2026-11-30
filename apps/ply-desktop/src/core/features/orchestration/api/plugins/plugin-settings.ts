@@ -63,10 +63,11 @@ export function configureTemplatePlugins(
         )
       : resolvedSettings(manifest, overrides[node.type]);
     const config = mergePluginSettings(node.config, values);
-    // A blank requirement gate means "use defaults". Snapshot those defaults at intake
+    // A blank document gate means "use defaults". Snapshot those defaults at intake
     // so later changes cannot alter the rules used to review or sign this workflow.
     const gateDefault =
-      !previous && manifest.type === 'ply.requirements'
+      !previous &&
+      (manifest.type === 'ply.requirements' || manifest.type === 'ply.technical-design')
         ? manifest.settings?.find(({ key }) => key === 'qualityGate')?.defaultValue
         : undefined;
     if (

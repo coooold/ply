@@ -2,10 +2,6 @@ import type { SkillFrontmatter } from './types';
 
 type BlockScalarStyle = 'literal' | 'folded';
 
-export function isValidSkillName(name: string): boolean {
-  return /^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]?$/.test(name) && !name.includes('--');
-}
-
 export function parseFrontmatter(content: string): {
   frontmatter: SkillFrontmatter;
   body: string;
@@ -50,20 +46,6 @@ export function parseFrontmatter(content: string): {
     },
     body,
   };
-}
-
-export function generateSkillMd(name: string, description: string, body?: string): string {
-  const escapedName = escapeYamlDoubleQuoted(name);
-  const escapedDesc = escapeYamlDoubleQuoted(description);
-  const defaultBody = `# ${name}\n\n${description}\n`;
-  const content = body && body.trim() ? body.trim() : defaultBody;
-  return `---
-name: "${escapedName}"
-description: "${escapedDesc}"
----
-
-${content}
-`;
 }
 
 function getBlockScalarStyle(value: string): BlockScalarStyle | null {
@@ -114,8 +96,4 @@ function unquoteYamlValue(value: string): string {
   if (wasDoubleQuoted) return value.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
   if (wasSingleQuoted) return value.slice(1, -1).replace(/''/g, "'");
   return value;
-}
-
-function escapeYamlDoubleQuoted(s: string): string {
-  return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }

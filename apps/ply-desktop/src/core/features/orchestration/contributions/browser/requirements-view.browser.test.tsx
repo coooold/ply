@@ -1,7 +1,9 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import type * as NavigationHooks from '@core/primitives/navigation/browser/navigation-hooks';
 import { RequirementsView } from './requirements-view';
 
 const state = vi.hoisted(() => ({
@@ -10,9 +12,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('@core/primitives/navigation/browser/navigation-hooks', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('@core/primitives/navigation/browser/navigation-hooks')
-  >()),
+  ...(await importOriginal<typeof NavigationHooks>()),
   useCurrentViewParams: () => ({ params: { requirementId: state.requirementId } }),
 }));
 vi.mock('../../browser/workbench-workflow', () => ({
@@ -53,8 +53,18 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+function renderRequirementsView() {
+  return act(async () => {
+    root.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RequirementsView />
+      </QueryClientProvider>
+    );
+  });
+}
+
 it('renders a requirement detail without a back-to-list control or a second intake entry', async () => {
-  await act(async () => root.render(<RequirementsView />));
+  await renderRequirementsView();
   await expect.element(page.getByText('工作流：shared')).toBeVisible();
   await expect.element(page.getByRole('button', { name: '返回需求列表' })).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: '提交需求' })).not.toBeInTheDocument();
@@ -62,6 +72,6 @@ it('renders a requirement detail without a back-to-list control or a second inta
 
 it('keeps historical requirements readable even if the project was removed', async () => {
   state.legacy = true;
-  await act(async () => root.render(<RequirementsView />));
+  await renderRequirementsView();
   await expect.element(page.getByText('历史需求：removed-project/legacy-plan')).toBeVisible();
 });

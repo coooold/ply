@@ -10,6 +10,7 @@ import {
   legacyRequirementQualityGate,
 } from './requirement-quality-defaults';
 import { requirementAnalysisConfigSchema } from './schemas';
+import { defaultTechnicalQualityGate } from './technical-quality-defaults';
 
 describe('workflow plugin text settings', () => {
   it('only merges declared fields, using explicit configuration over the saved override and default', () => {
@@ -42,7 +43,10 @@ describe('workflow plugin text settings', () => {
       researchMcpTools: '',
       qualityGate: '锁定质量门禁',
     });
-    expect(first.nodes[1].config).toEqual({ documentInstructions: '保留缩进\n  第二行\n' });
+    expect(first.nodes[1].config).toEqual({
+      documentInstructions: '保留缩进\n  第二行\n',
+      qualityGate: defaultTechnicalQualityGate,
+    });
     expect(template.nodes[0].config).toEqual({});
     const legacy = lockTemplate(registry, template);
     expect(configureTemplatePlugins(registry, template, overrides, legacy).nodes[0].config).toEqual(
@@ -81,6 +85,33 @@ describe('workflow plugin text settings', () => {
     expect(updated.nodes[0].config).toEqual(previous.nodes[0].config);
     const { qualityGate } = requirementAnalysisConfigSchema.parse(updated.nodes[0].config);
     expect(requirementQualityRules(qualityGate)).toEqual(legacyRequirementQualityGate.split('\n'));
+  });
+
+  it('锁定技术门禁的显式或覆盖规则，空白回到默认；旧技术版本不接收门禁', () => {
+    const registry = createBuiltinRegistry();
+    const template = createDefaultTemplate();
+    const overrides = { 'ply.technical-design': { qualityGate: '校验回滚' } };
+    const locked = lockTemplate(registry, configureTemplatePlugins(registry, template, overrides));
+    expect(locked.nodes[1].config).toMatchObject({
+      qualityGate: '校验回滚',
+      documentInstructions: expect.stringContaining('技术方案'),
+    });
+    overrides['ply.technical-design'].qualityGate = '校验兼容';
+    expect(configureTemplatePlugins(registry, template, overrides, locked).nodes[1].config).toEqual(
+      locked.nodes[1].config
+    );
+    template.nodes[1].config = { qualityGate: '明确检查仓库范围' };
+    expect(configureTemplatePlugins(registry, template, overrides).nodes[1].config).toMatchObject({
+      qualityGate: '明确检查仓库范围',
+    });
+    template.nodes[1].config = { qualityGate: ' \n  ' };
+    expect(configureTemplatePlugins(registry, template, overrides).nodes[1].config).toMatchObject({
+      qualityGate: defaultTechnicalQualityGate,
+    });
+    const prior = createDefaultTemplate('independent', { technicalDesignVersion: '1.0.0' });
+    expect(configureTemplatePlugins(registry, prior, overrides).nodes[1].config).not.toHaveProperty(
+      'qualityGate'
+    );
   });
 
   it('captures the exact settings for a deferred plugin before the development graph is expanded', () => {

@@ -1,10 +1,5 @@
 import { z } from 'zod';
 import { mcpServerSchema } from '#primitives/mcp/api';
-import {
-  catalogSkillSchema,
-  createSkillInputSchema,
-  skillInstallPayloadSchema,
-} from '#primitives/skills/api';
 import { agentAuthStatusSchema } from '#services/agent-plugins/api/plugins/capabilities/auth';
 import { runtimeUnavailableErrorSchema } from '#workspace-server/shared/schemas';
 
@@ -53,11 +48,6 @@ export const agentConfigAuthErrorSchema = z.union([
 ]);
 export const agentConfigMcpErrorSchema = z.union([
   agentConfigUnknownProviderErrorSchema,
-  agentConfigInvalidStateErrorSchema,
-  agentConfigIoErrorSchema,
-  runtimeUnavailableErrorSchema,
-]);
-export const agentConfigSkillsErrorSchema = z.union([
   agentConfigInvalidStateErrorSchema,
   agentConfigIoErrorSchema,
   runtimeUnavailableErrorSchema,
@@ -115,13 +105,11 @@ export const resizeLoginCommandSchema = providerCommandSchema.extend({
 export const markUrlHandledCommandSchema = providerCommandSchema.extend({ urlId: z.string() });
 
 export const mcpServerListSchema = z.array(mcpServerSchema);
-export const installedSkillsSchema = z.array(catalogSkillSchema);
-export { createSkillInputSchema, mcpServerSchema, skillInstallPayloadSchema };
+export { mcpServerSchema };
 
 export type AgentConfigError = z.infer<typeof agentConfigErrorSchema>;
 export type AgentConfigAuthError = z.infer<typeof agentConfigAuthErrorSchema>;
 export type AgentConfigMcpError = z.infer<typeof agentConfigMcpErrorSchema>;
-export type AgentConfigSkillsError = z.infer<typeof agentConfigSkillsErrorSchema>;
 export type AuthStatusModelState = z.infer<typeof authStatusModelStateSchema>;
 export type AuthLoginState = z.infer<typeof authLoginStateSchema>;
 export type AuthPendingUrl = z.infer<typeof authPendingUrlSchema>;

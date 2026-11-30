@@ -36,22 +36,14 @@ export const McpServersList: React.FC<McpServersListProps> = ({
   };
 
   const lowerSearch = search.toLowerCase();
-  const installedNames = new Set(mcp.installed.map((server) => server.name));
   const filteredInstalled = mcp.installed.filter(
     (server) => !search || server.name.toLowerCase().includes(lowerSearch)
-  );
-  const filteredCatalog = mcp.catalog.filter(
-    (entry) =>
-      !installedNames.has(entry.key) &&
-      (!search ||
-        entry.name.toLowerCase().includes(lowerSearch) ||
-        entry.description.toLowerCase().includes(lowerSearch))
   );
 
   if (mcp.isLoading) {
     return (
       <div className="flex min-h-64 items-center justify-center text-foreground">
-        <Loader2 className="text-muted-foreground h-6 w-6 animate-spin" />
+        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
       </div>
     );
   }
@@ -77,29 +69,15 @@ export const McpServersList: React.FC<McpServersListProps> = ({
                 key={server.name}
                 server={server}
                 providers={mcp.providers}
-                catalogEntry={mcp.catalog.find((entry) => entry.key === server.name)}
                 onEdit={(nextServer) => onDrawerModeChange({ type: 'edit', server: nextServer })}
               />
             ))}
           </CardGridSection>
         )}
 
-        {filteredCatalog.length > 0 && (
-          <CardGridSection title="推荐">
-            {filteredCatalog.map((entry) => (
-              <McpCard
-                key={entry.key}
-                providers={mcp.providers}
-                catalogEntry={entry}
-                onAdd={(nextEntry) => onDrawerModeChange({ type: 'add-catalog', entry: nextEntry })}
-              />
-            ))}
-          </CardGridSection>
-        )}
-
-        {filteredInstalled.length === 0 && filteredCatalog.length === 0 && (
+        {filteredInstalled.length === 0 && (
           <div className="py-12 text-center">
-            <p className="text-muted-foreground text-sm">
+            <p className="text-sm text-muted-foreground">
               {search ? 'No servers match your search.' : 'No servers available.'}
             </p>
           </div>

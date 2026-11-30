@@ -1,4 +1,5 @@
 import { Button } from '@ply/ui/react/primitives';
+import type { getDocumentWorkflow } from '../api/plugins/document-workflow';
 import type { Json, Ref } from '../api/plugins/protocol';
 import {
   archiveSchema,
@@ -6,6 +7,8 @@ import {
   deliveryReportSchema,
   REQUIREMENT_QUALITY_PROOF_KIND,
   requirementQualityProofSchema,
+  TECHNICAL_QUALITY_PROOF_KIND,
+  technicalQualityProofSchema,
 } from '../api/plugins/schemas';
 import {
   refKey,
@@ -277,7 +280,7 @@ export function WorkbenchDeliveryEvidence({
   projectNames,
   selected,
   documents,
-  qualityReviewedRequirement = false,
+  documentWorkflow,
 }: {
   delivery: WorkflowDelivery;
   decisions: OwnerDecision[];
@@ -285,22 +288,28 @@ export function WorkbenchDeliveryEvidence({
   projectNames: ReadonlyMap<string, string>;
   selected: boolean;
   documents: WorkbenchDocumentNavigation;
-  qualityReviewedRequirement?: boolean;
+  documentWorkflow?: ReturnType<typeof getDocumentWorkflow>;
 }) {
   const inputs = Object.values(delivery.inputs).flat();
   const outputs = [
     ...new Map(
       Object.values(delivery.outputs)
         .flat()
-        .filter((ref) => !qualityReviewedRequirement || ref.kind !== REQUIREMENT_QUALITY_PROOF_KIND)
+        .filter((ref) => ref.kind !== documentWorkflow?.qualityKind)
         .map((ref) => [refKey(ref), ref])
     ).values(),
   ];
-  const proofRef = qualityReviewedRequirement ? delivery.outputs.quality?.[0] : undefined;
-  const proof =
-    proofRef?.kind === REQUIREMENT_QUALITY_PROOF_KIND && proofRef.schemaVersion === 1
-      ? requirementQualityProofSchema.safeParse(artifacts.get(refKey(proofRef))?.value).data
+  const proofRef = delivery.outputs.quality?.[0];
+  const proofValue =
+    proofRef?.schemaVersion === 1 && proofRef.kind === documentWorkflow?.qualityKind
+      ? artifacts.get(refKey(proofRef))?.value
       : undefined;
+  const proof =
+    proofRef?.kind === REQUIREMENT_QUALITY_PROOF_KIND
+      ? requirementQualityProofSchema.safeParse(proofValue).data
+      : proofRef?.kind === TECHNICAL_QUALITY_PROOF_KIND
+        ? technicalQualityProofSchema.safeParse(proofValue).data
+        : undefined;
   const report = artifacts.get(refKey(delivery.report))?.value;
   const structured = deliveryReportSchema.safeParse(report);
   return (
@@ -390,15 +399,27 @@ export function WorkbenchDeliveryEvidence({
                 <Button
                   type="button"
                   size="xs"
-                  onClick={() => downloadMarkdown(markdown, `${labels[ref.kind]}.md`)}
+                  onClick={() =>
+                    downloadMarkdown(
+                      markdown,
+                      `${ref.kind === documentWorkflow?.documentKind ? documentWorkflow.documentLabel : labels[ref.kind]}.md`
+                    )
+                  }
                 >
                   下载 .md
                 </Button>
               )}
             </div>
-            {review && <WorkbenchRequirementAcceptanceResult report={review} />}
+            {review && (
+              <WorkbenchRequirementAcceptanceResult
+                report={review}
+                technical={ref.kind === 'technical.doc'}
+              />
+            )}
             {artifact &&
-              (qualityReviewedRequirement && ref.kind === 'requirement.doc' && markdown ? (
+              (documentWorkflow?.qualityKind &&
+              ref.kind === documentWorkflow.documentKind &&
+              markdown ? (
                 <WorkbenchMarkdown content={markdown} focusable />
               ) : (
                 <WorkbenchEvidence

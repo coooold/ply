@@ -25,6 +25,7 @@ const metadataModules = [
   join(api, 'capabilities'),
   join(api, 'protocol'),
   join(api, 'requirement-quality-defaults'),
+  join(api, 'technical-quality-defaults'),
   join(root, '_shared', 'ports'),
   join(root, '_shared', 'define-builtin-node'),
   join(root, '_shared', 'document-settings'),

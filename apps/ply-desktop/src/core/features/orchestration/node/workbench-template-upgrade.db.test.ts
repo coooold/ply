@@ -67,11 +67,48 @@ describe('内置需求分析模板升级', () => {
         {
           version: version + 1,
           definition: {
-            nodes: [expect.objectContaining({ version: '3.0.0' }), ...old.nodes.slice(1)],
+            nodes: [
+              expect.objectContaining({ type: 'ply.requirements', version: '3.0.0' }),
+              expect.objectContaining({ type: 'ply.technical-design', version: '2.0.0' }),
+              ...old.nodes.slice(2).map(({ id }) =>
+                expect.objectContaining({
+                  id,
+                  deps: expect.arrayContaining([{ nodeId: 'technical-design', gate: 'accepted' }]),
+                })
+              ),
+            ],
           },
         }
       );
       expect(repo.getTemplate(old.id, version)?.definition).toEqual(old);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('只增发技术文档门禁模板，保留此前需求 v3 + 技术 v1 定义', async () => {
+    const fixture = await openFixture('empty');
+    try {
+      const repo = createWorkbenchRepository<WorkflowState, Json>(fixture.db);
+      const old = {
+        ...createDefaultTemplate('independent', { technicalDesignVersion: '1.0.0' }),
+        id: DEFAULT_WORKBENCH_TEMPLATE_ID,
+        title: '多项目需求交付',
+        version: '1',
+      };
+      repo.publishTemplate({ id: old.id, title: old.title, definition: z.json().parse(old) });
+      const service = createWorkbenchService(fixture.db, async () => undefined);
+      const current = () => service.procedures.workbenchTemplates().find(({ id }) => id === old.id);
+      expect(current()).toMatchObject({
+        version: 2,
+        definition: {
+          nodes: expect.arrayContaining([
+            expect.objectContaining({ type: 'ply.technical-design', version: '2.0.0' }),
+          ]),
+        },
+      });
+      expect(current()?.version).toBe(2);
+      expect(repo.getTemplate(old.id, 1)?.definition).toEqual(old);
     } finally {
       fixture.close();
     }

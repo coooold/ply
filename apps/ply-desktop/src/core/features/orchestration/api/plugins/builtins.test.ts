@@ -148,6 +148,17 @@ const plan = {
   ],
 };
 
+it('requires signed requirements for modern technical design without changing historical templates', () => {
+  const registry = createBuiltinRegistry();
+  const legacy = createDefaultTemplate('independent', { legacyRequirements: true });
+  expect(() => validateInitialTemplate(registry, legacy)).not.toThrow();
+  const mixed = createDefaultTemplate('independent', {
+    legacyRequirements: true,
+    technicalDesignVersion: '2.0.0',
+  });
+  expect(() => validateInitialTemplate(registry, mixed)).toThrow(/支持负责人签收的需求分析/u);
+});
+
 describe('Markdown document nodes', () => {
   const requirement = {
     title: '订单取消',

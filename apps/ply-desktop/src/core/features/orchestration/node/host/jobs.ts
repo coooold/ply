@@ -54,7 +54,8 @@ type LedgerIdentity = { id: string } & (
 );
 const legacyJobId = /^[0-9a-f]{64}$/u;
 const qualityJobId = /^quality-(0|[1-9][0-9]{0,15})$/u;
-const qualityOperationKey = /^requirements-quality-review-(0|[1-9][0-9]{0,15})$/u;
+const qualityOperationKey =
+  /^(?:requirements|technical-design)-quality-review-(0|[1-9][0-9]{0,15})$/u;
 
 export function canonicalJson(value: Json): string {
   if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
@@ -84,10 +85,11 @@ function effectIdentity(request: Effect & { context: Owner }): LedgerIdentity {
       payload === null ||
       typeof payload !== 'object' ||
       Array.isArray(payload) ||
-      payload.kind !== 'requirement.doc' ||
+      payload.kind !==
+        (key.startsWith('technical-design-') ? 'technical.doc' : 'requirement.doc') ||
       !payload.requirementQualityReview
     ) {
-      throw new PluginError('SCOPE_DENIED', '需求验收作业标识无效。');
+      throw new PluginError('SCOPE_DENIED', '文档验收作业标识无效。');
     }
     return { id: 'quality-' + ordinal, version: 2, key };
   }

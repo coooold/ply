@@ -9,7 +9,7 @@ export function WorkbenchExecutionErrorDialog({
 }: {
   failure: { message: string; code?: string };
   dismiss: () => void;
-  retryDocument?: { run: () => void; busy: boolean };
+  retryDocument?: { run: () => void; busy: boolean; hint?: string };
   savingDraft?: boolean;
 }) {
   return (
@@ -25,7 +25,7 @@ export function WorkbenchExecutionErrorDialog({
           </Dialog.Description>
           <p className="mt-2 text-sm text-foreground-muted">
             {retryDocument
-              ? '请检查需求文档保存目录是否可写，再重试。'
+              ? (retryDocument.hint ?? '请检查需求文档保存目录是否可写，再重试。')
               : savingDraft
                 ? '请检查工作区连接后重试。'
                 : '可在「设置 → 常规 → 通用 Agent 任务」测试当前配置，再回到这里重试。'}

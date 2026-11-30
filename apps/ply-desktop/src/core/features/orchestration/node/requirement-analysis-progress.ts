@@ -222,11 +222,12 @@ export function requirementMarkdownPreview(response: string): string | undefined
       const safe = redactSecrets(withoutPem);
       return safe.trim() ? safe : undefined;
     }
-    if (!allowedFields.has(key)) return;
+    if (key !== 'kind' && !allowedFields.has(key)) return;
     const end =
-      key === 'title'
+      key === 'kind' || key === 'title'
         ? skipString(text, index)
         : skipArray(text, index, key === 'questions' ? skipQuestion : skipString);
+    if (key === 'kind' && text.slice(index, end) !== '"technical"') return;
     if (end === undefined) return;
     index = skipWhitespace(text, end);
     if (text[index] !== ',') return;

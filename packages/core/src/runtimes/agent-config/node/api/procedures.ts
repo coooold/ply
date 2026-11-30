@@ -1,10 +1,8 @@
 import { ok, type Result } from '@ply/shared';
 import type { McpServer } from '#primitives/mcp/api';
-import type { CatalogSkill } from '#primitives/skills/api';
 import type {
   AgentConfigAuthError,
   AgentConfigMcpError,
-  AgentConfigSkillsError,
   HooksStatus,
 } from '#runtimes/agent-config/api';
 import type { AgentConfigRuntime } from '#runtimes/agent-config/node/runtime/runtime';
@@ -71,24 +69,6 @@ export function createAgentConfigProcedures(runtime: AgentConfigRuntime) {
     }): Promise<Result<{ servers: McpServer[] }, AgentConfigMcpError>> {
       const listed = await runtime.listMcpForAgent(input.providerId);
       return listed.success ? ok({ servers: listed.data }) : listed;
-    },
-    async installSkill(
-      input: Parameters<AgentConfigRuntime['installSkill']>[0]
-    ): Promise<Result<{ skills: CatalogSkill[] }, AgentConfigSkillsError>> {
-      const installed = await runtime.installSkill(input);
-      return installed.success ? ok({ skills: installed.data }) : installed;
-    },
-    async removeSkill(input: {
-      name: string;
-    }): Promise<Result<{ skills: CatalogSkill[] }, AgentConfigSkillsError>> {
-      const removed = await runtime.removeSkill(input.name);
-      return removed.success ? ok({ skills: removed.data }) : removed;
-    },
-    async createSkill(
-      input: Parameters<AgentConfigRuntime['createSkill']>[0]
-    ): Promise<Result<{ skills: CatalogSkill[] }, AgentConfigSkillsError>> {
-      const created = await runtime.createSkill(input);
-      return created.success ? ok({ skills: created.data }) : created;
     },
   };
 }
