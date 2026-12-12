@@ -2,12 +2,12 @@ import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
 
 export const workspaceKey='ply2.test.workspace'
+export const projectFilesKey=workspaceKey+'.projectFiles'
 
 // The production build is loaded unchanged. Only the native IPC boundary is replaced.
-export async function openDesktop(page){
-  await page.addInitScript(key=>{
+export async function openDesktop(page,{injectConflict=false}={}){
+  await page.addInitScript(({key,projectFilesKey,injectConflict})=>{
     const revisionKey=key+'.revision'
-    const projectFilesKey=key+'.projectFiles'
     const projectFiles=()=>JSON.parse(sessionStorage.getItem(projectFilesKey))??[]
     window.desktopCalls=[]
     window.__TAURI__={core:{invoke:async(method,args)=>{
@@ -65,6 +65,20 @@ export async function openDesktop(page){
           return {path,text,base,branch,head}
         }
       }
+      if(method==='write_project'){
+        const files=projectFiles()
+        const current=files.find(file=>file.root===args.root&&file.path===args.path)
+        if(!current||current.text!==args.expected||current.head!==args.head||current.branch!==args.branch){
+          if(injectConflict&&current){
+            current.text=args.text
+            sessionStorage.setItem(projectFilesKey,JSON.stringify(files))
+          }
+          throw Error('磁盘文件已变化')
+        }
+        current.text=args.text
+        sessionStorage.setItem(projectFilesKey,JSON.stringify(files))
+        return
+      }
       if(method==='read_plan_file'||method==='write_plan_file'){
         const {root,path}=args
         const files=projectFiles()
@@ -99,7 +113,7 @@ export async function openDesktop(page){
       if(method==='export_file')return true
       throw Error('未模拟 IPC 命令 '+method)
     }}}
-  },workspaceKey)
+  },{key:workspaceKey,projectFilesKey,injectConflict})
   await page.goto(pathToFileURL(resolve('dist/index.html')).href)
 }
 

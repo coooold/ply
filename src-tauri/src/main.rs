@@ -458,6 +458,23 @@ async fn export_file(text: String) -> Result<bool, String> {
 }
 
 fn main() {
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    let context = {
+        use sha2::Digest;
+        let mut context = context;
+        let config = context.config_mut();
+        if config.identifier.starts_with("app.ply2.dev") {
+            // Set the WKWebView profile at runtime, outside Tauri's config code generation.
+            let hash = sha2::Sha256::digest(config.identifier.as_bytes());
+            let mut profile = [0; 16];
+            profile.copy_from_slice(&hash[..16]);
+            for window in &mut config.app.windows {
+                window.profile_identifier = Some(profile);
+            }
+        }
+        context
+    };
     tauri::Builder::default()
         .manage(AgentRuns::default())
         .setup(|app| {
@@ -465,8 +482,11 @@ fn main() {
             app.manage(Arc::new(language_tools::Tools::new(
                 path.join("language-servers"),
             )));
-            // Smoke builds have their own app identifier and must never touch the live catalog.
-            let storage = if app.config().identifier.starts_with("app.ply2.smoke") {
+            // Development and smoke flavors use their own app data as the default storage root.
+            let identifier = &app.config().identifier;
+            let storage = if identifier.starts_with("app.ply2.smoke")
+                || identifier.starts_with("app.ply2.dev")
+            {
                 storage::Storage::open_with_default(&path, &path)
             } else {
                 storage::Storage::open(&app.path().home_dir()?, &path)
@@ -524,6 +544,6 @@ fn main() {
             run_tests,
             run_tests_files
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("Ply2 启动失败");
 }
