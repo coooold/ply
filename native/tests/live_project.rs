@@ -34,7 +34,12 @@ fn codex_reads_and_edits_both_linked_projects() {
     let answer = agent::ask_question(
         "Codex",
         "读取两个项目根目录的 README.md。分别在每个项目的根目录创建 peer.txt，内容为另一个项目 README.md 中的标识符。完成后回复这两个标识符。",
-        agent::QuestionOptions { model: Some("gpt-6.3-astra"), effort: Some("medium"), fast: Some(false) },
+        agent::QuestionOptions {
+            model: Some("gpt-6.3-astra"),
+            effort: Some("medium"),
+            fast: Some(false),
+            ..agent::QuestionOptions::default()
+        },
         Some(paths.authorize(&projects).unwrap()),
     ).unwrap();
     println!("{answer}");
