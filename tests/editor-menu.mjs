@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import {chromium} from 'playwright'
+import {launchBrowser} from './diagnostics/evidence.mjs'
 import {openDesktop} from './desktop-fixture.mjs'
 
-const browser=await chromium.launch()
+const browser=await launchBrowser()
 try{
   const page=await browser.newPage({viewport:{width:1280,height:800},permissions:['clipboard-read','clipboard-write']})
   page.setDefaultTimeout(5000)

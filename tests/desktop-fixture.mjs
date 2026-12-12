@@ -114,7 +114,7 @@ export async function openDesktop(page,{injectConflict=false}={}){
       throw Error('未模拟 IPC 命令 '+method)
     }}}
   },{key:workspaceKey,projectFilesKey,injectConflict})
-  await page.goto(pathToFileURL(resolve('dist/index.html')).href)
+  await page.goto(pathToFileURL(resolve(process.env.PLY2_DIST??'dist','index.html')).href)
 }
 
 export function savedWorkspace(page){

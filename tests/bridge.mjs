@@ -1,10 +1,10 @@
 // IPC contract test for the webview. The in-memory transport does not exercise native commands.
-import {chromium} from 'playwright'
+import {launchBrowser} from './diagnostics/evidence.mjs'
 import {pathToFileURL} from 'node:url'
 import {resolve} from 'node:path'
 import assert from 'node:assert/strict'
 
-const browser=await chromium.launch()
+const browser=await launchBrowser()
 try{
   const page=await browser.newPage({viewport:{width:1280,height:800}})
   page.setDefaultTimeout(3500)
@@ -28,14 +28,14 @@ try{
       throw Error(method)
     }}}
   })
-  await page.goto(pathToFileURL(resolve('dist/index.html')).href)
+  await page.goto(pathToFileURL(resolve(process.env.PLY2_DIST??'dist','index.html')).href)
   const say=async s=>{const el=page.getByLabel('输入消息');await el.fill(s);await el.press('Enter')}
   await page.getByRole('button',{name:'新建需求'}).click()
   await page.getByLabel('需求内容或链接').fill('本机验证')
   await page.getByText('创建需求',{exact:true}).click()
   await page.getByRole('button',{name:'新建任务',exact:true}).click()
   await page.getByLabel('任务名称').fill('验证导入')
-  await page.getByRole('checkbox',{name:/^T1 /}).check()
+  // This contract case needs a runnable task. Dependency gating is exercised in task-runs-ui.
   await page.getByRole('button',{name:'创建任务',exact:true}).click()
   await page.locator('.chatHead').getByText('T3 验证导入').waitFor()
   const settings=page.getByRole('button',{name:'发送设置',exact:true})
@@ -47,6 +47,7 @@ try{
   await say('解释当前实现')
   await page.waitForFunction(()=>typeof window.finishAsk==='function')
   assert.equal(await settings.getAttribute('aria-expanded'),'false')
+  await page.locator('button.agent-toggle:disabled').waitFor()
   assert.ok(await settings.isDisabled())
   await page.evaluate(()=>{window.finishAsk('默认配置回复');delete window.finishAsk})
   await page.getByText('默认配置回复',{exact:true}).waitFor()
@@ -68,6 +69,7 @@ try{
   await say('@Claude 解释代码')
   await page.waitForFunction(()=>typeof window.finishAsk==='function')
   const running=page.getByRole('button',{name:'正在运行的 Agent',exact:true})
+  await running.filter({hasText:/运行 1 \//}).waitFor()
   assert.match(await running.innerText(),/运行 1 \//)
   await running.click()
   const request=page.locator('.queue').getByRole('button',{name:/T3 验证导入.*Claude.*运行中/})
@@ -77,7 +79,12 @@ try{
   await page.waitForFunction(()=>document.querySelector('button[aria-label="正在运行的 Agent"]')?.textContent.includes('运行 0 /'))
   await page.waitForFunction(()=>window.calls.filter(c=>c.method==='save').some(c=>c.args.data.includes('审查通过')))
   const calls=await page.evaluate(()=>window.calls)
-  assert.deepEqual(calls.filter(c=>c.method==='ask').slice(1).map(c=>c.args),[
+  const requests=calls.filter(c=>c.method==='ask').slice(1).map(c=>c.args)
+  for(const {prompt,sessionId} of requests){
+    assert.equal(sessionId,'')
+    assert.equal(JSON.parse(prompt.split('\n')[0]).任务,'T3 验证导入')
+  }
+  assert.deepEqual(requests.map(({prompt,sessionId,...args})=>({...args,prompt:prompt.slice(prompt.indexOf('\n')+1)})),[
     {agent:'Codex',prompt:'解释当前实现',model:'gpt-6.3-astra',effort:'medium',fast:false,pstack:'develop'},
     {agent:'Claude',prompt:'以下 JSON 是当前会话之前的问答。请结合问答回答本次消息。\n[{"question":"解释当前实现","agent":"Codex","answer":"默认配置回复"}\n]\n\n本次消息\n解释代码',model:'opus',effort:'high',fast:true,pstack:'develop'}
   ])

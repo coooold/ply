@@ -1,11 +1,11 @@
-import {chromium} from 'playwright'
+import {launchBrowser} from './diagnostics/evidence.mjs'
 import {strict as assert} from 'node:assert'
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {mkdir} from 'node:fs/promises'
 
 await mkdir('.cache',{recursive:true})
-const browser=await chromium.launch()
+const browser=await launchBrowser()
 const page=await browser.newPage({viewport:{width:1280,height:800}})
 const errors=[]
 page.on('pageerror',e=>errors.push(String(e)))
@@ -78,7 +78,7 @@ try{
       throw Error(method)
     }}}
   })
-  await page.goto(pathToFileURL(resolve('dist/index.html')).href)
+  await page.goto(pathToFileURL(resolve(process.env.PLY2_DIST??'dist','index.html')).href)
   await click('添加本地项目')
   await click('添加项目')
   await click('创建第一个需求')

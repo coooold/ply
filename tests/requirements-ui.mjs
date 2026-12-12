@@ -1,11 +1,11 @@
-import {chromium} from 'playwright'
+import {launchBrowser} from './diagnostics/evidence.mjs'
 import {pathToFileURL} from 'node:url'
 import {resolve} from 'node:path'
 import assert from 'node:assert/strict'
 import {seed} from '../src/data/seed.ts'
 import {openRequestWorkspace} from './desktop-fixture.mjs'
 
-const browser=await chromium.launch()
+const browser=await launchBrowser()
 const page=await browser.newPage({viewport:{width:1280,height:800}})
 page.setDefaultTimeout(5000)
 const errors=[]
@@ -66,7 +66,7 @@ try{
       throw Error(method)
     }}}
   },w)
-  await page.goto(pathToFileURL(resolve('dist/index.html')).href)
+  await page.goto(pathToFileURL(resolve(process.env.PLY2_DIST??'dist','index.html')).href)
   await click('新建需求')
   assert.equal(await page.locator('dialog select').count(),0)
   assert.equal(await page.locator('dialog textarea').count(),1)

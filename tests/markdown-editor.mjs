@@ -1,8 +1,8 @@
-import {chromium} from 'playwright'
+import {launchBrowser} from './diagnostics/evidence.mjs'
 import assert from 'node:assert/strict'
 import {openDesktop,savedWorkspace,waitForPlans,workspaceKey} from './desktop-fixture.mjs'
 
-const browser=await chromium.launch()
+const browser=await launchBrowser()
 const page=await browser.newPage({viewport:{width:1280,height:800}})
 const errors=[]
 page.on('pageerror',error=>errors.push(error.message))

@@ -1,4 +1,4 @@
-import {chromium} from 'playwright'
+import {launchBrowser} from './diagnostics/evidence.mjs'
 import assert from 'node:assert/strict'
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -6,7 +6,7 @@ import {mkdir} from 'node:fs/promises'
 import {openRequestWorkspace} from './desktop-fixture.mjs'
 
 await mkdir('.cache',{recursive:true})
-const browser=await chromium.launch()
+const browser=await launchBrowser()
 const page=await browser.newPage({viewport:{width:1280,height:800}})
 page.setDefaultTimeout(4000)
 const errors=[]
@@ -22,7 +22,7 @@ const git={root:'C:/dev/atlas',name:'atlas',branch:'main',head:'df647cd8',paths:
 ]}
 const folder={...git,root:'D:/docs/atlas',folder:true,head:'',branch:'',paths:['intro.md'],changes:[]}
 const related={...git,root:'D:/src/atlas',paths:['intro.md'],changes:[]}
-const url=pathToFileURL(resolve('dist/index.html')).href
+const url=pathToFileURL(resolve(process.env.PLY2_DIST??'dist','index.html')).href
 try{
   await page.goto(url)
   await page.getByRole('alert').filter({hasText:'桌面应用'}).waitFor()

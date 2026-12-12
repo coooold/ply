@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import {mkdir} from 'node:fs/promises'
-import {chromium} from 'playwright'
+import {launchBrowser} from './diagnostics/evidence.mjs'
 import {advanceFlowNode,openDesktop,openRequestWorkspace,savedWorkspace,waitForPlans} from './desktop-fixture.mjs'
 
 await mkdir('.cache',{recursive:true})
-const browser=await chromium.launch()
+const browser=await launchBrowser()
 const page=await browser.newPage({viewport:{width:1280,height:800}})
 const errors=[]
 page.on('pageerror',error=>errors.push(error.message))
@@ -201,6 +201,8 @@ try{
   await page.evaluate(()=>sessionStorage.setItem('C:/fixtures/api/src/index.ts','changed outside'))
   await click('保存')
   await page.getByText(/文件已变化/).waitFor()
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem('C:/fixtures/api/src/index.ts')),'changed outside',
+    '保存冲突后，磁盘必须保留来自外部的原始内容')
   assert.match(await code.innerText(),/unsaved/)
   await click('关闭 index.ts')
   await click('放弃并关闭')

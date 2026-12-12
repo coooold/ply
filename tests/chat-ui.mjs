@@ -1,10 +1,10 @@
 import {strict as assert} from 'node:assert'
 import {mkdir} from 'node:fs/promises'
-import {chromium} from 'playwright'
+import {launchBrowser} from './diagnostics/evidence.mjs'
 import {openDesktop,savedWorkspace,waitForPlans} from './desktop-fixture.mjs'
 
 await mkdir('.cache',{recursive:true})
-const browser=await chromium.launch()
+const browser=await launchBrowser()
 const page=await browser.newPage({viewport:{width:1280,height:800},permissions:['clipboard-read','clipboard-write']})
 page.setDefaultTimeout(4000)
 const errors=[]

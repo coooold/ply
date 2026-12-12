@@ -1,10 +1,10 @@
-import {chromium} from 'playwright'
+import {launchBrowser} from './diagnostics/evidence.mjs'
 import assert from 'node:assert/strict'
 import {mkdir} from 'node:fs/promises'
 import {openDesktop,waitForPlans,workspaceKey} from './desktop-fixture.mjs'
 
 await mkdir('.cache',{recursive:true})
-const browser=await chromium.launch()
+const browser=await launchBrowser()
 const errors=[]
 try{
   for(const [width,height] of [[980,620],[1140,720],[1280,800],[1440,900],[1680,1050]]){
@@ -150,7 +150,7 @@ try{
       assert.ok(await combined.evaluate(el=>document.activeElement===el))
       assert.equal(await combined.getAttribute('aria-current'),'page')
     }
-    await page.close()
+    await browser.closePage(page)
   }
   assert.deepEqual(errors,[])
   console.log('PASS 五种窗口尺寸、全屏工作区、侧栏底部状态、设置快捷键、常驻文件树、单层标签、独立会话和任务草稿')

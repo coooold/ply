@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {chromium} from 'playwright'
+import {launchBrowser} from './diagnostics/evidence.mjs'
 import {associateChatProject, openDesktop, savedWorkspace, workspaceKey} from './desktop-fixture.mjs'
 
 const nodes = [
@@ -15,7 +15,7 @@ const otherTitle = '独立的发票需求'
 const taskName = '实现地区过滤'
 const plannedTask = '核对 CSV 导出范围'
 const productMarkdown = '# 订单导出\n\n## 验收条件\n- 仅导出所属地区的订单。'
-const browser = await chromium.launch()
+const browser = await launchBrowser()
 const page = await browser.newPage({viewport: {width: 1280, height: 800}})
 page.setDefaultTimeout(5000)
 const errors = []

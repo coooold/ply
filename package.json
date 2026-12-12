@@ -10,9 +10,17 @@
     "test:live": "cargo test --locked --manifest-path native/Cargo.toml --test live_project -- --ignored --nocapture",
     "test:lsp": "cargo test --locked --manifest-path native/Cargo.toml --test live_languages -- --ignored --nocapture",
     "test:windows": "pwsh -NoProfile -File scripts/test-windows.ps1",
-    "test:ui": "node tests/languages-ui.mjs && node tests/editor-intelligence.mjs && node tests/editor-navigation.mjs && node tests/editor-menu.mjs && node tests/markdown-editor.mjs && node tests/file-tree-actions.mjs && node tests/extensions-ui.mjs && node tests/ui.mjs && node tests/session-workspace.mjs && node tests/preferences.mjs && node tests/bridge.mjs && node tests/chat-ui.mjs && node --experimental-strip-types tests/requirements-ui.mjs && node tests/request-flow-ui.mjs && node tests/parallel-plans.mjs && node tests/projects-ui.mjs && node tests/local-projects.mjs && node tests/layout.mjs && node --experimental-strip-types tests/editor-tabs.mjs",
+    "test:ui": "node scripts/verify.mjs ui",
     "desktop": "node scripts/desktop.mjs dev",
-    "package": "node scripts/desktop.mjs build"
+    "package": "node scripts/desktop.mjs build",
+    "doctor": "node scripts/doctor.mjs",
+    "check": "node scripts/verify.mjs check",
+    "verify": "node scripts/verify.mjs",
+    "verify:all": "node scripts/verify.mjs all",
+    "scenario": "node scripts/verify.mjs scenario",
+    "dev:isolated": "node scripts/isolated.mjs",
+    "benchmark": "node scripts/benchmark.mjs",
+    "deliver": "node scripts/verify.mjs deliver"
   },
   "dependencies": {
     "@codemirror/autocomplete": "6.20.4",

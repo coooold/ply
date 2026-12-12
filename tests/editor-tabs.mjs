@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import {chromium} from 'playwright'
+import {launchBrowser} from './diagnostics/evidence.mjs'
 import {openDesktop,waitForPlans,workspaceKey} from './desktop-fixture.mjs'
 
 const sourceName='regional-pricing-rules-with-tax-and-conversion.go'
 const longText=Array.from({length:160},(_,i)=>`// Row ${String(i+1).padStart(3,'0')}${' '.repeat(75)}end`).join('\n')
-const browser=await chromium.launch()
+const browser=await launchBrowser()
 try{
   const page=await browser.newPage({viewport:{width:980,height:620}})
   const errors=[]

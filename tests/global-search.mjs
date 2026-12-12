@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import {mkdir} from 'node:fs/promises'
-import {chromium} from 'playwright'
+import {launchBrowser} from './diagnostics/evidence.mjs'
 import {seed} from '../src/data/seed.ts'
 import {openDesktop,workspaceKey} from './desktop-fixture.mjs'
 
 await mkdir('.cache',{recursive:true})
-const browser=await chromium.launch()
+const browser=await launchBrowser()
 const page=await browser.newPage({viewport:{width:1280,height:800}})
 page.setDefaultTimeout(4000)
 const errors=[]
@@ -23,7 +23,7 @@ try{
   await page.route('http://localhost/**',route=>{
     const path=new URL(route.request().url()).pathname
     return ['/index.html','/app.js','/app.css','/searchWorker.js'].includes(path)?
-      route.fulfill({path:'dist'+path}):route.abort()
+      route.fulfill({path:(process.env.PLY2_DIST??'dist')+path}):route.abort()
   })
   await page.goto('http://localhost/index.html')
   const w=seed()
