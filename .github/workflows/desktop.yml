@@ -1,0 +1,32 @@
+name: Desktop bundles
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm test
+      - run: cargo test --manifest-path native/Cargo.toml --locked
+      - run: npm run build
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - run: npx playwright install chromium
+      - run: npm run test:ui
+      - run: npm run package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ply2-${{ matrix.os }}
+          if-no-files-found: error
+          path: ${{ runner.os == 'Windows' && 'artifacts/Ply2.exe' || 'src-tauri/target/release/bundle/dmg/*.dmg' }}

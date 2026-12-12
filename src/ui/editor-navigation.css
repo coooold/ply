@@ -1,0 +1,23 @@
+.ply-code-editor .cm-navigation-link,.ply-code-editor .cm-navigation-link *{
+  color:#9dc4ff!important;cursor:pointer;text-decoration:underline;text-underline-offset:3px
+}
+.ply-code-editor .cm-jump-target,.ply-code-editor .cm-jump-line{
+  animation:jump-highlight 1.8s ease-out;border-radius:2px
+}
+@keyframes jump-highlight{0%,35%{background-color:#568cf286;box-shadow:0 0 0 1px #86afff}100%{background-color:transparent}}
+.editor-navigation{
+  position:fixed;inset:auto;margin:0;padding:4px;width:max-content;min-width:min(240px,90vw);
+  max-width:min(390px,100vw - 12px);max-height:min(320px,100vh - 12px);overflow:auto;
+  background:#25282e;color:#d7dbe3;border:1px solid #464b56;border-radius:6px;
+  box-shadow:0 6px 20px #0006;font:12px/1.5 system-ui,sans-serif
+}
+.editor-navigation[role=status]{min-width:0;padding:5px 9px;color:var(--dim)}
+.editor-navigation strong,.editor-navigation button{
+  display:flex;align-items:center;gap:16px;width:100%;padding:4px 8px;white-space:nowrap;overflow:hidden
+}
+.editor-navigation strong{font-weight:500;color:#a4c6ff}
+.editor-navigation button{justify-content:space-between;border-radius:4px;text-align:left}
+.editor-navigation span{overflow:hidden;text-overflow:ellipsis}
+.editor-navigation[role=group] span,.editor-navigation kbd{margin-left:auto;color:#acb5c3;font:11px/1.5 Consolas,monospace}
+.editor-navigation button:hover,.editor-navigation button:focus{background:var(--select);color:white}
+.editor-navigation button:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}

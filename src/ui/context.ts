@@ -1,0 +1,33 @@
+import {createContext,useContext} from 'react'
+import type {Workspace,Task,Request,Thread,SoloChat,DocumentPath,EditorTarget} from '../domain/workflow.ts'
+import {schedule} from '../domain/workflow.ts'
+import type {sessionEditor} from '../domain/sessionEditor.ts'
+import type {Project,Pick} from '../platform/projects'
+import type {AgentAvailability} from '../platform/persistence'
+import type {ChatRun} from './ChatRun'
+
+export type Action={kind:'newTask',request:Request,placement?:{target:Task,position:'after'|'inside'}}
+export type LiveJob={channel:Request['talk'],agent:Thread['agent'],readingLink?:boolean,run?:ChatRun,roots?:string[]}
+export type Modal='search'|'newRequest'|'settings'|'schedule'|'codePrefs'|'chatPrefs'|'skillPrefs'|'mcpPrefs'|'lspPrefs'|'queue'|Action
+export type Controller=ReturnType<typeof sessionEditor>&{
+  initialBrief:string,
+  showNode:(request:Request,id:string)=>void,
+  openNode:(request:Request,id:string)=>void,
+  send:(channel:Thread,automatic?:string)=>Promise<boolean>,
+  enqueuePlan:(request:Request)=>void,
+  resume:(channel:Thread)=>void,
+  showChanges:(task?:Task)=>void,
+  viewingChanges?:Task,
+  retry:(channel:Thread,index:number)=>Promise<void>,
+  projects:Project[],loadProject:(root:string,force?:boolean)=>Promise<void>,
+  connect:(bindChat?:SoloChat|Request)=>void,refresh:(root:string)=>void,
+  preview:Pick|null,jump?:{line:number,character:number,tab:DocumentPath},
+  openDocument:(doc:EditorTarget,line?:number,character?:number)=>void,
+  running:LiveJob[], setRunning:(fn:(jobs:LiveJob[])=>LiveJob[])=>void,
+  available?:AgentAvailability,
+  locked:boolean, exclusive:(fn:()=>Promise<void>)=>Promise<void>,
+  w:Workspace, r:Request, t:Task, jobs:ReturnType<typeof schedule>,
+  edit:(fn:()=>void)=>boolean, modal:(m:Modal|null,brief?:string)=>void, notify:(s:string)=>void
+}
+export const Context=createContext<Controller|null>(null)
+export function useApp(){return useContext(Context)!}

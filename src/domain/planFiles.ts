@@ -1,0 +1,61 @@
+import type {DocumentPath,Request} from './workflow.ts'
+
+export const planFiles={product:'product.md',technical:'technical.md'} as const
+export type PlanDocument=keyof typeof planFiles
+
+const directory='.ply2/requirements'
+const uuid='[\\da-f]{8}-(?:[\\da-f]{4}-){3}[\\da-f]{12}'
+const idPattern=new RegExp('^'+uuid+'$','i')
+const pathPattern=new RegExp('^\\.ply2/requirements/('+uuid+')/(product|technical)\\.md$','i')
+const normalized=(path:string)=>path.replaceAll('\\','/').replace(/^\.\//,'')
+
+export function planDirectoryName(path:string){
+  if(!path.startsWith(directory+'/'))return
+  const id=path.slice(directory.length+1)
+  if(idPattern.test(id))return id
+}
+
+export function planRequestId(path:string){
+  return pathPattern.exec(normalized(path))?.[1]
+}
+
+export function planDocument(path:string):PlanDocument|undefined{
+  const relative=normalized(path)
+  if(relative===planFiles.product)return 'product'
+  if(relative===planFiles.technical)return 'technical'
+  return pathPattern.exec(relative)?.[2].toLowerCase() as PlanDocument|undefined
+}
+
+export function requestPlanPath(r:Request,path:string):DocumentPath|undefined{
+  const root=r.primaryRoot??r.projectRoots?.[0]
+  const document=planDocument(path)
+  const owner=planRequestId(path)
+  if(!root||!document||!r.id||!idPattern.test(r.id)||(owner&&owner!==r.id))return
+  const name=r.projects?.[0]??r.tasks.find(task=>task.kind==='设计')?.project??''
+  return {name,root,path:directory+'/'+r.id+'/'+planFiles[document]}
+}
+
+export function requestPlanFile(r:Request,document:PlanDocument){
+  for(const task of r.tasks){
+    if(task.kind!=='设计')continue
+    const index=task.files.findIndex(source=>{
+      const owner=planRequestId(source.path)
+      return planDocument(source.path)===document&&(!owner||owner===r.id)
+    })
+    if(index>=0)return {task,index,source:task.files[index]}
+  }
+}
+
+export function requestPlanReferences(r:Request){
+  const plans=(['product','technical'] as const).flatMap(document=>{
+    const file=requestPlanFile(r,document)
+    const location=file&&requestPlanPath(r,file.source.path)
+    return location?[{document,project:location.name,path:location.path}]:[]
+  })
+  return plans.length?plans:undefined
+}
+
+export function withRequestPlanPaths(r:Request,prompt:string){
+  const plans=requestPlanReferences(r)
+  return plans?'当前需求的方案文档位于主项目中，路径如下。\n'+JSON.stringify(plans)+'\n\n'+prompt:prompt
+}

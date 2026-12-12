@@ -1,0 +1,42 @@
+.markdown-mode{display:flex;flex:none;gap:4px}
+.markdown-mode button{padding:4px}
+.markdown-mode svg{width:14px;height:14px}
+.markdown-mode button[aria-pressed=true]{background:var(--select);color:var(--blue)}
+.markdown-editor{height:100%;min-width:0;display:flex;flex-direction:column;background:var(--bg)}
+.markdown-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding:18px}
+.markdown-body{
+  min-height:100%;padding:18px clamp(12px,2%,20px) 64px;
+  font-size:var(--code-size,13px);line-height:1.75;color:#d7dbe3;
+  overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;caret-color:#bbd5ff
+}
+.markdown-body:focus,
+.file-pane:has(.markdown-mode) .cm-editor.cm-focused,
+.skill-markdown>textarea:focus{outline:none}
+.markdown-body :is(h1,h2,h3,h4,h5,h6){
+  margin:1.15em 0 .5em;font-weight:600;line-height:1.45;color:#edf0f6
+}
+.markdown-body h1{font-size:1.55em;letter-spacing:.01em}
+.markdown-body h2{font-size:1.28em}
+.markdown-body h3{font-size:1.12em}
+.markdown-body :is(h4,h5,h6){font-size:1em}
+.markdown-body p{margin:.6em 0}
+.markdown-body :is(ol,ul){padding-left:1.65em;margin:.6em 0}
+.markdown-body li::marker{color:#9cb5dc}
+.markdown-body li :is(p,ol,ul){margin:.15em 0}
+.markdown-body ul[data-type=taskList]{list-style:none;padding-left:0}
+.markdown-body ul[data-type=taskList]>li{display:flex;align-items:baseline;gap:7px}
+.markdown-body li>label input{margin:0;accent-color:var(--blue);vertical-align:-2px}
+.markdown-body li>div{min-width:0;flex:1}
+.markdown-body blockquote{border-left:3px solid #536582;padding-left:12px;color:#abb8ce;margin:12px 0}
+.markdown-body a{color:var(--blue);text-underline-offset:3px}
+.markdown-body img{max-width:100%;height:auto}
+.markdown-body hr{border:0;border-top:1px solid #40444e;margin:1.4em 0}
+.markdown-body code{font:0.95em/1.6 "SFMono-Regular",Consolas,monospace}
+.markdown-body :not(pre)>code{background:#2c3139;border-radius:4px;color:#c3d8ff;padding:2px 4px}
+.markdown-body pre:not(.ply-mermaid-source){
+  margin:12px 0;padding:10px 12px;border-radius:6px;background:#15171b;border:1px solid var(--line);
+  white-space:pre;overflow:auto;tab-size:var(--tab-width);font-size:1em
+}
+.markdown-body pre[data-markdown-literal]{color:#b5c0d0}
+.markdown-body>:first-child{margin-top:0}
+.markdown-body>:last-child{margin-bottom:0}

@@ -1,0 +1,260 @@
+import type {ChatAttachment} from './chatAttachments.ts'
+import type {FileChange} from '../platform/taskChanges.ts'
+import type {PlanningEvent} from './planning.ts'
+import {createFlow,type FlowDefinition,type RequestFlow} from './flowDefinition.ts'
+import {defaultCodexModel,type Agent,type AgentOptions} from './agents.ts'
+import {planFiles} from './planFiles.ts'
+import {revealPlanTask} from './planTree.ts'
+export type {Agent} from './agents.ts'
+export type Mode = 'local'
+export type Settings = {
+  workspace:string, compact:boolean, stage:boolean, planner:Agent, plannerModel:string,
+  chat:Agent, font:number, tabs:number, wrap:boolean,
+  numbers:boolean, send:'enter'|'mod', text:number
+}
+export const defaults=():Settings=>({
+  workspace:'本地工作区',compact:false,stage:true,
+  planner:'Codex',plannerModel:defaultCodexModel,chat:'Codex',
+  font:13,tabs:4,wrap:false,numbers:true,send:'enter',text:14
+})
+export type Phase = '设计' | '开发' | '审查' | '测试' | '验收' | '已验收'
+export type DocumentPath = {name:string,root?:string,path:string}
+export type WorkspaceDocument = DocumentPath & {source:Source}
+export type Source = {provisional?:boolean,path:string, text:string, base:string, project?:string, head?:string, branch?:string}
+export type EditorTarget = DocumentPath & {diff?:'git'}
+export type EditorTab = EditorTarget & {draft?:string, original?:Source}
+export type EditorState = {tabs:EditorTab[], active:number}
+export type ChatStep = {id:string,title:string,detail?:string,status:'running'|'done'|'failed'|'stopped'|'unknown'}
+export type ChatTrace = {agent:Agent,steps:ChatStep[],duration:number,outcome:'done'|'failed'|'stopped',partial?:string}
+export type QueuedTurn = {
+  id:string, at:number, text:string, options:AgentOptions, attachments?:ChatAttachment[],
+  retryOf?:number, automatic?:boolean, execute?:boolean, resume?:boolean
+}
+export type Checkpoint = {turn:QueuedTurn,index:number,started:number,scope:string,baseline?:FileChange[]}
+export type TaskChange=FileChange & {base:string,baseVersion?:string,commit?:string}
+export type TaskChangeComment={id:string,version:number,root:string,path:string,side:'old'|'new',line:number,code:string,text:string,sentAt?:string,resolved?:boolean}
+export type TaskChangeCommit={root:string,hash:string,paths:string[],message:string,at:string}
+export type ChatMessage = {attachments?:ChatAttachment[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number}
+export type Thread = {
+  queue?:QueuedTurn[], active?:Checkpoint, interrupted?:Checkpoint, hold?:'失败'|'中断'|'已停止',
+  nativeSession?:{id:string,agent:Agent,scope:string}, attachments?:ChatAttachment[],
+  editor?:EditorState,pending?:{id:number,rev:number,type:'discard'|'release',draft?:string,scope?:string},agent:Agent, model?:string, composer?:AgentOptions, draft:string, messages:ChatMessage[]}
+export type TestRun = {rev:number,at:string,runner:string,passed:boolean,output:string}
+export type Task = {
+  changes?:TaskChange[],changesError?:string,changeComments?:TaskChangeComment[],changeCommits?:TaskChangeCommit[]
+  scopedProject?:boolean, result?:string
+  root?:string, copyFrom?:string, planningEvents?:PlanningEvent[]
+  run?:TestRun, legacyManualAcceptance?:number
+  parentId?:number
+  id:number, name:string, project:string, deps:number[], kind:'设计'|'开发'|'测试',
+  phase:Phase, rev:number, files:Source[], view:number|'diff'|'test', tabs:number[],
+  draft?:string[], talk:Thread, review?:number, test?:number, accepted?:number,
+  evidence?:string, reason?:string, checks?:string[]
+}
+export type GitMode='default'|'branch'|'worktree'
+export type GitWorkspace={
+  projectId:string, projectRoot:string, workspaceRoot:string, defaultBranch:string, branch:string, mode:GitMode
+}
+export type GitFlow={id:string, mode:GitMode, workspaces:GitWorkspace[], merge:boolean, completed?:'merged'|'kept'}
+export type Request = {
+  id?:string
+  editor?:EditorState
+  flow?:RequestFlow
+  activeNode?:string
+  gitFlow?:GitFlow
+  documents?:WorkspaceDocument[]
+  primaryRoot?:string
+  projects?:string[]
+  projectRoots?:(string|null)[]
+  brief?:string
+  needsPlan?:boolean
+  collapsedBranches?:string[]
+  fileCollapsed?:string[]
+  title:string, tasks:Task[], selected:number, paused:boolean, folded:boolean,
+  lastTaskId?:number, planOrder?:number[]
+  planError?:string, planSupplement?:string
+  collapsed:string[], talk:Pick<Thread,'agent'|'model'>
+}
+export type SavedProject = {name:string,root:string,folder?:boolean}
+export type ChatProject = {name:string,root?:string}
+export type SoloChat = Thread & {title:string, projects?:ChatProject[]}
+export type Workspace = {
+  editor?:EditorState
+  projects?:SavedProject[]
+  schema:1, mode:Mode, requests:Request[], active:number, chat:number,
+  chats:SoloChat[], limit:number, panel:'需求与任务'|'项目文件'|'收件箱',
+  hideChats:boolean, hideInbox:boolean, settings:Settings
+}
+export function requestProjects(request:Request){
+  return request.projects??[...new Set(request.tasks.map(task=>task.project))]
+}
+export const thread=(agent:Agent='Codex'):Thread=>({agent,draft:'',messages:[]})
+export const file=(path:string,text='',base=''):Source=>({path,text,base})
+export function nextTaskId(r:Request){
+  return r.tasks.reduce((last,task)=>Math.max(last,task.id),r.lastTaskId??0)+1
+}
+export function newTask(r:Request,name:string,project:string,deps:number[],files:Source[],kind:Task['kind']='开发'){
+  if(!name.trim()||files.some(f=>!f.path.trim()))throw Error('请补全任务和文件')
+  deps.forEach(id=>get(r,id))
+  const t:Task={id:nextTaskId(r),name,project,deps:[...new Set(deps)],files,kind,phase:kind==='测试'?'审查':kind,
+    talk:{...thread(r.talk.agent),model:r.talk.model},rev:1,view:files.length?0:'diff',tabs:files.map((_,i)=>i)}
+  r.tasks.push(t)
+  r.lastTaskId=t.id
+  return t
+}
+export function request(title:string,project:string,settings=defaults(),goal='',criteria='',definition?:FlowDefinition):Request{
+  const r:Request={id:crypto.randomUUID(),title,tasks:[],selected:1,paused:false,folded:false,collapsed:[],flow:createFlow(definition),talk:{agent:settings.planner,model:settings.plannerModel}}
+  const list=criteria.split('\n').map(x=>x.trim().replace(/^[-*•]\s+/,'')).filter(Boolean).map(x=>'- '+x).join('\n')||'待补充'
+  const product=newTask(r,'产品方案设计',project,[],[file(planFiles.product,'# '+title+'\n## 产品目标\n'+(goal.trim()||'待补充')+'\n## 验收条件\n'+list)],'设计')
+  const technical=newTask(r,'技术方案设计',project,[1],[file(planFiles.technical,'# '+title+' · 技术方案\n## 实现思路\n待补充\n## 验证范围\n'+list)],'设计')
+  product.checks=['产品目标明确','验收条件可验证','文档章节完整']
+  technical.checks=['实现思路明确','验证范围覆盖验收条件','方案与产品目标一致']
+  return r
+}
+export function incomplete(t:Task,content=t.files.map(f=>f.text)){
+  return t.kind==='设计'&&content.some(s=>!s.trim()||/^\s*待补充\s*$/m.test(s)||/^## .+\n\s*(?:## |$)/m.test(s))
+}
+export const checks=(t:Task)=>t.checks??['文件内容完整','符合需求预期','回归验证通过']
+export function get(r:Request,id:number){
+  const t=r.tasks.find(x=>x.id===id)
+  if(!t)throw Error('找不到任务 T'+id)
+  return t
+}
+export const done=(t:Task)=>t.phase==='已验收'&&t.accepted===t.rev&&t.review===t.rev&&t.test===t.rev
+export const waiting=(r:Request,t:Task)=>t.deps.map(id=>get(r,id)).filter(p=>!done(p))
+export const label=(t:Task)=>'T'+t.id+' '+t.name
+export function state(r:Request,t:Task){
+  if(t.talk.pending)return '待确认'
+  if(t.draft)return '人工接管'
+  if(done(t))return '已完成'
+  if(waiting(r,t).length)return '等待依赖'
+  if(t.phase==='验收')return '待验收'
+  if(r.paused)return '已暂停'
+  return '可执行'
+}
+export function schedule(w:Workspace){
+  const rows=w.requests.flatMap((r,index)=>r.tasks.map(t=>({
+    index,r,t,status:state(r,t),key:index+'-'+t.id
+  })))
+  return {rows,pending:rows.filter(x=>['人工接管','待确认','待验收'].includes(x.status))}
+}
+export function affected(r:Request,t:Task){
+  const ids=new Set([t.id])
+  let size
+  do {
+    size=ids.size
+    for(const x of r.tasks)if(x.deps.some(d=>ids.has(d)))ids.add(x.id)
+  }while(ids.size!==size)
+  return r.tasks.filter(x=>ids.has(x.id))
+}
+export function take(r:Request,t:Task){
+  if(r.paused||waiting(r,t).length||t.talk.pending||t.draft)throw Error('当前任务无法接管')
+  if(!t.files.length)throw Error('请先从项目文件中打开要修改的文件')
+  checkLocalVersion(r,t)
+  t.draft=t.files.map(f=>f.text)
+  if(typeof t.view!=='number')t.view=0
+}
+export const changed=(t:Task)=>!!t.draft&&t.files.some((f,i)=>f.text!==t.draft![i])
+function invalidateVersion(t:Task){
+  t.rev++; delete t.talk.pending
+  delete t.review;delete t.test;delete t.accepted;delete t.evidence;delete t.reason
+  t.phase=t.kind==='测试'?'审查':t.kind
+  t.view=t.files.length?0:'diff'
+}
+export function checkInvalidation(r:Request,t:Task){
+  const scope=affected(r,t)
+  const locked=scope.find(x=>x!==t&&x.draft)
+  if(locked)throw Error('请先交还 '+label(locked)+' 的草稿')
+  return scope
+}
+export function invalidate(r:Request,t:Task){
+  for(const task of checkInvalidation(r,t))invalidateVersion(task)
+}
+export function localSources(r:Request,t:Task){
+  return t.files.map(f=>r.documents?.find(d=>d.name===t.project&&d.root===t.copyFrom&&d.path===f.path)?.source??f)
+}
+function checkLocalVersion(r:Request,t:Task){
+  if(!t.root&&localSources(r,t).some((f,i)=>f.text!==t.files[i].text))throw Error('项目文件已更新，请先同步工作区版本。')
+}
+export function storeDocument(r:Request,doc:WorkspaceDocument){
+  r.documents??=[]
+  const index=r.documents.findIndex(d=>d.name===doc.name&&d.root===doc.root&&d.path===doc.path)
+  if(index<0)r.documents.push(doc)
+  else r.documents[index]=doc
+}
+export function discardDraft(t:Task){
+  delete t.draft
+  if(!t.files.some(f=>f.provisional))return
+  const kept=t.files.filter(f=>!f.provisional)
+  const active=typeof t.view==='number'?t.files[t.view]:undefined
+  t.tabs=t.tabs.map(i=>kept.indexOf(t.files[i])).filter(i=>i>=0)
+  t.files=kept
+  if(active)t.view=kept.includes(active)?kept.indexOf(active):kept.length?0:'diff'
+}
+export function release(r:Request,t:Task,confirmed=false){
+  if(!t.draft)throw Error('尚未接管')
+  checkLocalVersion(r,t)
+  if(!changed(t)){discardDraft(t);return}
+  if(incomplete(t,t.draft))throw Error('请先补齐方案中的待补充内容，再交还送审。')
+  if(t.draft.some((s,i)=>s!==t.files[i].text&&!s.trim()))throw Error('修改后的文件不能为空')
+  if(done(t)&&!confirmed)throw Error('请先确认修订影响')
+  invalidate(r,t)
+  t.files.forEach((f,i)=>{
+    if(f.text===t.draft![i])return
+    f.base=f.text
+    f.text=t.draft![i]
+    delete f.provisional
+    if(!t.root)storeDocument(r,{name:t.project,root:t.copyFrom,path:f.path,source:{...f}})
+  })
+  discardDraft(t)
+  t.phase='审查';t.view='diff'
+}
+export const needsProjectTests=(t:Task)=>!!t.root&&t.kind!=='设计'
+export const passedRun=(t:Task)=>t.run?.rev===t.rev&&t.run.passed===true
+function passTest(t:Task,evidence:string){
+  t.test=t.rev;t.evidence=evidence;t.phase='验收';t.view='test'
+}
+export function recordRun(r:Request,t:Task,run:TestRun){
+  if(!needsProjectTests(t)||run.rev!==t.rev||t.review!==t.rev||t.phase!=='测试'||state(r,t)!=='可执行')throw Error('任务状态或版本已变化，请重新运行项目测试')
+  t.run=run
+  t.view='test'
+  if(run.passed)passTest(t,run.runner+' 测试通过 · '+run.at)
+}
+export function advance(r:Request,t:Task,evidence=''){
+  checkLocalVersion(r,t)
+  if(r.paused||!['可执行','待验收'].includes(state(r,t)))throw Error('请先处理阻塞项')
+  switch(t.phase){
+    case '设计':case '开发':
+      if(!t.files.length&&!t.changes?.length&&!t.result)throw Error('请先完成任务改动，再提交审查')
+      if(incomplete(t))throw Error('方案尚有待补充的内容。请先接管编辑并补齐文档。')
+      if(t.files.some(f=>!f.text.trim()))throw Error('请接管并补全文件内容')
+      t.phase='审查';t.view='diff';delete t.reason;break
+    case '审查':
+      t.review=t.rev;t.phase='测试';t.view='test';break
+    case '测试':
+      if(needsProjectTests(t))throw Error('Git 绑定任务需要运行项目测试，请在任务中选择测试运行器。')
+      if(t.review!==t.rev||!evidence.trim()||/^(?:ok|pass(?:ed)?|通过|是|成功|测试通过|验证通过)[。.!！]*$/i.test(evidence.trim()))throw Error('请记录当前版本的具体测试项目和结果')
+      passTest(t,evidence.trim());break
+    case '验收':
+      if(t.review!==t.rev||t.test!==t.rev||!t.evidence?.trim()||(needsProjectTests(t)&&!passedRun(t)))throw Error('请重新审查和测试当前版本')
+      t.accepted=t.rev;t.phase='已验收';t.view=0;break
+    default:throw Error('任务已完成')
+  }
+}
+export function reject(r:Request,t:Task,reason:string){
+  if(!reason.trim()||r.paused||t.draft||waiting(r,t).length||!['审查','测试','验收'].includes(t.phase))throw Error('请核对任务状态并填写退回原因')
+  invalidate(r,t)
+  t.phase='开发';t.reason=reason
+  t.talk.messages.push({from:'系统',text:'退回修改 · '+reason})
+}
+export function openTask(w:Workspace,index:number,t:Task,view?:Task['view']){
+  const r=w.requests[index]
+  delete r.activeNode
+  w.active=index;w.chat=-1;r.selected=t.id;r.folded=false
+  r.collapsed=r.collapsed.filter(k=>k!==t.project)
+  revealPlanTask(r,t)
+  if(view!==undefined){
+    t.view=view
+    if(typeof view==='number'&&!t.tabs.includes(view))t.tabs.push(view)
+  }
+}

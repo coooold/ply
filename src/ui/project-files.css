@@ -1,0 +1,75 @@
+.ide-file-tree .git-file-mark,
+.ide-file-tree .git-file-count {
+  flex: none;
+  min-width: 12px;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ide-file-tree .git-file-count {
+  color: var(--dim);
+  border-radius: 4px;
+  background: #343942;
+  padding-inline: 3px;
+}
+
+.git-file-mark[data-tone="modified"] { color: #efb969; }
+.git-file-mark[data-tone="added"] { color: #69c59b; }
+.git-file-mark[data-tone="deleted"],
+.git-file-mark[data-tone="conflict"] { color: #f0a19c; }
+
+.ide-file-tree .ide-file-heading { gap: 2px; }
+.ide-file-tree .ide-file-heading > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ide-file-tree .ide-file-heading button {
+  width: 21px;
+  height: 23px;
+  padding: 3px;
+}
+.ide-file-tree .ide-file-heading button:disabled { opacity: .45; }
+.ide-file-tree .ide-file,
+.ide-file-tree .ide-folder,
+.ide-file-tree .ide-create-field input { scroll-margin-top: 36px; }
+.ide-create-entry { padding: 2px 3px 4px; }
+.ide-create-location {
+  padding-left: 18px;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ide-create-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ide-create-field svg {
+  flex: none;
+  width: var(--tree-icon);
+  height: var(--tree-icon);
+  color: var(--blue);
+}
+.ide-create-field input {
+  width: 100%;
+  min-width: 0;
+  padding: 3px 5px;
+  border: 1px solid var(--blue);
+  border-radius: 4px;
+  background: #1b1d21;
+  color: inherit;
+  font: inherit;
+}
+.ide-create-field input[aria-invalid="true"] { border-color: #f0a19c; }
+.ide-create-error {
+  margin: 3px 0 0 18px;
+  color: #f0a19c;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}

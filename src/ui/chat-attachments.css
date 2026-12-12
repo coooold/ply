@@ -1,0 +1,66 @@
+.chat-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 5px;
+  padding: 0;
+  list-style: none;
+}
+
+.compose .chat-attachments {
+  max-height: 84px;
+  overflow-y: auto;
+}
+
+.chat-attachment {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.chat-attachment span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-attachment > svg,
+.chat-attachment button svg,
+.session-chat .chat-attach svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.chat-attachment img {
+  width: 24px;
+  height: 20px;
+  flex: none;
+  border-radius: 3px;
+  object-fit: cover;
+}
+
+.chat-attachment button,
+.session-chat .chat-attach {
+  display: inline-grid;
+  place-items: center;
+  padding: 3px;
+  color: var(--dim);
+}
+
+.chat-attachment button:hover,
+.session-chat .chat-attach:hover {
+  color: var(--blue);
+}
+
+.session-chat .compose-send {
+  margin-left: auto;
+  gap: 4px;
+}

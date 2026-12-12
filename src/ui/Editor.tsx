@@ -1,0 +1,340 @@
+import {useEffect,useLayoutEffect,useRef,useState} from 'react'
+import {FileText,FileDiff,FolderOpen,Save,X,ArrowLeft,ArrowRight,Braces,ListTree,RefreshCw,LocateFixed,PanelRightClose,CopyX} from 'lucide-react'
+import {useSidebarMenu} from './SidebarMenu'
+import {diffLines} from 'diff'
+import {useApp} from './context'
+import {invalidate,checkInvalidation,type DocumentPath,type EditorTab,type Source} from '../domain/workflow.ts'
+import {requestPlanPath} from '../domain/planFiles.ts'
+import {savePlan,updatePlan} from '../platform/planStorage'
+import {closeDocument} from '../domain/sessionEditor.ts'
+import {sameDocument} from '../domain/documents.ts'
+import {explorerPath} from '../domain/explorer.ts'
+import {exportSource,flush,invoke} from '../platform/persistence'
+import {readFile,readProjectDiff} from '../platform/projects'
+import {FileTree} from './ProjectFiles'
+import {CodeEditor,type CodeActions} from './CodeEditor'
+import {MarkdownEditor,MarkdownMode,isMarkdown} from './MarkdownEditor'
+import type {Position,Destination} from './editorIntelligence'
+import './editor-tabs.css'
+
+export function Changes({f,after=f.text,before=f.base}:{f:Source,after?:string,before?:string}){
+  const diff=diffLines(before.replaceAll('\r\n','\n'),after.replaceAll('\r\n','\n'),{maxEditLength:1200})
+  if(!diff)return <p>变更量过大，请分别查看原文件和修改后内容。</p>
+  const counts=(key:'added'|'removed')=>diff.reduce((n,x)=>n+(x[key]?x.count:0),0)
+  return <section className="patch">
+    <div className="row"><b>{f.path}</b><span className="green">+{counts('added')}</span><span className="amber">−{counts('removed')}</span></div>
+    {!counts('added')&&!counts('removed')?<p className="dim">与基线一致</p>:<pre>{diff.map((d,i)=><span key={i} className={d.added?'add':d.removed?'del':''}>{d.value.replace(/\n$/,'').split('\n').map(l=>(d.added?'+ ':d.removed?'− ':'  ')+l+'\n').join('')}</span>)}</pre>}
+  </section>
+}
+
+function GitDiff({doc}:{doc:EditorTab}){
+  const {projects,openDocument,refresh}=useApp()
+  const project=projects.find(p=>p.root===doc.root)
+  const change=project?.changes?.find(item=>item.path===doc.path)
+  const deleted=change&&!project?.paths.includes(doc.path)
+  const [source,setSource]=useState<Source>()
+  const [error,fail]=useState('')
+  useEffect(()=>{
+    let active=true
+    fail('')
+    readProjectDiff(doc.root!,doc.path).then(value=>{if(active)setSource(value)})
+      .catch(e=>{if(active){setSource(undefined);fail(String(e))}})
+    return ()=>{active=false}
+  },[doc,project])
+  return <section className="file-pane git-diff" role="tabpanel" aria-label={'Git 差异 · '+doc.path}>
+    <div className="row file-toolbar"><FileDiff/><span title={doc.root+' / '+doc.path}>{doc.name} · HEAD → 工作区</span>
+      {!deleted&&<button title="打开原文件" aria-label="打开原文件" onClick={()=>openDocument({name:doc.name,root:doc.root,path:doc.path})}><FileText/></button>}
+      <button title="刷新差异" aria-label="刷新差异" onClick={()=>refresh(doc.root!)}><RefreshCw/></button></div>
+    <div className="content">
+      {change?.originalPath&&<p className="dim">{change.originalPath} → {doc.path}</p>}
+      {source?<Changes f={source}/>:<p className="muted" role="status">{error||'正在读取差异…'}</p>}</div>
+  </section>
+}
+
+type Tab={view:number;name:string;dirty:boolean;title:string;diff:boolean}
+function TabTitle({name,dirty,diff}:Tab){
+  const Icon=diff?FileDiff:FileText
+  return <><Icon aria-hidden="true"/><span>{name}</span>{dirty&&<i className="unsaved-tab" aria-hidden="true">•</i>}</>
+}
+
+function EditorTabs({close,reveal}:{close:(...tabs:EditorTab[])=>void,reveal:(tab:EditorTab)=>void}){
+  const bar=useRef<HTMLDivElement>(null),measure=useRef<HTMLDivElement>(null)
+  const [widths,setWidths]=useState<{available:number;more:number;tabs:number[]}>({available:Infinity,more:0,tabs:[]})
+  const nextFocus=useRef<number|null>(null)
+  const {tabs:files,documentPath,openDocument,projects}=useApp()
+  const {menu,copy}=useSidebarMenu()
+  const active=files.indexOf(documentPath!)
+  const names=files.map(file=>explorerPath(file.path).split('/').at(-1)!+(file.diff?' · Git 差异':''))
+  const tabs=files.map((file,view)=>{
+    const name=names[view],title=file.name+' / '+file.path+(file.diff?' · Git 差异':'')
+    return {view,name:names.indexOf(name)===names.lastIndexOf(name)?name:title,dirty:file.draft!==undefined,title,diff:!!file.diff}
+  })
+  function tabMenu(view:number){
+    const tab=files[view],{root,name,path}=tab
+    const project=projects.find(p=>p.root===root)
+    const separator=root?.includes('\\')?'\\':'/'
+    return menu(tabs[view].title,()=>[
+      {label:'关闭',icon:X,run:()=>close(tab)},
+      files.length>1&&{label:'关闭其他标签页',icon:CopyX,run:()=>close(...files.filter(f=>f!==tab))},
+      view<files.length-1&&{label:'关闭右侧标签页',icon:PanelRightClose,run:()=>close(...files.slice(view+1))},
+      {label:'关闭全部标签页',icon:X,run:()=>close(...files)},
+      {label:'定位当前文件',icon:LocateFixed,separate:true,run:()=>reveal(tab)},
+      !tab.diff&&project?.changes?.some(change=>change.path===path)&&{label:'查看 Git 差异',icon:FileDiff,run:()=>openDocument({name,root,path,diff:'git'})},
+      !!tab.diff&&project?.paths.includes(path)&&{label:'打开原文件',icon:FileText,run:()=>openDocument({name,root,path})},
+      {...copy('复制相对路径',path),separate:true},
+      root?copy('复制绝对路径',root.replace(/[\\/]$/,'')+separator+path.replaceAll('/',separator)):false
+    ])
+  }
+  const open=tabs.map(tab=>tab.view)
+  const sizes=tabs.map((tab,index)=>widths.tabs[index]??Math.min(184,28+tab.name.length*8))
+  const needsMore=sizes.reduce((sum,size)=>sum+size,0)>widths.available
+  const shown=new Set([active])
+  let available=widths.available-(needsMore?widths.more:0)-sizes[open.indexOf(active)]
+  for(const [index,tab] of tabs.entries()){
+    if(tab.view!==active&&sizes[index]<=available){shown.add(tab.view);available-=sizes[index]}
+  }
+  const overflow=tabs.filter(tab=>!shown.has(tab.view))
+  const signature=JSON.stringify(tabs)
+  useLayoutEffect(()=>{
+    const container=bar.current!,track=measure.current!
+    const read=()=>{
+      const available=container.clientWidth
+      const sizes=Array.from(track.children,child=>Math.ceil(child.getBoundingClientRect().width))
+      const [more,...tabs]=sizes
+      setWidths(previous=>previous.available===available&&previous.more===more&&previous.tabs.length===tabs.length&&
+        previous.tabs.every((width,i)=>width===tabs[i])?previous:{available,more,tabs})
+    }
+    const observer=new ResizeObserver(read)
+    observer.observe(container)
+    observer.observe(track)
+    read()
+    return ()=>observer.disconnect()
+  },[signature])
+  useLayoutEffect(()=>{
+    if(nextFocus.current!==active)return
+    const button=bar.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+    if(button){button.focus();nextFocus.current=null}
+  })
+  function choose(view:number){
+    nextFocus.current=view
+    openDocument(files[view])
+  }
+  return <div className="tabs editor-tabs" ref={bar}>
+    <div className="editor-tabstrip" role="tablist" aria-label="编辑器标签">
+      {tabs.filter(tab=>shown.has(tab.view)).map(tab=>{
+        const {view,name}=tab,selected=view===active
+        return <div className={'editor-tab'+(selected?' current':'')} key={view} {...tabMenu(view)}
+          onAuxClick={event=>{if(event.button===1)close(files[view])}}>
+          <button type="button" role="tab" aria-label={name} aria-description={tab.dirty?'未保存改动':undefined}
+            aria-selected={selected} tabIndex={selected?0:-1} title={tab.title} onClick={()=>choose(view)}
+            onKeyDown={event=>{
+              const i=open.indexOf(view)
+              const next=event.key==='ArrowRight'?open[(i+1)%open.length]:event.key==='ArrowLeft'?open[(i+open.length-1)%open.length]:
+                event.key==='Home'?open[0]:event.key==='End'?open.at(-1):undefined
+              if(next!==undefined){event.preventDefault();choose(next)}
+            }}><TabTitle {...tab}/></button>
+          <button type="button" title={'关闭 '+name} aria-label={'关闭 '+name} onClick={()=>close(files[view])}><X/></button>
+        </div>
+      })}
+    </div>
+    {overflow.length>0&&<select className="editor-tabs-more" aria-label="更多文件" title="更多文件" value="" onChange={event=>{
+      const selected=overflow.find(tab=>String(tab.view)===event.currentTarget.value)
+      if(selected)choose(selected.view)
+    }}><option value="" disabled>更多</option>{overflow.map(tab=><option key={tab.view} value={tab.view}>{tab.name}</option>)}</select>}
+    <div className="editor-tabs-measure" ref={measure} aria-hidden="true" inert>
+      <select className="editor-tabs-more" tabIndex={-1}><option>更多</option></select>
+      {tabs.map(tab=><div className="editor-tab" key={tab.view}>
+        <button type="button"><TabTitle {...tab}/></button>
+        <button type="button"><X/></button>
+      </div>)}
+    </div>
+  </div>
+}
+
+type Place=DocumentPath&Position
+const jumps=new WeakMap<object,{back:Place[],forward:Place[]}>()
+const sourceTabs=new WeakSet<EditorTab>()
+
+function FileContent({tab}:{tab:EditorTab}){
+  const {w,r,projects,files,running,edit,notify,exclusive,jump,loadProject,editor,openDocument,scope}=useApp()
+  const code=useRef<CodeActions>(null)
+  const [,redraw]=useState(0)
+  const markdown=isMarkdown(tab.path)
+  const visual=markdown&&!sourceTabs.has(tab)
+  function switchMode(source:boolean){
+    if(source)sourceTabs.add(tab)
+    else sourceTabs.delete(tab)
+    redraw(n=>n+1)
+  }
+  const appliedJump=useRef<typeof jump>(undefined)
+  const history=jumps.get(editor)??{back:[],forward:[]}
+  const visible=(item:Place)=>item.root?scope.some(p=>p.root===item.root):files.some(f=>sameDocument(f,item))
+  const canBack=()=>history.back.some(visible),canForward=()=>history.forward.some(visible)
+  function travel(stack:Place[],other:Place[]){
+    const i=stack.findIndex(visible)
+    if(i<0)return false
+    const {name,root,path}=tab
+    other.unshift({name,root,path,...(code.current?.position()??{line:0,character:0})})
+    const target=stack[i]
+    stack.splice(0,i+1)
+    openDocument(target,target.line+1,target.character)
+    return true
+  }
+  const back=()=>travel(history.back,history.forward)
+  const forward=()=>travel(history.forward,history.back)
+  function navigate(from:Position,to:Destination){
+    const {root,name,path}=tab
+    history.back.unshift({root,name,path,...from})
+    history.forward.length=0
+    jumps.set(editor,history)
+    openDocument({root,name,path:to.path},to.line+1,to.character)
+  }
+  const [loaded,setLoaded]=useState<{tab:EditorTab,source?:Source,error?:string}>()
+  const [diff,showDiff]=useState<EditorTab>()
+  const project=projects.find(p=>p.root===tab.root)
+  const expectedBranch=w.chat<0?r?.gitFlow?.workspaces.find(p=>p.workspaceRoot===tab.root)?.branch:undefined
+  const folder=!!w.projects?.find(p=>p.root===tab.root)?.folder
+  const doc=files.find(f=>sameDocument(f,tab))
+  const planning=!!doc?.task&&running.some(job=>job.channel===r?.talk)
+  const disk=loaded?.tab===tab?loaded:undefined
+  const plan=doc?.task?.kind==='设计'&&!!requestPlanPath(r,doc.source.path)
+  const displayPath=plan?r.title+' / '+doc.source.path:tab.path
+  const source=tab.original??(tab.root&&!plan?disk?.source:doc?.source)
+  const text=tab.draft??source?.text
+  const dirty=tab.draft!==undefined
+  const comparing=diff===tab
+  useEffect(()=>showDiff(undefined),[tab])
+  useEffect(()=>{
+    if(!tab.root||plan)return
+    let active=true
+    setLoaded(previous=>previous?.tab===tab?previous:undefined)
+    readFile(tab.root,tab.path).then(source=>{
+      if(expectedBranch&&expectedBranch!==source.branch)throw Error('当前分支与需求不符。请切回 '+expectedBranch+' 后刷新项目。')
+      if(active)setLoaded({tab,source})
+    }).catch(error=>{if(active)setLoaded({tab,error:String(error)})})
+    return ()=>{active=false}
+  },[tab,tab.root,tab.path,project,expectedBranch,plan])
+  useEffect(()=>{
+    if(jump?.tab!==tab||!source||appliedJump.current===jump)return
+    showDiff(undefined)
+    if(visual){switchMode(true);return}
+    const frame=requestAnimationFrame(()=>{
+      if(!code.current)return
+      code.current.jump({line:jump.line-1,character:jump.character})
+      appliedJump.current=jump
+    })
+    return ()=>cancelAnimationFrame(frame)
+  },[jump,tab,!!source,visual])
+  function change(value:string){
+    if(!source)return
+    edit(()=>{
+      if(value===source.text){
+        delete tab.draft
+        delete tab.original
+      }else{
+        tab.original??={...source,path:tab.path}
+        tab.draft=value
+      }
+    })
+  }
+  function save(){
+    if(!source||text===undefined||planning||(!folder&&!dirty))return
+    void exclusive(async()=>{
+      if(folder){
+        if(await exportSource(text))notify('已另存副本，原文件不变。')
+        return
+      }
+      if(plan){
+        if(doc.source.text!==source.text)throw Error('方案文件已变化，已保留当前草稿。')
+        checkInvalidation(r,doc.task!)
+        await savePlan(r,source,text)
+      }else if(tab.root){
+        await flush()
+        await invoke('write_project',{root:tab.root,path:tab.path,expected:source.text,head:source.head??'',text,branch:expectedBranch??source.branch})
+        setLoaded({tab,source:{...source,text}})
+      }else if(!doc||doc.source.text!==source.text){
+        throw Error('工作区文件已更新，已保留当前草稿。')
+      }
+      if(edit(()=>{
+        if(plan)updatePlan(r,doc.task!,doc.source,text)
+        else if(!tab.root&&doc){
+          if(doc.task)invalidate(r,doc.task)
+          doc.source.text=text
+        }
+        delete tab.original
+        delete tab.draft
+      })){
+        notify('已保存 '+displayPath)
+        if(tab.root)void loadProject(tab.root,true).catch(e=>notify('已保存，刷新项目失败 · '+String(e)))
+      }
+    })
+  }
+  useEffect(()=>{
+    function shortcut(event:KeyboardEvent){
+      if(!(event.metaKey||event.ctrlKey)||event.key.toLowerCase()!=='s'||document.querySelector('dialog[open]'))return
+      event.preventDefault()
+      save()
+    }
+    window.addEventListener('keydown',shortcut)
+    return ()=>window.removeEventListener('keydown',shortcut)
+  })
+  const action=folder?'另存副本':'保存'
+  return <section className="file-pane" role="tabpanel">
+    <div className="row file-toolbar">
+      {canBack()&&<button title="返回跳转前的位置 (Alt + ←)" aria-label="返回跳转前的位置" onClick={back}><ArrowLeft/></button>}
+      {canForward()&&<button title="前进 (Alt + →)" aria-label="前进" onClick={forward}><ArrowRight/></button>}
+      <span title={(tab.root??tab.name)+' / '+tab.path}>{tab.name} / {displayPath}</span>
+      {planning?<small className="blue">正在生成方案…</small>:folder?<small>编辑副本</small>:dirty?<small className="blue">未保存</small>:null}
+      {source&&!comparing&&markdown&&<MarkdownMode source={!visual} onChange={switchMode}/>}
+      {source&&!comparing&&!markdown&&<>
+        <button title="转到定义 (F12 或 ⌘ / Ctrl + 单击)" aria-label="转到定义" onClick={()=>code.current?.definition()}><ListTree/></button>
+        {!planning&&<button title="代码补全 (Ctrl + 空格)" aria-label="代码补全" onClick={()=>code.current?.complete()}><Braces/></button>}
+      </>}
+      <button title="查看差异" aria-label="查看差异" disabled={!source} aria-pressed={comparing} onClick={()=>showDiff(comparing?undefined:tab)}><FileDiff/></button>
+      <button title={action+' (⌘ / Ctrl + S)'} aria-label={action} disabled={!source||planning||(!folder&&!dirty)} onClick={save}><Save/></button>
+    </div>
+    <div className="content">
+      {!source?<p className="muted" role="status">{disk?.error||'正在读取文件…'}</p>:
+        comparing?<Changes f={source} before={dirty?source.text:source.base} after={text}/>:
+        visual?<MarkdownEditor scope={tab} path={tab.path} text={text!} writable={!planning} onChange={change} focusEmpty/>:
+        <CodeEditor ref={code} root={tab.root} path={tab.path} scope={tab} notify={notify} onBack={back} onForward={forward}
+          canBack={canBack} canForward={canForward}
+          onDefinition={navigate} settings={w.settings} text={text!} writable={!planning} onChange={change}/>}
+    </div>
+  </section>
+}
+
+export function Editor(){
+  const {w,r,editor,documentPath,openDocument,edit,scope,connect,modal}=useApp()
+  const [reveal,locate]=useState(0)
+  const [batch,confirm]=useState<EditorTab[]>([])
+  const pending=batch[0]
+  const dialog=useRef<HTMLDialogElement>(null)
+  const home=w.chat<0&&!r
+  useEffect(()=>{if(pending)dialog.current?.showModal()},[pending])
+  function close(...tabs:EditorTab[]){
+    const dirty=tabs.filter(tab=>tab.draft!==undefined&&pending!==tab)
+    if(dirty.length!==tabs.length)edit(()=>{
+      for(const tab of tabs)if(!dirty.includes(tab))closeDocument(editor,tab)
+    })
+    confirm(dirty)
+  }
+  return <section className="work" aria-label="工作区">
+    <FileTree close={close} reveal={reveal} key={w.chat>=0?'chat'+w.chat:'request'+w.active}/>
+    {documentPath?<><EditorTabs close={close} reveal={tab=>{openDocument(tab);locate(n=>n+1)}}/>
+      {documentPath.diff?<GitDiff doc={documentPath} key={JSON.stringify([documentPath.root,documentPath.path])}/>:<FileContent tab={documentPath}/>}</>:
+    <div className="workspace-start">
+      <FolderOpen aria-hidden="true"/>
+      <h1>{scope[0]?.name??(home?w.settings.workspace:'尚未打开文件')}</h1>
+      <p>{scope.length?'从项目文件树选择文件，或双击 Shift 搜索。':home?'添加本地项目以浏览和编辑文件。':w.chat>=0?'在左侧会话旁关联项目。':'右键点击左侧需求，在「工作空间配置」中关联项目。'}</p>
+      {home&&<button className="primary" onClick={()=>scope.length?modal('newRequest'):connect()}>{scope.length?'创建第一个需求':'选择目录'}</button>}
+    </div>}
+    {pending&&<dialog ref={dialog} aria-label="未保存的修改" onCancel={()=>confirm([])}>
+      <h2>放弃未保存的修改？</h2><p>{pending.path}</p>
+      <div className="row bottom">
+        <button className="btn" onClick={()=>confirm([])}>继续编辑</button>
+        <button onClick={()=>close(...batch)}>放弃并关闭</button>
+      </div>
+    </dialog>}
+  </section>
+}

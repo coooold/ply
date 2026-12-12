@@ -1,0 +1,21 @@
+{
+  "repository": "https://github.com/cursor/plugins",
+  "commit": "c6a1d764ee9eb0308ee099e17c04e566c76128b9",
+  "version": "0.15.51",
+  "blobs": {
+    "architect": "0c1a1338ff46497bf9086abab9dd9c44d244cd66",
+    "blast-radius": "1f5c95140597b8aa42fadf165e1aa0bca01639ff",
+    "in-your-own-words": "4b2a476a9017863032c8dba9d12f0a2026943292",
+    "interrogate": "169f5b478f4cb53a4c5ab6046576034b4b07cfe8",
+    "principle-experience-first": "5ea51741302cf3af4cc0b90ec70815bd3208dbf2",
+    "principle-fix-root-causes": "b5e41168eb5944f583cf1d225e39552a48473dfe",
+    "principle-foundational-thinking": "4571b23e34a5037d44c152d966e37650450c9724",
+    "principle-model-the-domain": "88ba012f47bd51b2db0758c657610d56f871e1ba",
+    "principle-prove-it-works": "1c293b3c3ad0f7cb021858b17e7588d30a0a1acb",
+    "principle-separate-before-serializing-shared-state": "6a4c3b876b694097a12003996588f557d2b55d0e",
+    "principle-sequence-verifiable-units": "3998185a29f287f6f30f0909c98ac4e2af5ddb97",
+    "principle-test-behavior-not-implementation": "094b9427aa64294afd64d83e9495a5ee303631e0",
+    "tdd": "ca6f24c963001d9d518db2936dfe3d12f29b4e94",
+    "unslop": "583fe48499c8f8f71bd2deef4228d1f0129c03c7"
+  }
+}

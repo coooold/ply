@@ -1,0 +1,54 @@
+.tabs.editor-tabs{
+  position:relative;
+  min-width:0;
+  overflow:hidden;
+}
+.editor-tabs .editor-tabstrip,.editor-tabs .editor-tabs-measure{
+  display:flex;
+  align-items:stretch;
+  border:0;
+}
+.editor-tabs .editor-tabstrip{
+  flex:1 1 auto;
+  min-width:0;
+  overflow:hidden;
+}
+.editor-tabs .editor-tabs-measure{
+  position:absolute;
+  visibility:hidden;
+  pointer-events:none;
+  inset:0 auto auto 0;
+  width:max-content;
+}
+.editor-tabs .editor-tab{
+  display:flex;
+  min-width:0;
+  flex:none;
+  border-top:2px solid transparent;
+  border-right:1px solid var(--line);
+}
+.editor-tabs .editor-tab.current{
+  flex:0 1 auto;
+  border-top-color:var(--blue);
+}
+.editor-tabs .editor-tab button:first-child{
+  min-width:0;
+  max-width:190px;
+}
+.editor-tabs .editor-tab button+button{flex:none}
+.editor-tabs .editor-tab span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.editor-tabs .unsaved-tab{flex:none;color:var(--blue);font-style:normal}
+.editor-tabs .editor-tabs-more{
+  align-self:center;
+  flex:none;
+  width:52px;
+  height:25px;
+  padding-inline:5px 2px;
+  margin-inline:auto 0;
+  border:0;
+  background:transparent;
+  color:var(--dim);
+  cursor:pointer;
+}
+.git-diff .file-toolbar>svg{color:var(--blue)}
+.git-diff .content>p.dim{padding:8px 12px 0;overflow-wrap:anywhere}

@@ -1,0 +1,184 @@
+import {selectDocument,sessionEditor} from './domain/sessionEditor.ts'
+import {bindChatProject,requestScope,setRequestProjects} from './domain/directories.ts'
+import {MessageSquare,Plus} from 'lucide-react'
+import {useEffect,useRef,useState} from 'react'
+import {createRoot} from 'react-dom/client'
+import {schedule,get,thread,type Task,type Workspace,type Request,type SoloChat,type EditorTarget} from './domain/workflow.ts'
+import {trackPlanning} from './domain/planning.ts'
+import {useProjects} from './ui/useProjects'
+import {syncPlans} from './platform/planStorage'
+import {planRequestId} from './domain/planFiles.ts'
+import {chooseProject,finishProject,type Project} from './platform/projects'
+import {Actions} from './ui/Actions'
+import {agentAvailability,load,persist,storageInfo,exportSource,type AgentAvailability} from './platform/persistence'
+import {ProjectDialog,type Selection} from './ui/ProjectDialog'
+import {Navigation} from './ui/Navigation'
+import {SidebarMenus} from './ui/SidebarMenu'
+import {Chat} from './ui/Chat'
+import {TaskChanges} from './ui/TaskChanges'
+import {recoverRuns} from './domain/taskRuns.ts'
+import {useSessionActions} from './ui/sessionActions'
+import {Editor} from './ui/Editor'
+import {Dialogs} from './ui/Dialogs'
+import {Context,type Modal,type LiveJob} from './ui/context'
+import {appearance} from './ui/Settings'
+import './style.css'
+import './preferences.css'
+import './projects.css'
+
+function App({initial}:{initial:Workspace}){
+  const w=initial
+  const [viewingChanges,showChanges]=useState<Task>()
+  const [running,setRunning]=useState<LiveJob[]>([])
+  const [available,setAvailable]=useState<AgentAvailability>()
+  const {projects,remember,load:loadProject}=useProjects(w)
+  const session=sessionEditor(w)
+  const {documentPath,editor}=session
+  const project=projects.find(p=>p.root===documentPath?.root)
+  const preview=project&&documentPath?{project,path:documentPath.path}:null
+  const [jump,setJump]=useState<{tab:EditorTarget,line:number,character:number}>()
+  const [selection,review]=useState<Selection|null>(null)
+  const [locked,lock]=useState(false),working=useRef(false)
+  const [,redraw]=useState(0),[dialog,setDialog]=useState<Modal|null>(null)
+  const [initialBrief,setBrief]=useState('')
+  function modal(kind:Modal|null,brief=''){setBrief(brief);setDialog(kind)}
+  const [notice,notify]=useState(''),[warning,report]=useState('')
+  const last=useRef(-1000)
+  const r=w.requests[w.active],t=r&&get(r,r.selected),jobs=schedule(w)
+  const solo=w.chat>=0
+  const primary=projects.find(p=>p.root===(r?.primaryRoot??r?.projectRoots?.[0]))
+  const activePlan=documentPath?.root&&planRequestId(documentPath.path)===r?.id?documentPath:undefined
+  useEffect(()=>{
+    if(!solo&&r&&primary)void syncPlans(r,edit).catch(error=>notify(String(error)))
+  },[solo,r,primary,activePlan])
+  function edit(fn:()=>void){
+    try{
+      trackPlanning(w,fn)
+      redraw(k=>k+1)
+      persist(w,report)
+      return true
+    }catch(e){notify(e instanceof Error?e.message:String(e));return false}
+  }
+  async function exclusive(fn:()=>Promise<void>){
+    if(working.current)return
+    working.current=true;lock(true)
+    try{await fn()}catch(e){notify(String(e))}
+    finally{working.current=false;lock(false)}
+  }
+  function activate(p:Project,bindChat?:SoloChat|Request){
+    if(p.folder||!p.root)return notify('只能关联 Git 仓库根目录。')
+    remember(p)
+    const linked=edit(()=>{
+      const {name,root,folder}=p
+      w.projects=[{name,root,folder},...(w.projects||[]).filter(x=>x.root!==root)]
+      if(!bindChat)return
+      if('tasks' in bindChat){
+        const scope=requestScope(bindChat)
+        const i=scope.findIndex(x=>x.root===root||(!x.root&&x.name.toLowerCase()===name.toLowerCase()))
+        scope[i<0?scope.length:i]={name,root}
+        setRequestProjects(bindChat,scope)
+      }else bindChatProject(bindChat,{name,root})
+    })
+    if(linked&&bindChat&&'tasks' in bindChat&&(solo||bindChat!==r))
+      void syncPlans(bindChat,edit).catch(error=>notify(String(error)))
+  }
+  function refresh(root:string){
+    void exclusive(()=>loadProject(root,true))
+  }
+  function connect(bindChat?:SoloChat|Request){
+    void exclusive(async()=>{
+      try{
+        const project=await chooseProject()
+        if(project?.folder)throw Error('只能关联 Git 仓库根目录。')
+        if(project)review({project,bindChat})
+      }catch(e){review({error:String(e),bindChat})}
+    })
+  }
+  function finish(name?:string,retry=false){
+    if(!selection)return
+    const {project,bindChat}=selection
+    exclusive(async()=>{
+      try{
+        if(project)await finishProject(project.root,!!name)
+        review(null)
+        if(project&&name)activate({...project,name},bindChat)
+        if(retry){
+          const next=await chooseProject()
+          if(next)review({project:next,bindChat})
+        }
+      }catch(e){review({error:String(e),bindChat})}
+    })
+  }
+  function openDocument(path:EditorTarget,line?:number,character=0){
+    showChanges(undefined)
+    modal(null)
+    edit(()=>{
+      const tab=selectDocument(editor,path)
+      setJump(line?{tab,line,character}:undefined)
+    })
+  }
+  useEffect(()=>{
+    function keydown(e:KeyboardEvent){
+      if((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==='a'&&e.target instanceof Element&&
+        (e.target===document.body||getComputedStyle(e.target).userSelect==='none')){
+        e.preventDefault()
+        return
+      }
+      if(e.repeat||e.isComposing||dialog||selection||working.current||document.querySelector("dialog[open]"))return
+      if((e.ctrlKey||e.metaKey)&&e.key===','){e.preventDefault();modal('settings');return}
+      if(e.key!=='Shift'||e.ctrlKey||e.metaKey||e.altKey){last.current=-1000;return}
+      if(e.timeStamp-last.current<420){last.current=-1000;modal('search')}else last.current=e.timeStamp
+    }
+    window.addEventListener('keydown',keydown)
+    return ()=>window.removeEventListener('keydown',keydown)
+  },[dialog,selection])
+  useEffect(()=>{if(notice){const id=setTimeout(()=>notify(''),3600);return ()=>clearTimeout(id)}},[notice])
+  useEffect(()=>{storageInfo().then(([, ,error])=>{
+    if(error)notify('主工作目录迁移失败，仍使用原目录。请在设置中查看详情。')
+  }).catch(()=>{})},[])
+  useEffect(()=>{agentAvailability().then(setAvailable).catch(()=>{})},[])
+  useEffect(()=>{
+    document.querySelector('.child.active, .sidebar-flow-row[data-selected="true"] > .sidebar-flow-line')?.scrollIntoView({block:'nearest'})
+  },[w.active,w.panel,r?.selected,r?.activeNode,solo])
+  useEffect(()=>{
+    const root=document.getElementById('app')!
+    root.classList.toggle('compact',w.settings.compact)
+    root.classList.toggle('wrapped',w.settings.wrap)
+    for(const [key,value] of Object.entries(appearance(w.settings)))root.style.setProperty(key,String(value))
+  },[w.settings])
+  const actions=useSessionActions({w,edit,running,setRunning,loadProject,notify,locked})
+  const changesOpen=viewingChanges&&viewingChanges===t&&!solo&&!r.activeNode
+  useEffect(()=>{if(!changesOpen&&viewingChanges)showChanges(undefined)},[changesOpen,viewingChanges])
+  const controller={...actions,showChanges,viewingChanges,w,r,t,jobs,edit,modal,initialBrief,notify,projects,connect,refresh,loadProject,preview,...session,jump,openDocument,locked,exclusive,running,setRunning,available}
+  return <Context.Provider value={controller}>
+    <main inert={locked} onContextMenu={event=>{
+      if (getComputedStyle(event.target as Element).userSelect==='none') event.preventDefault()
+    }}>
+      <SidebarMenus>
+        <Navigation/>
+        {solo||t?<Chat/>:<section className="chat start-chat">
+          <div className="row chatHead"><MessageSquare/>对话</div>
+          <div className="workspace-start">
+            <p>选择左侧会话，或开始新对话。</p>
+            <button className="btn" onClick={()=>edit(()=>{
+              w.chats.unshift({...thread(w.settings.chat),title:'新会话'})
+              w.chat=0;w.hideChats=false
+            })}><Plus/>开始对话</button>
+          </div>
+        </section>}
+        {changesOpen?<TaskChanges request={r} task={t} onClose={()=>showChanges(undefined)}/>:<Editor/>}
+      </SidebarMenus>
+    </main>
+    {dialog&&(typeof dialog==='object'?<Actions {...dialog}/>:<Dialogs key={dialog} kind={dialog}/>)}
+    {selection&&<ProjectDialog key={selection.project?.root??'error'} selection={selection} finish={finish}/>}
+    {locked&&<div className="ioLock" role="status">正在核对工作区…</div>}
+    {(notice||warning)&&<div className="toast" popover="manual" ref={el=>{if(el&&!el.matches(':popover-open'))el.showPopover()}} role="status">{warning||notice}{warning&&<button onClick={()=>exportSource(JSON.stringify(w))}>导出备份</button>}</div>}
+  </Context.Provider>
+}
+const root=createRoot(document.getElementById('app')!)
+async function start(){
+  const w=await load()
+  if(recoverRuns(w))persist(w,console.error)
+  root.render(<App initial={w}/>)
+}
+start().catch(e=>root.render(<p role="alert">无法打开工作区 · {String(e)}</p>))

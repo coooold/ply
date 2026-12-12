@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Ply2",
+  "version": "0.3.0",
+  "identifier": "app.ply2.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {"label":"main","title":"Ply2","width":1280,"height":800,"minWidth":980,"minHeight":620,"center":true,"theme":"Dark","dragDropEnabled":false}
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'",
+      "capabilities":[{"identifier":"main-only","windows":["main"],"permissions":["core:default"]}]
+    }
+  },
+  "bundle": {
+    "active":true,"targets":["app","dmg"],"category":"DeveloperTool",
+    "icon":["icons/32x32.png","icons/128x128.png","icons/icon.icns","icons/icon.ico"]
+  }
+}

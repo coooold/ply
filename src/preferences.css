@@ -1,0 +1,76 @@
+button:disabled{opacity:.58}
+.compact aside .line{padding-block:2px}
+.compact aside .todo{padding-block:3px}
+.compact .recent{max-height:13vh}
+.source,.editor,.patch pre{font-size:var(--code-size);line-height:1.65;tab-size:var(--tab-width);white-space:var(--wrap)}
+.source div{min-height:1.65em}
+.source i{display:var(--line-number)}
+.source:has(i){padding-left:5px}
+.wrapped .content .source,.source.sample{min-width:0;overflow-wrap:anywhere}
+.wrapped .content .patch pre span{width:auto;overflow-wrap:anywhere}
+.wrapped .editor{overflow-wrap:anywhere}
+.messages,.compose textarea{font-size:var(--chat-size)}
+.messages p,.compose textarea{line-height:1.65}
+.check{padding:8px 0;border-bottom:1px solid var(--line)}
+.check small{margin-left:auto}
+.settingsDialog,.queueDialog{padding:0;border-radius:9px;background:var(--panel)}
+.settingsDialog{width:min(774px,92vw)}
+.prefTitle,.prefActions{padding:10px 15px;background:#26292f}
+.prefTitle{height:43px;border-bottom:1px solid var(--line);font-size:13px}
+.prefTitle button,.requirement .row button{margin-left:auto}
+.prefActions{border-top:1px solid var(--line);justify-content:flex-end}
+.prefActions small{margin-right:auto}
+.prefActions button{min-width:65px}
+.settingsBody{display:grid;grid-template-columns:164px minmax(0,1fr);height:min(488px,100vh - 155px)}
+.prefMenu{background:#1e2025;padding:10px 7px;border-right:1px solid var(--line)}
+.prefMenu button{padding:7px 12px;gap:9px;margin-bottom:2px}
+.prefMenu svg{width:16px;height:16px}
+.prefActions small{overflow-wrap:anywhere;min-width:0}
+.prefActions button{flex:none}
+.prefPage{padding:17px 24px 14px;overflow:auto}
+.prefPage h2{font-size:16px}
+.prefPage h4{margin:16px 0 3px;color:var(--blue);font-weight:500;font-size:12px}
+.prefField{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:8px 0;border-bottom:1px solid #30333b}
+.prefField small,.queue .line>span>small{display:block}
+.prefField select{width:149px}
+.prefField .input{margin:0;width:206px;padding:5px 9px;background:#1a1d21}
+.prefField input[role=switch]{appearance:none;width:29px;height:16px;background:#535864;border-radius:9px;cursor:pointer;position:relative;margin:0}
+.prefField input[role=switch]::before{content:'';position:absolute;top:2px;left:2px;border-radius:50%;width:12px;height:12px;background:#e7ebf3}
+.prefField input[role=switch]:checked{background:#3d71d0}
+.prefField input[role=switch]:checked::before{left:15px}
+.note{font-size:11px;color:var(--dim);margin:12px 0}
+.note.amber{color:var(--amber)}
+.sample{border-radius:5px;background:#181a1f;padding-block:8px;margin-top:6px;overflow:auto}
+.sample div{padding-left:8px}
+.sample i{width:26px}
+.queue{max-height:58vh;overflow:auto;padding:9px}
+.queue .line{gap:20px;padding:8px 11px}
+.queue b{font-weight:400;font-size:11px;min-width:46px}
+.requirement textarea{height:76px;min-height:58px;max-height:24vh;resize:vertical}
+.requirement .row{height:25px}
+.requirement .row button:disabled{opacity:.6}
+.requestDialog{width:min(540px,90vw);background:var(--panel)}
+.requestDialog h2{font-size:15px}
+.requestDialog .bottom{margin-top:16px}
+.requestDialog .bottom small{margin-right:auto}
+.requirement label{font-weight:500}
+.requirement .blue{font-size:11px}
+.projectPicker,.projectOptions{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-top:5px}
+.projectPicker{min-height:38px;padding:5px 7px;border-radius:5px;border:1px solid #434b56;background:#1c1e23}
+.projectPicker:focus-within{border-color:var(--blue)}
+.projectPicker input{flex:1;min-width:120px;outline:none;padding:3px}
+.projectPicker button,.projectOptions button{padding:3px 6px;font-size:11px;max-width:100%}
+.projectPicker svg,.projectOptions svg{width:13px;height:13px}
+.projectPicker button span,.projectOptions button span{overflow:hidden;text-overflow:ellipsis}
+.linkedProject:not(.active),.projectOptions button{background:var(--bar)}
+.linkedProject small{color:var(--blue);padding-left:5px;border-left:1px solid #526480}
+.projectOptions{max-height:110px;overflow:auto}
+@media(max-height:680px){.prefField{padding:6px 0}.prefPage h4{margin-top:11px}.prefPage{padding-top:12px}}
+.storage-settings .row{gap:8px;margin-top:6px}
+.storage-settings .input{flex:1;min-width:0;margin:0;padding:6px 8px}
+.storage-settings button{flex:none}
+.storage-settings small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.storage-settings p{margin:6px 0;overflow-wrap:anywhere}
+.languageSetting .note{margin:6px 0;overflow-wrap:anywhere;white-space:pre-line}
+.languageAction{gap:10px;flex:none}
+.languageAction button{min-width:60px}

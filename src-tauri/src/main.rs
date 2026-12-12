@@ -1,0 +1,529 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use ply_store::{
+    extensions::{ExtensionSnapshot, Extensions},
+    git, repository, Snapshot, Store,
+};
+use std::collections::{hash_map::Entry, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{ipc::JavaScriptChannelId, Manager, State, Webview};
+
+mod language_tools;
+mod pstack;
+mod requirement_link;
+mod storage;
+mod workflow;
+use requirement_link::read_requirement_link;
+
+type Database = Arc<Mutex<Store>>;
+type Repositories = Arc<Mutex<repository::Projects>>;
+type AgentRuns = Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>;
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum AskReply {
+    Plain(String),
+    Live {
+        result: Result<String, String>,
+        events: Vec<(usize, serde_json::Value)>,
+    },
+}
+
+struct AgentRun {
+    id: String,
+    cancelled: Arc<AtomicBool>,
+    runs: AgentRuns,
+}
+
+impl AgentRun {
+    fn register(runs: &AgentRuns, id: String) -> Result<Self, String> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut active = runs.lock().map_err(|e| e.to_string())?;
+        match active.entry(id.clone()) {
+            Entry::Occupied(_) => return Err("该会话请求正在运行".into()),
+            Entry::Vacant(entry) => entry.insert(Arc::clone(&cancelled)),
+        };
+        Ok(Self {
+            id,
+            cancelled,
+            runs: Arc::clone(runs),
+        })
+    }
+}
+
+impl Drop for AgentRun {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.runs.lock() {
+            active.remove(&self.id);
+        }
+    }
+}
+
+#[tauri::command]
+async fn ask(
+    state: State<'_, Repositories>,
+    db: State<'_, Database>,
+    runs: State<'_, AgentRuns>,
+    webview: Webview,
+    agent: String,
+    prompt: String,
+    model: Option<String>,
+    effort: Option<String>,
+    fast: Option<bool>,
+    pstack: Option<pstack::Stage>,
+    directories: Option<ply_store::agent::SessionDirectories>,
+    session_id: Option<String>,
+    images: Option<Vec<String>>,
+    run_id: Option<String>,
+    events: Option<JavaScriptChannelId>,
+) -> Result<AskReply, String> {
+    let live = if let Some((id, events)) = run_id.zip(events) {
+        let run = AgentRun::register(runs.inner(), id)?;
+        let channel = events.channel_on(webview);
+        channel
+            .send(serde_json::json!({ "type": "ready" }))
+            .map_err(|e| e.to_string())?;
+        Some((run, channel))
+    } else {
+        None
+    };
+    let (extensions, images) = {
+        let db = db.lock().map_err(|e| e.to_string())?;
+        (db.load_extensions()?.config, db.chat_images(images.as_deref().unwrap_or_default())?)
+    };
+    let repositories = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let directories = directories
+            .map(|directories| {
+                let projects = repositories.lock().map_err(|e| e.to_string())?;
+                directories.authorize(&projects)
+            })
+            .transpose()?;
+        let options = ply_store::agent::QuestionOptions {
+            images: &images,
+            session: session_id.as_deref(),
+            model: model.as_deref(),
+            effort: effort.as_deref(),
+            fast,
+        };
+        let prompt = pstack::with_guidance(pstack, prompt);
+        if let Some((run, channel)) = live {
+            let mut events = Vec::new();
+            let mut latest_text = None;
+            let mut index = 0;
+            let result = ply_store::agent::ask_with_progress(
+                &agent,
+                &prompt,
+                options,
+                directories,
+                &extensions,
+                |event| {
+                    let _ = channel.send(event.clone());
+                    if event["type"] == "text" {
+                        latest_text = Some((index, event));
+                    } else {
+                        events.push((index, event));
+                    }
+                    index += 1;
+                },
+                || run.cancelled.load(Ordering::Relaxed),
+            );
+            if let Some(text) = latest_text {
+                events.insert(events.partition_point(|(index, _)| *index < text.0), text);
+            }
+            Ok(AskReply::Live { result, events })
+        } else {
+            ply_store::agent::ask_with_extensions(
+                &agent,
+                &prompt,
+                options,
+                directories,
+                &extensions,
+            )
+            .map(AskReply::Plain)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn cancel_ask(runs: State<'_, AgentRuns>, run_id: String) -> Result<(), String> {
+    let active = runs.lock().map_err(|e| e.to_string())?;
+    if let Some(cancelled) = active.get(&run_id) {
+        cancelled.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn save_chat_image(db: State<'_, Database>, id: String, media_type: String, data: String) -> Result<(), String> {
+    db.lock().map_err(|e| e.to_string())?.save_chat_image(&id, media_type, &data)
+}
+
+#[tauri::command]
+fn read_chat_image(db: State<'_, Database>, id: String) -> Result<String, String> {
+    db.lock().map_err(|e| e.to_string())?.read_chat_image(&id)
+}
+
+#[tauri::command]
+fn load_extensions(db: State<'_, Database>) -> Result<ExtensionSnapshot, String> {
+    db.lock().map_err(|e| e.to_string())?.load_extensions()
+}
+
+#[tauri::command]
+fn save_extensions(
+    db: State<'_, Database>,
+    expected: i64,
+    config: Extensions,
+) -> Result<i64, String> {
+    db.lock()
+        .map_err(|e| e.to_string())?
+        .save_extensions(expected, &config)
+}
+
+#[tauri::command]
+fn agent_availability() -> std::collections::BTreeMap<&'static str, bool> {
+    ["Codex", "Claude"]
+        .into_iter()
+        .map(|agent| (agent, ply_store::agent::is_available(agent)))
+        .collect()
+}
+
+#[tauri::command]
+fn load(db: State<'_, Database>, name: String) -> Result<Option<Snapshot>, String> {
+    db.lock().map_err(|e| e.to_string())?.load(&name)
+}
+
+#[tauri::command]
+fn save(db: State<'_, Database>, name: String, expected: i64, data: String) -> Result<i64, String> {
+    db.lock()
+        .map_err(|e| e.to_string())?
+        .save(&name, expected, &data)
+}
+
+#[tauri::command]
+async fn import_file() -> Result<Option<git::Source>, String> {
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("选择 Git 已跟踪的文本文件")
+        .pick_file()
+        .await;
+    file.map(|file| git::snapshot(file.path())).transpose()
+}
+
+async fn with_projects<T: Send + 'static>(
+    state: &State<'_, Repositories>,
+    operation: impl FnOnce(&mut repository::Projects) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let repositories = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut projects = repositories.lock().map_err(|e| e.to_string())?;
+        operation(&mut projects)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn choose_project(
+    state: State<'_, Repositories>,
+) -> Result<Option<repository::Listing>, String> {
+    let directory = rfd::AsyncFileDialog::new()
+        .set_title("选择 Git 仓库的根目录")
+        .pick_folder()
+        .await;
+    let Some(directory) = directory else {
+        return Ok(None);
+    };
+    let selected = directory.path().to_owned();
+    with_projects(&state, move |projects| {
+        projects.preview(&selected).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn finish_project(
+    state: State<'_, Repositories>,
+    db: State<'_, Database>,
+    root: String,
+    accept: bool,
+) -> Result<(), String> {
+    let db = Arc::clone(db.inner());
+    with_projects(&state, move |projects| {
+        projects.finish_with(&root, accept, |authorization| {
+            db.lock()
+                .map_err(|error| error.to_string())?
+                .remember_project(authorization)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_project(
+    state: State<'_, Repositories>,
+    root: String,
+) -> Result<repository::Listing, String> {
+    with_projects(&state, move |projects| projects.list(&root)).await
+}
+
+#[tauri::command]
+async fn create_project_entry(
+    state: State<'_, Repositories>,
+    root: String,
+    path: String,
+    directory: bool,
+    branch: Option<String>,
+) -> Result<(), String> {
+    with_projects(&state, move |projects| {
+        projects.create_entry(&root, &path, directory, branch.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn read_project(
+    state: State<'_, Repositories>,
+    root: String,
+    path: String,
+) -> Result<repository::Source, String> {
+    with_projects(&state, move |projects| projects.read(&root, &path)).await
+}
+
+#[tauri::command]
+async fn search_project_files(
+    state: State<'_, Repositories>,
+    root: String,
+    paths: Vec<String>,
+) -> Result<Vec<repository::SearchFile>, String> {
+    with_projects(&state, move |projects| projects.search_files(&root, paths)).await
+}
+
+#[tauri::command]
+async fn search_project_paths(
+    state: State<'_, Repositories>,
+    root: String,
+) -> Result<repository::SearchPaths, String> {
+    with_projects(&state, move |projects| projects.search_paths(&root)).await
+}
+
+#[tauri::command]
+async fn read_plan_file(
+    state: State<'_, Repositories>,
+    root: String,
+    path: String,
+) -> Result<Option<repository::Source>, String> {
+    with_projects(&state, move |projects| projects.read_plan(&root, &path)).await
+}
+
+#[tauri::command]
+async fn write_plan_file(
+    state: State<'_, Repositories>,
+    root: String,
+    path: String,
+    text: String,
+    expected: Option<repository::FileSnapshot>,
+    branch: Option<String>,
+) -> Result<repository::Source, String> {
+    with_projects(&state, move |projects| {
+        projects.write_plan(&root, &path, &text, expected.as_ref(), branch.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn read_project_diff(
+    state: State<'_, Repositories>,
+    root: String,
+    path: String,
+) -> Result<repository::Source, String> {
+    with_projects(&state, move |projects| projects.read_diff(&root, &path)).await
+}
+
+#[tauri::command]
+async fn write_project(
+    state: State<'_, Repositories>,
+    root: String,
+    path: String,
+    expected: String,
+    text: String,
+    head: String,
+    branch: Option<String>,
+) -> Result<(), String> {
+    with_projects(&state, move |projects| {
+        if let Some(branch) = branch {
+            projects.verify_branch(&root, &branch)?;
+        }
+        projects.write(&root, &path, &expected, &text, &head)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn verify_project(
+    state: State<'_, Repositories>,
+    root: String,
+    path: String,
+    expected: String,
+    head: String,
+) -> Result<(), String> {
+    with_projects(&state, move |projects| {
+        projects.verify(&root, &path, &expected, &head)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn write_project_files(
+    state: State<'_, Repositories>,
+    root: String,
+    files: Vec<repository::FileChange>,
+) -> Result<(), String> {
+    with_projects(&state, move |projects| projects.write_files(&root, &files)).await
+}
+
+#[tauri::command]
+async fn verify_project_files(
+    state: State<'_, Repositories>,
+    root: String,
+    files: Vec<repository::FileChange>,
+) -> Result<(), String> {
+    with_projects(&state, move |projects| projects.verify_files(&root, &files)).await
+}
+
+#[tauri::command]
+async fn run_tests(
+    state: State<'_, Repositories>,
+    root: String,
+    path: String,
+    expected: String,
+    head: String,
+    runner: String,
+) -> Result<ply_store::runner::Report, String> {
+    run_project_tests(state, root, runner, move |projects, root| {
+        projects.verify(root, &path, &expected, &head)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn run_tests_files(
+    state: State<'_, Repositories>,
+    root: String,
+    files: Vec<repository::FileChange>,
+    runner: String,
+) -> Result<ply_store::runner::Report, String> {
+    run_project_tests(state, root, runner, move |projects, root| {
+        projects.verify_files(root, &files)
+    })
+    .await
+}
+
+async fn run_project_tests(
+    state: State<'_, Repositories>,
+    root: String,
+    runner: String,
+    verify_files: impl Fn(&repository::Projects, &str) -> Result<(), String> + Send + 'static,
+) -> Result<ply_store::runner::Report, String> {
+    let repositories = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let verify = || {
+            let projects = repositories.lock().map_err(|e| e.to_string())?;
+            verify_files(&projects, &root)?;
+            projects.authorized_root(&root)
+        };
+        let report = ply_store::runner::run(&verify()?, &runner)?;
+        verify()?;
+        Ok(report)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn export_file(text: String) -> Result<bool, String> {
+    if let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("将当前内容另存为")
+        .save_file()
+        .await
+    {
+        file.write(text.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(AgentRuns::default())
+        .setup(|app| {
+            let path = app.path().app_data_dir()?;
+            app.manage(Arc::new(language_tools::Tools::new(
+                path.join("language-servers"),
+            )));
+            // Smoke builds have their own app identifier and must never touch the live catalog.
+            let storage = if app.config().identifier.starts_with("app.ply2.smoke") {
+                storage::Storage::open_with_default(&path, &path)
+            } else {
+                storage::Storage::open(&app.path().home_dir()?, &path)
+            }
+            .map_err(std::io::Error::other)?;
+            let db = Store::open(storage.database_path()).map_err(std::io::Error::other)?;
+            app.manage(storage);
+            let authorizations = db.project_authorizations().map_err(std::io::Error::other)?;
+            app.manage(Database::new(Mutex::new(db)));
+            app.manage(Repositories::new(Mutex::new(
+                repository::Projects::with_authorizations(authorizations),
+            )));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            workflow::storage_info,
+            workflow::choose_storage_root,
+            workflow::configure_storage,
+            workflow::prepare_git_flow,
+            workflow::verify_git_flow,
+            workflow::activate_git_flow,
+            workflow::finish_git_flow,
+            workflow::snapshot_task_changes,
+            workflow::commit_task_changes,
+            ask,
+            cancel_ask,
+            save_chat_image,
+            read_chat_image,
+            pstack::pstack_catalog,
+            load_extensions,
+            save_extensions,
+            agent_availability,
+            read_requirement_link,
+            load,
+            save,
+            import_file,
+            export_file,
+            choose_project,
+            finish_project,
+            list_project,
+            create_project_entry,
+            read_project,
+            search_project_files,
+            search_project_paths,
+            read_plan_file,
+            write_plan_file,
+            read_project_diff,
+            language_tools::lsp_status,
+            language_tools::install_lsp,
+            language_tools::lsp_request,
+            write_project,
+            verify_project,
+            write_project_files,
+            verify_project_files,
+            run_tests,
+            run_tests_files
+        ])
+        .run(tauri::generate_context!())
+        .expect("Ply2 启动失败");
+}

@@ -1,0 +1,182 @@
+import {sameDocument} from './documents.ts'
+import {requestThreads} from './directories.ts'
+import {requestFiles} from './explorer.ts'
+import type {FlowTool} from './requestFlow.ts'
+import {planDocument,planFiles,requestPlanFile,requestPlanPath} from './planFiles.ts'
+import {movePlanTask,revealPlanTask} from './planTree.ts'
+import {affected,done,get,invalidate,label,newTask,nextTaskId,requestProjects,type DocumentPath,type Request} from './workflow.ts'
+
+function writePlan(r:Request,{document,markdown}:Record<string,unknown>){
+  if(document!=='product'&&document!=='technical')throw Error('请选择产品方案或技术方案。')
+  if(typeof markdown!=='string'||!markdown.trim())throw Error('请输入方案内容。')
+  const file=requestPlanFile(r,document)
+  if(!file)throw Error('找不到需求方案文档 '+planFiles[document]+'。')
+  const {task,source}=file
+  const project=requestPlanPath(r,source.path)
+  const path=project?.path??source.path
+  const saved=()=>path+' · v'+task.rev
+  if(source.text===markdown)return saved()
+
+  const scope=affected(r,task)
+  const lock=scope.find(t=>t.draft||t.talk.pending)
+  if(lock)throw Error('请先处理 '+label(lock)+' 的人工编辑或待确认事项。')
+  if(scope.some(done))throw Error('请先在任务中确认已验收方案的修订影响。')
+
+  const files=requestFiles(r).filter(f=>f.task&&scope.includes(f.task))
+  const visible=files.find(f=>f.source===source)
+  const local={name:task.project,root:task.copyFrom,path:source.path}
+  const tabs=[...r.editor?.tabs??[],...requestThreads(r).flatMap(t=>t.editor?.tabs??[])]
+  const matches=(doc:DocumentPath)=>sameDocument(doc,local)||
+    !!project&&sameDocument(doc,project)||!!visible&&sameDocument(doc,visible)
+  if(tabs.some(tab=>tab.draft!==undefined&&(matches(tab)||files.some(f=>sameDocument(f,tab)))))
+    throw Error('请先保存或关闭方案相关的人工草稿。')
+  const copies=(r.documents??[]).filter(matches)
+  if(copies.some(copy=>copy.source.text!==source.text))throw Error('方案文档已有其他修改，请先核对当前版本。')
+
+  invalidate(r,task)
+  for(const file of new Set([source,...copies.map(copy=>copy.source)])){
+    file.base=file.text
+    file.text=markdown
+  }
+  return saved()
+}
+
+type TaskSpec={name:string,project:string,deps:number[],parentId?:number|null}
+const taskId=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0
+
+function createTasks(r:Request,{tasks}:Record<string,unknown>){
+  if(!Array.isArray(tasks)||!tasks.length)throw Error('请提供至少一个开发任务。')
+  const projects=requestProjects(r)
+  const names=projects.length?projects:['']
+  const specs=tasks.map((raw:unknown):TaskSpec=>{
+    if(!raw||typeof raw!=='object')throw Error('请补全任务名称、项目和前置任务。')
+    const {name,project,deps,parentId}=raw as Record<string,unknown>
+    if(typeof name!=='string'||!name.trim())throw Error('请填写任务名称。')
+    if(typeof project!=='string'||!names.includes(project))throw Error('请选择需求关联的项目。')
+    if(!Array.isArray(deps)||!deps.every(taskId))throw Error('前置任务须使用任务编号。')
+    if(parentId!==undefined&&parentId!==null&&!taskId(parentId))throw Error('上级任务须使用任务编号。')
+    return {name:name.trim(),project,deps:[...new Set<number>(deps)],parentId}
+  })
+
+  let nextId=nextTaskId(r)
+  const seen=new Set<string>()
+  const entries=specs.map(spec=>{
+    const key=JSON.stringify([spec.project,spec.name])
+    if(seen.has(key))throw Error('请为同一项目的任务使用不同名称。')
+    seen.add(key)
+    const matches=r.tasks.filter(t=>t.name===spec.name&&t.project===spec.project)
+    if(matches.length){
+      const task=matches[0]
+      if(matches.length!==1||task.kind!=='开发'||
+        task.deps.length!==spec.deps.length||task.deps.some(id=>!spec.deps.includes(id))||
+        spec.parentId!==undefined&&task.parentId!==(spec.parentId??undefined))
+        throw Error('同名任务与本次开发计划不一致 '+label(task)+'。')
+      return {spec,id:task.id,existing:true}
+    }
+    return {spec,id:nextId++,existing:false}
+  })
+  const ids=new Set([...r.tasks.map(t=>t.id),...entries.map(entry=>entry.id)])
+  for(const {spec} of entries){
+    const missing=spec.deps.find(id=>!ids.has(id))
+    if(missing!==undefined)throw Error('找不到前置任务 T'+missing+'。')
+  }
+
+  const additions=entries.filter(entry=>!entry.existing)
+  const parents=new Map(r.tasks.filter(task=>task.kind==='开发').map(task=>[task.id,task.parentId]))
+  for(const {id,spec} of additions)parents.set(id,spec.parentId??undefined)
+  for(const {id,spec} of additions){
+    const path=new Set([id])
+    let parent=spec.parentId??undefined
+    while(parent!==undefined){
+      if(!parents.has(parent))throw Error('找不到上级开发任务 T'+parent+'。')
+      if(path.has(parent))throw Error('开发任务的上下级关系存在循环。')
+      path.add(parent)
+      parent=parents.get(parent)
+    }
+  }
+
+  const ready=new Set(r.tasks.map(t=>t.id))
+  let remaining=additions
+  while(remaining.length){
+    const waiting=remaining.filter(entry=>{
+      if(!entry.spec.deps.every(id=>ready.has(id)))return true
+      ready.add(entry.id)
+      return false
+    })
+    if(waiting.length===remaining.length)throw Error('开发任务存在循环依赖。')
+    remaining=waiting
+  }
+
+  // IDs are assigned in the order given, including when a dependency follows its dependent.
+  const created=additions.map(({spec})=>{
+    const task=newTask(r,spec.name,spec.project,[],[])
+    if(spec.project&&r.projects?.length)task.scopedProject=true
+    task.deps=spec.deps
+    if(spec.parentId!=null)task.parentId=spec.parentId
+    return task
+  })
+  for(const task of created)revealPlanTask(r,task)
+  return entries.map(({id,spec})=>'T'+id+' '+spec.name).join('\n')
+}
+
+const planPositions=['before','after','inside'] as const
+
+function arrangeTasks(r:Request,{moves}:Record<string,unknown>){
+  if(!Array.isArray(moves)||!moves.length)throw Error('请提供至少一项任务编排操作。')
+  const plan={...r,tasks:r.tasks.map(task=>({...task})),planOrder:r.planOrder?.slice()}
+  const updated=moves.map((raw:unknown)=>{
+    if(!raw||typeof raw!=='object')throw Error('请提供要移动的任务、目标任务和放置位置。')
+    const {taskId:id,targetId,position}=raw as Record<string,unknown>
+    if(!taskId(id)||!taskId(targetId))throw Error('请提供要移动的任务和目标任务的编号。')
+    if(position!=='before'&&position!=='after'&&position!=='inside')throw Error('请选择目标任务之前、之后或下级。')
+    const task=get(plan,id),target=get(plan,targetId)
+    movePlanTask(plan,task,target,position)
+    return task
+  })
+  for(const {id,parentId} of updated){
+    const task=get(r,id)
+    if(parentId===undefined)delete task.parentId
+    else task.parentId=parentId
+  }
+  if(plan.planOrder)r.planOrder=plan.planOrder
+  if(plan.collapsedBranches)r.collapsedBranches=plan.collapsedBranches
+  return ['已调整任务树',...Array.from(new Set(updated),label)].join('\n')
+}
+
+export const deliverableTools:FlowTool[]=[
+  {
+    name:'write_plan',
+    description:'将 Markdown 写入当前需求已有的产品或技术方案文档。',
+    parameters:{type:'object',additionalProperties:false,required:['document','markdown'],properties:{
+      document:{type:'string',enum:['product','technical'],description:'product 为产品方案，technical 为技术方案。'},
+      markdown:{type:'string',minLength:1,description:'完整方案文档的 Markdown 内容。'}
+    }},
+    run:(r,args,node)=>{
+      if(node?.document&&args.document!==planDocument(node.document))throw Error('方案与当前流程节点不一致')
+      return writePlan(r,args)
+    }
+  },{
+    name:'create_tasks',
+    description:'在当前需求中创建开发任务。新任务从 workflow.plan.nextTaskId 开始按传入顺序分配编号。重复提交已有任务可返回原编号。',
+    parameters:{type:'object',additionalProperties:false,required:['tasks'],properties:{
+      tasks:{type:'array',minItems:1,items:{type:'object',additionalProperties:false,required:['name','project','deps'],properties:{
+        name:{type:'string',minLength:1,description:'任务名称。'},
+        project:{type:'string',description:'需求关联项目的名称。未关联项目时填写空字符串。'},
+        deps:{type:'array',items:{type:'integer',minimum:1},description:'执行前置任务的数字编号，例如 2 表示 T2。可以引用本批新任务。没有前置任务时填空数组。'},
+        parentId:{type:['integer','null'],minimum:1,description:'开发计划中的上级开发任务编号，可以引用本批新任务。新建顶层任务时省略或填 null。重复提交已有任务时可省略。'}
+      }}}
+    }},
+    run:createTasks
+  },{
+    name:'arrange_tasks',
+    description:'依次移动当前需求中的开发任务及其子树，调整层级和同级顺序。执行依赖 deps 独立保留。',
+    parameters:{type:'object',additionalProperties:false,required:['moves'],properties:{
+      moves:{type:'array',minItems:1,items:{type:'object',additionalProperties:false,required:['taskId','targetId','position'],properties:{
+        taskId:{type:'integer',minimum:1,description:'要移动的开发任务编号。'},
+        targetId:{type:'integer',minimum:1,description:'目标开发任务编号。'},
+        position:{type:'string',enum:planPositions,description:'before 或 after 移到目标任务同级的前面或后面，inside 作为目标任务的最后一个子任务。要移到顶层可放在顶层任务之前或之后。'}
+      }}}
+    }},
+    run:arrangeTasks
+  }
+]

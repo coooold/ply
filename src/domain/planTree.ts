@@ -1,0 +1,85 @@
+import type {Request,Task} from './workflow.ts'
+
+function orderedPlanTasks(r:Request){
+  const tasks=r.tasks.filter(task=>task.kind==='开发')
+  if(!r.planOrder)return tasks
+  const ranks=new Map(r.planOrder.map((id,index)=>[id,index]))
+  return tasks.sort((a,b)=>(ranks.get(a.id)??ranks.size)-(ranks.get(b.id)??ranks.size))
+}
+
+export function planChildren(r:Request,parentId?:number):Task[]{
+  return orderedPlanTasks(r).filter(task=>task.parentId===parentId)
+}
+
+export function planChildrenByParent(r:Request):Map<number|undefined,Task[]>{
+  const groups=new Map<number|undefined,Task[]>()
+  for(const task of orderedPlanTasks(r)){
+    const siblings=groups.get(task.parentId)
+    if(siblings)siblings.push(task)
+    else groups.set(task.parentId,[task])
+  }
+  return groups
+}
+
+export function revealPlanTask(r:Request,task:Task){
+  if(!r.collapsedBranches?.length||task.parentId===undefined)return
+  const ancestors=new Set<string>()
+  for(let id:number|undefined=task.parentId;id!==undefined;){
+    ancestors.add('plan:'+id)
+    id=r.tasks.find(parent=>parent.id===id)?.parentId
+  }
+  r.collapsedBranches=r.collapsedBranches.filter(key=>!ancestors.has(key))
+}
+
+function setParent(task:Task,parentId?:number){
+  if(parentId===undefined)delete task.parentId
+  else task.parentId=parentId
+}
+
+function requirePlanTask(r:Request,task:Task){
+  if(task.kind!=='开发'||!r.tasks.includes(task))throw Error('找不到当前需求中的开发任务。')
+}
+
+export function movePlanTask(r:Request,task:Task,target:Task,position:'before'|'after'|'inside'){
+  requirePlanTask(r,task)
+  requirePlanTask(r,target)
+  if(task===target)return
+
+  const parentId=position==='inside'?target.id:target.parentId
+  for(let ancestor=parentId;ancestor!==undefined;){
+    if(ancestor===task.id)throw Error('无法将任务移动到自己的子任务下。')
+    ancestor=r.tasks.find(item=>item.id===ancestor)?.parentId
+  }
+
+  const ordered=orderedPlanTasks(r).filter(item=>item!==task)
+  const anchor=position==='inside'?(ordered.filter(item=>item.parentId===target.id).at(-1)??target):target
+  const index=ordered.indexOf(anchor)+(position==='before'?0:1)
+  ordered.splice(index,0,task)
+  setParent(task,parentId)
+  r.planOrder=ordered.map(item=>item.id)
+  if(position==='inside')revealPlanTask(r,task)
+}
+
+export function removePlanTask(r:Request,task:Task){
+  requirePlanTask(r,task)
+  const ordered=orderedPlanTasks(r)
+  const children=ordered.filter(item=>item.parentId===task.id)
+  const order=ordered.filter(item=>item.parentId!==task.id)
+  order.splice(order.indexOf(task),1,...children)
+
+  r.lastTaskId=Math.max(r.lastTaskId??0,task.id)
+  r.tasks.splice(r.tasks.indexOf(task),1)
+  r.planOrder=order.map(item=>item.id)
+  for(const child of children)setParent(child,task.parentId)
+
+  for(const item of r.tasks){
+    if(item.deps.includes(task.id))item.deps=item.deps.filter(id=>id!==task.id)
+  }
+  if(r.collapsedBranches)r.collapsedBranches=r.collapsedBranches.filter(key=>key!=='plan:'+task.id)
+  if(r.selected===task.id){
+    const parent=r.tasks.find(item=>item.id===task.parentId)
+    const replacement=children[0]??parent??order[0]??r.tasks.find(item=>item.kind==='设计')??r.tasks[0]
+    r.selected=replacement?.id??0
+    if(replacement)revealPlanTask(r,replacement)
+  }
+}

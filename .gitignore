@@ -1,0 +1,9 @@
+node_modules/
+.cache/
+.offline.cjs
+*.log
+dist/
+target/
+src-tauri/gen/
+artifacts/
+.DS_Store

@@ -1,0 +1,60 @@
+.ioLock{position:fixed;inset:0;background:#10121655;display:grid;place-content:center;z-index:10}
+.fields{margin:0;padding:0;border:0;min-width:0}
+dialog p[role=alert]{overflow-wrap:anywhere}
+
+.workspace-start{place-self:center;text-align:center;max-width:min(460px,90%);overflow-wrap:anywhere;padding:16px}
+.workspace-start>svg{width:34px;height:34px;color:var(--blue)}
+.workspace-start h1{margin:12px 0 5px;font-size:16px;font-weight:600}
+.workspace-start p{margin:0 auto 18px;max-width:330px;color:#aeb5c1;text-wrap:balance}
+.workspace-start .row{justify-content:center}
+.workspace-start button{min-height:32px;padding-inline:12px}
+.project-dialog{width:min(456px,90vw);padding:16px}
+.project-dialog .folder-summary{display:flex;gap:10px;padding-block:12px;border-block:1px solid var(--line);margin-bottom:14px}
+.folder-summary>svg{color:var(--blue);width:19px;height:19px}
+.folder-summary strong{white-space:pre-wrap;font-weight:500}
+.folder-summary>.row,.folder-summary .row{color:#aeb5c1;font-size:11px;flex-wrap:wrap;margin-top:3px;gap:5px}
+.folder-summary .row span{margin-left:8px}
+.project-dialog .input{padding:6px 9px;margin-bottom:6px}
+.project-dialog .input[aria-invalid=true]{border-color:var(--amber)}
+.project-dialog .project-note{margin:12px 0 3px;color:#c3cad6}
+.project-dialog .bottom{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
+.project-dialog .bottom button:first-child{margin-right:auto}
+.project-dialog button:disabled{opacity:.55}
+.project-dialog .btn{padding:5px 12px}
+
+
+main>.chat{border-right:1px solid #111316;background:#202228}
+.start-chat{grid-template-rows:35px minmax(0,1fr)}
+.work{grid-template-columns:clamp(156px,14vw,214px) minmax(0,1fr);grid-template-rows:35px minmax(0,1fr);overflow:hidden}
+.work>.ide-file-tree{grid-column:1;grid-row:1/-1;background:#1e2127}
+.work .ide-file-heading{min-height:35px;background:#1e2127}
+.work .ide-file-group{margin-left:0}
+.work>.workspace-start{grid-row:1/-1;grid-column:2}
+.work .workspace-start,.start-chat .workspace-start{color:#aeb5c1}
+.work .workspace-start>svg{color:#77889f}
+.work .workspace-start h1{font-size:14px;color:#cdd3dc}
+.work .tabs{grid-column:2;grid-row:1;border-top:0}
+.file-pane{display:grid;grid-template-rows:29px minmax(0,1fr);min-width:0;min-height:0}
+.file-toolbar{padding:0 8px 0 12px;border-bottom:1px solid #30333b;color:#aeb5c1;font-size:11px;gap:4px}
+.file-toolbar>span{flex:1}
+.file-toolbar small{white-space:nowrap;margin-right:4px}
+.file-toolbar button{padding:4px;flex:none}
+.file-toolbar button[aria-pressed=true]{background:var(--select);color:var(--blue)}
+.file-toolbar svg{width:14px;height:14px}
+.file-pane>.content>.muted{padding:16px;overflow-wrap:anywhere}
+::selection{background:#355486;color:#e3edff}
+.git-mode{border:0;padding:0;margin:14px 0 0;min-width:0}
+.git-mode legend{margin:0 0 6px;padding:0}
+.git-mode>div{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.git-mode label,.git-completion label{display:flex;align-items:center;gap:6px;cursor:pointer}
+.git-mode input,.git-completion input{margin:0;flex:none}
+.git-mode>div label{padding:7px 8px;background:var(--bar);border:1px solid var(--line);border-radius:5px}
+.git-mode:enabled>div label:has(:checked){border-color:#688dc8;background:var(--select)}
+.git-mode:disabled label{opacity:.55;cursor:default}
+.git-mode>label{margin-top:10px}
+.git-mode small{display:block;overflow-wrap:anywhere;margin-top:5px}
+.git-completion{border-top:1px solid var(--line);padding:8px 4px 2px;display:grid;gap:6px;overflow-wrap:anywhere}
+.git-completion .row{justify-content:space-between}
+.git-completion button{justify-self:start}
+.project-links:has(.git-completion){max-height:min(420px,100dvh - 16px);top:clamp(8px,var(--links-top),100dvh - 428px);overflow:auto}
+.project-links:has(.git-completion) .project-links-list{min-height:46px}

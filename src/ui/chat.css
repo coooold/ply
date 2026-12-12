@@ -1,0 +1,105 @@
+.chat.session-chat {
+  grid-template-rows: 35px 30px minmax(0, 1fr) auto;
+  border-inline: 0;
+  caret-color: var(--blue);
+}
+
+.session-chat .chatHead {
+  padding-inline: 12px;
+  border: 0;
+  gap: 6px;
+}
+
+.session-chat .chatHead b {
+  font-weight: 600;
+}
+
+.session-chat .chat-directory {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding: 0 12px 5px;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.session-chat .chat-directory small {
+  flex: none;
+}
+
+.session-chat .project-context {
+  gap: 6px;
+}
+
+.session-chat .project-context svg {
+  width: 13px;
+  height: 13px;
+}
+
+.session-chat .messages {
+  padding: 14px 12px;
+  overflow: visible;
+}
+
+.session-chat .messages ::selection,
+.session-chat textarea::selection {
+  color: #e3edff;
+  background: #355486;
+}
+
+.session-chat .messages p {
+  margin: 4px 0 14px;
+}
+
+.session-chat .messages .bubble {
+  max-width: 94%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #30394a;
+}
+
+.session-chat .compose {
+  margin: 8px 10px 10px;
+  border-radius: 7px;
+  padding: 8px;
+}
+
+.session-chat .compose textarea {
+  min-height: 36px;
+  padding: 2px 3px;
+}
+
+.session-chat .compose textarea::placeholder {
+  color: var(--dim);
+}
+
+.session-chat .compose-actions {
+  justify-content: space-between;
+  margin-top: 5px;
+}
+
+.session-chat .agent-options {
+  flex: 0 1 auto;
+  max-width: none;
+}
+
+.session-chat .agent-effort {
+  display: inline;
+  flex: none;
+}
+
+.session-chat .agent-toggle:focus-visible,
+.session-chat .send:focus-visible {
+  outline-offset: 1px;
+}
+
+.session-chat .node-context {
+  color: var(--dim);
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.session-chat .node-current {
+  font-size: 11px;
+  flex: none;
+}

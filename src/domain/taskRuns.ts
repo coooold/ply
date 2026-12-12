@@ -1,0 +1,149 @@
+import {done,invalidate,label,state,waiting,type Request,type Task,type Thread,type Workspace,type SoloChat,type TaskChange} from './workflow.ts'
+import {requestScope} from './directories.ts'
+import type {FileChange} from '../platform/taskChanges.ts'
+import {openTaskSession} from './sessionEditor.ts'
+import {selectNode} from './requestFlow.ts'
+
+export type Target={channel:Thread,title:string,request?:Request,task?:Task,node?:string,solo?:SoloChat}
+export function targets(w:Workspace):Target[]{
+  const list:Target[]=w.chats.map(solo=>({channel:solo,title:solo.title,solo}))
+  for(const request of w.requests){
+    for(const task of request.tasks)list.push({channel:task.talk,title:label(task),request,task})
+    for(const [node,channel] of Object.entries(request.flow?.sessions??{})){
+      const title=request.flow!.definition.nodes.find(n=>n.id===node)?.title??node
+      list.push({channel,title,request,node})
+    }
+  }
+  return list
+}
+
+export function visit(w:Workspace,{request,task,solo,node}:Target){
+  if(solo)w.chat=w.chats.indexOf(solo)
+  else if(request&&task)openTaskSession(w,w.requests.indexOf(request),task)
+  else if(request&&node)selectNode(w,request,node)
+}
+
+export function runScope(target:Target){
+  const {solo,request,task}=target
+  const projects=solo?solo.projects??[]:requestScope(request!)
+  return task?.scopedProject?projects.filter(p=>p.name===task.project):projects
+}
+export const rootsOf=(target:Target)=>runScope(target).flatMap(p=>p.root?[p.root]:[])
+export function blocked({request:r,task:t,channel}:Target){
+  if(channel.hold)return channel.hold
+  if(r?.paused)return '需求已暂停'
+  if(!r||!t)return ''
+  if(t.talk.pending)return '待确认'
+  if(t.draft)return '人工接管'
+  const deps=waiting(r,t)
+  if(deps.length)return '等待 '+deps.map(x=>'T'+x.id).join('、')+' 验收'
+  if(t.scopedProject&&!requestScope(r).some(p=>p.name===t.project&&p.root))return '等待关联 '+t.project
+  return ''
+}
+
+type Running={channel:Request['talk'],roots?:string[]}
+export function readyTurns(w:Workspace,running:Running[]){
+  const all=targets(w)
+  const occupied=new Set<string>()
+  const claim=(roots:string[])=>roots.forEach(root=>occupied.add(root))
+  const busy=new Set(running.map(j=>j.channel))
+  for(const job of running){
+    if(job.roots)claim(job.roots)
+    else{
+      const owner=w.requests.find(r=>r.talk===job.channel)
+      if(owner)claim(requestScope(owner).flatMap(p=>p.root?[p.root]:[]))
+    }
+  }
+  for(const item of all)if(item.channel.active||item.task?.draft||busy.has(item.channel))claim(rootsOf(item))
+  const candidates=all.filter(x=>x.channel.queue?.length&&!x.channel.active&&!busy.has(x.channel)&&!blocked(x))
+  candidates.sort((a,b)=>a.channel.queue![0].at-b.channel.queue![0].at)
+  const ready:Target[]=[]
+  for(const item of candidates){
+    if(running.length+ready.length>=w.limit)break
+    const roots=rootsOf(item)
+    if(roots.some(root=>occupied.has(root)))continue
+    ready.push(item)
+    claim(roots)
+  }
+  return ready
+}
+
+export function recoverRuns(w:Workspace){
+  let changed=false
+  for(const {channel} of targets(w)){
+    const active=channel.active
+    if(!active)continue
+    const question=channel.messages[active.index]
+    if(!question?.trace||question.trace.outcome!=='done'){
+      channel.hold='中断'
+      channel.interrupted=active
+      if(question&&!question.trace)question.trace={agent:active.turn.options.agent,steps:[],duration:0,outcome:'stopped'}
+    }
+    delete channel.active
+    changed=true
+  }
+  return changed
+}
+
+export function inbox(w:Workspace){
+  return targets(w).flatMap(item=>{
+    const {request:r,task:t,channel}=item
+    if(channel.active)return []
+    const status=t?state(r!,t):''
+    const reason=channel.hold?('执行'+channel.hold):
+      ['人工接管','待确认','待验收'].includes(status)?status:
+      t&&status==='可执行'&&t.phase==='审查'?'待审查':
+      t&&status==='可执行'&&t.phase==='测试'?(t.run?.rev===t.rev&&!t.run.passed?'测试失败':'待测试'):
+      t?.changeComments?.some(c=>!c.resolved&&!c.sentAt)?'待反馈':
+      t?.changesError?'变更待核对':''
+    return reason?[{...item,reason}]:[]
+  })
+}
+
+export function markChanged(r:Request,t:Task){
+  invalidate(r,t)
+  delete t.result
+}
+
+const key=({root,path}:FileChange)=>JSON.stringify([root,path])
+const exists=(change:FileChange)=>change.status!=='deleted'
+function sameEnd(a:FileChange,b:FileChange){
+  if(a.afterVersion!==undefined&&b.afterVersion!==undefined)return a.afterVersion===b.afterVersion
+  return a.after===b.after&&exists(a)===exists(b)
+}
+// Use the pre-run working tree, not HEAD, to exclude edits that predate the task.
+export function attributeChanges(r:Request,t:Task,before:FileChange[],after:FileChange[]){
+  const previous=new Map(before.map(f=>[key(f),f]))
+  const current=new Map(after.map(f=>[key(f),f]))
+  const changes:TaskChange[]=[...t.changes??[]]
+  let changed=false
+  for(const id of new Set([...previous.keys(),...current.keys()])){
+    const a=previous.get(id),b=current.get(id)
+    if(a&&b&&sameEnd(a,b))continue
+    const file=(b??a)!
+    const index=changes.findIndex(c=>key(c)===id&&!c.commit)
+    const old=changes[index]
+    const start=old?.before??a?.after??file.before
+    const startVersion=old?old.beforeVersion:a?a.afterVersion:file.beforeVersion
+    const present=old?old.status!=='added':a?exists(a):file.status!=='added'
+    const end=b?b.after:file.before
+    const endVersion=b?b.afterVersion:file.beforeVersion
+    const now=b?exists(b):file.status!=='added'
+    const reverted=startVersion!==undefined&&endVersion!==undefined?startVersion===endVersion:present===now&&start===end
+    if(index>=0)changes.splice(index,1)
+    if(!reverted){
+      changes.push({...file,base:file.before,baseVersion:file.beforeVersion,before:start,after:end,beforeVersion:startVersion,afterVersion:endVersion,
+        status:!now?'deleted':!present?'added':'modified'})
+    }
+    changed=true
+  }
+  if(changed){
+    markChanged(r,t)
+    t.changes=changes
+  }
+  return changed
+}
+
+export function planCandidates(request:Request){
+  return request.tasks.filter(t=>t.kind==='开发'&&!done(t)&&t.phase==='开发'&&!t.talk.queue?.length&&!t.talk.active&&!t.talk.hold)
+}
