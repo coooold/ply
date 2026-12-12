@@ -9,9 +9,9 @@ const fields=values=>({type:'string',enum:values})
 const decision=object({verdict:fields(['pass','repair','invalid-test']),summary:string,
   criteria:array(object({id:{type:'integer'},met:{type:'boolean'},evidence:string})),findings:array(string)})
 export const schemas={
-  plan:object({summary:string,criteria:array(string),tasks:array(object({goal:string,files:array(string),wave:{type:'integer'}})),testFiles:array(string)}),
+  plan:object({summary:string,baseline:fields(['regression','preserve']),criteria:array(string),tasks:array(object({goal:string,files:array(string),wave:{type:'integer'}})),testFiles:array(string)}),
   test:object({summary:string,path:string,code:string}),
-  develop:object({summary:string,edits:array(object({path:string,before:string,after:string}))}),
+  develop:object({summary:string,reads:array(object({path:string,line:{type:'integer'}})),edits:array(object({path:string,before:string,after:string}))}),
   review:decision,accept:decision
 }
 schemas.repair=schemas.develop
@@ -53,8 +53,11 @@ export function applyEdits(cwd,edits) {
     const index=text.indexOf(from)
     if(!from||index<0||index!==text.lastIndexOf(from)) throw Error('修改片段无法唯一定位 '+path+' '+from.slice(0,180))
     // Compute offsets in the original file, preserving mixed line endings outside the edit.
-    const offset=n=>n+(text.slice(0,n).split('\n').length-1 && [...old.matchAll(/\r?\n/g)]
-      .slice(0,text.slice(0,n).split('\n').length-1).filter(m=>m[0].length===2).length)
+    const offset=n=>{
+      let end=n
+      for(let i=0;i<end;i++) if(old[i]==='\r' && old[i+1]==='\n') end++
+      return end
+    }
     const start=offset(index),end=offset(index+from.length)
     const to=after.replaceAll('\r\n','\n').replaceAll('\n',old.includes('\r\n')?'\r\n':'\n')
     changes.set(name,old.slice(0,start)+to+old.slice(end))
@@ -80,7 +83,7 @@ export function validatePlan(plan){
 
 export function prompt(role,request,body){
   const goal={
-    plan:'根据仓库和原始需求制订小而完整的实现计划。criteria 是可观察、可测试的验收标准，数组从 1 开始计号。tasks 用 wave 从 1 开始表示依赖批次，无文件冲突的独立工作可并行，简单事项一项即可。每项 files 按重要顺序列出实现和理解任务所需的精确路径。testFiles 列出独立测试作者需要参考的源码和测试。测试、审查、打包与汇报由调度器另行执行，不列入开发任务。',
+    plan:'根据仓库和原始需求制订小而完整的实现计划。新增行为或修复缺陷时 baseline 为 regression，独立测试应能在旧代码上复现问题。只有要求保持既有行为的重构才选 preserve。criteria 是可观察、可测试的验收标准，数组从 1 开始计号。tasks 用 wave 从 1 开始表示依赖批次，无文件冲突的独立工作可并行，简单事项一项即可。每项 files 按重要顺序列出实现和理解任务所需的精确路径。testFiles 列出独立测试作者需要参考的源码和测试。测试、审查、打包与汇报由调度器另行执行，不列入开发任务。',
     test:'你是独立测试作者。仅依据原需求、基线和验收标准设计回归。返回一个全新 tests/<英文语义名>.test.mjs 的完整 code，使用 node:test 和 node:assert/strict。真实浏览器场景可改用 tests/<英文语义名>.mjs，沿用 launchBrowser、openDesktop，使用顶层 await 和 finally 清理。验证真实行为及边界，避免静态源码匹配、假实现或调用全套递归验证。先在原版运行，再在候选上运行。无需安装第三方新库。',
     develop:'你负责本次分配的开发任务。实现用户要的完整行为，兼容现有入口。独立测试由另一位成员负责。',
     repair:'根据失败日志、独立审查和原始需求修复根因，处理每条反馈，保持独立验收用例的原义。若问题是流程脚本也应修复。不得通过跳过或放宽检查来获得通过。',
@@ -88,9 +91,9 @@ export function prompt(role,request,body){
     accept:'你是独立验收者。依据最初需求逐项核对可观察行为、独立测试、实测结果及代码。不依赖开发者或审查者的结论。重点寻找通过测试但没有满足需求的情况。'
   }[role]
   const protocol=role==='develop'||role==='repair'
-    ? '给调度器返回 edits 逐项落盘。path 用 / 分隔的仓库相对路径。before 为当前文件中逐字唯一的连续片段，保留缩进，after 是完整替换文本。新文件用空 before。多处修改按顺序应用。避免整文件重写或省略号。'
+    ? '给调度器返回 edits 逐项落盘，reads 留空数组。path 用 / 分隔的仓库相对路径。before 为当前文件中逐字唯一的连续片段，保留缩进，after 是完整替换文本。新文件用空 before。多处修改按顺序应用。避免整文件重写或省略号。若缺少关键文件内容，返回 reads 指明文件和起始行，调度器将补充源码后继续。'
     : role==='review'||role==='accept'
       ? 'criteria 中每项 id 对应验收标准从 1 起的序号，各列一次，evidence 必须包含可定位证据。满足且无阻塞问题才 pass，findings 仅列必修问题，此时应为 []。有缺陷返回 repair。仅当独立新增用例本身不符合原需求或运行机制，才返回 invalid-test 并说明具体错误。'
       : ''
-  return ['你是 Ply2 自身自动交付团队的一个子任务。调度器负责分工、写入、执行和本地交付。当前目录为本任务的独立副本。根据下附材料直接输出约定 JSON，中文描述。',goal,protocol,'原始需求',request,body].join('\n')
+  return ['你是 Ply2 自身自动交付团队的一个子任务。调度器已分配多个子任务，负责写入、执行和本地交付。当前目录为本任务的独立副本。下面是实际源码快照，可直接依据这些材料输出约定 JSON。CLI 工具可能不可用，调用失败时可以直接使用所附源码。中文描述。',goal,protocol,'原始需求',request,body].join('\n')
 }

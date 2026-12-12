@@ -48,13 +48,22 @@ function fileStat(path) {
 }
 
 export function snapshot(root, dest) {
+  dest = resolve(dest)
   const files = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
     .toString().split('\0').filter(Boolean)
   mkdirSync(dest, { recursive: true })
   if (readdirSync(dest).length) throw new Error(`快照目录须为空：${dest}`)
+  const directories = new Map([[resolve(root), true]])
+  function isDirectory(path) {
+    if (!directories.has(path)) {
+      directories.set(path, isDirectory(dirname(path)) && fileStat(path)?.isDirectory())
+    }
+    return directories.get(path)
+  }
   for (const path of new Set(files)) {
     if (path.split('/').some(part => ['.git', 'node_modules'].includes(part.toLowerCase()))) continue
-    const from = join(root, path)
+    const from = resolve(root, path)
+    if (!isDirectory(dirname(from))) continue
     const stat = fileStat(from)
     if (!stat?.isFile() && !stat?.isSymbolicLink()) continue
     const to = join(dest, path)
@@ -114,18 +123,34 @@ export function diff(cwd, base) {
     .toString().split('\0')
   return sections.map((section, index) => {
     if (/^index /mu.test(section)) return section
-    const [, , , before, after] = raw[index * 2].split(' ')
+    const [, , before, after] = raw[index * 2].split(' ')
     return section + `index ${before}..${after}\n`
   }).join('')
 }
 
 function preimageMatches(file, expected) {
   const stat = fileStat(file)
-  if (/^0+$/u.test(expected)) return !stat
   if (!stat?.isFile() && !stat?.isSymbolicLink()) return false
   const bytes = stat.isSymbolicLink() ? readlinkSync(file, { encoding: 'buffer' }) : readFileSync(file)
   const hash = createHash(expected.length === 64 ? 'sha256' : 'sha1')
   return hash.update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === expected
+}
+
+function directoryCleared(path, removals) {
+  const children = readdirSync(path, { withFileTypes: true })
+  return children.length > 0 && children.every(child => {
+    const childPath = join(path, child.name)
+    return child.isDirectory() ? directoryCleared(childPath, removals) : removals.has(childPath)
+  })
+}
+
+function additionFits(path, removals) {
+  // A deleted file or symlink may give way to a new directory.
+  for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent)) {
+    if (removals.has(parent)) return true
+  }
+  const stat = fileStat(path)
+  return !stat || (stat.isDirectory() && directoryCleared(path, removals))
 }
 
 export function integrate(root, patch) {
@@ -142,10 +167,16 @@ export function integrate(root, patch) {
     const paths = git(root, [...args, '--numstat', '-z', '-'], patch).toString().split('\0').filter(Boolean)
     const sections = patchSections(patch)
     if (paths.length !== sections.length) throw new Error('补丁文件列表不完整。')
-    for (const [index, path] of paths.entries()) {
+    const changes = paths.map((path, index) => {
       const file = path.replace(/^[^\t]*\t[^\t]*\t/u, '')
-      const expected = /^index ([0-9a-f]{40}|[0-9a-f]{64})\.\.[0-9a-f]+/mu.exec(sections[index])?.[1]
-      if (!expected || !preimageMatches(join(root, file), expected)) {
+      const ids = /^index ([0-9a-f]{40}|[0-9a-f]{64})\.\.([0-9a-f]{40}|[0-9a-f]{64})\b/mu.exec(sections[index])
+      if (!ids) throw new Error(`补丁缺少文件版本：${file}`)
+      return { file, path: resolve(root, file), before: ids[1], after: ids[2] }
+    })
+    const removals = new Set(changes.filter(change => /^0+$/u.test(change.after)).map(change => change.path))
+    for (const { file, path, before } of changes) {
+      const matches = /^0+$/u.test(before) ? additionFits(path, removals) : preimageMatches(path, before)
+      if (!matches) {
         throw new Error(`工作区文件已更改，未应用补丁：${file}`)
       }
     }

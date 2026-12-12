@@ -1,5 +1,7 @@
 # Ply2 自身的验证与交付
 
+从一句需求开始执行 `npm run auto -- "需求"`。它会组织独立的开发、测试、审查、返修与验收，成功后执行本页的完整交付，详见[自动交付指南](autopilot.md)。
+
 ## 第一次运行
 
 在 Git 工作树根目录使用 Node.js 24、Git、Rust stable 和本平台的 Tauri 编译环境。Windows 需要 WebView2、MSVC、Windows SDK 和 PowerShell 7，macOS 需要 Xcode 命令行工具。

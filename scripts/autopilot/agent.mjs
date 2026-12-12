@@ -37,7 +37,7 @@ async function codexCommand() {
   throw new Error('找不到本机 Codex CLI，请检查安装及 PATH。')
 }
 
-async function stopProcessTree(child) {
+export async function stopProcessTree(child) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
   if (windows) {
     const killer = spawn('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)], {

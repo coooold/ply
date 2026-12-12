@@ -3,23 +3,42 @@ import {randomUUID} from 'node:crypto'
 import {mkdirSync,writeFileSync,createWriteStream,copyFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {parseArgs} from 'node:util'
-import {browserSuites,changedPaths,chooseSuites} from './validation/suites.mjs'
+import {areas,browserSuites,changedPaths,chooseSuites} from './validation/suites.mjs'
 import {sourceSnapshot,frontendSnapshot,collectBundles,tauriFrontend} from './validation/source.mjs'
 import {scenarios} from '../tests/scenarios/index.mjs'
+import {pathToFileURL} from 'node:url'
 
 const {positionals,values}=parseArgs({allowPositionals:true,options:{
-  list:{type:'boolean'},hold:{type:'boolean'},base:{type:'string'},'inject-conflict':{type:'boolean'},'windows-smoke':{type:'boolean'}
+  list:{type:'boolean'},json:{type:'boolean'},hold:{type:'boolean'},base:{type:'string'},'inject-conflict':{type:'boolean'},'windows-smoke':{type:'boolean'}
 }})
 let [target='changed',name]=positionals
 const available=browserSuites(), ids=Object.keys(scenarios)
+// Autopilot runs the baseline driver from outside the candidate. Include
+// newly added scenarios while keeping existing coverage in the delivery.
+if(target==='deliver' && process.env.PLY2_AUTO_CANDIDATE){
+  const registry=await import(pathToFileURL(resolve('tests/scenarios/index.mjs')))
+  for(const id of Object.keys(registry.scenarios)) if(!ids.includes(id)) ids.push(id)
+}
+const saveConflictAlias='save-conflict'
 if (values.list || (target==='scenario' && !name)) {
-  console.log('验证范围  check  changed [--base REF]  editor  requirements  workspace  native  smoke  ui  scenarios  all')
-  console.log('npm run verify -- ui/<名称>\n  '+available.join('  '))
-  console.log('npm run scenario -- <名称> [--hold]\n  '+ids.join('  ')+'  save-conflict')
+  const targets=['check','changed',...Object.keys(areas),'native','smoke','ui','scenarios','all']
+  if (values.list && values.json) {
+    const list={
+      targets:[...new Set(targets)],
+      ui:[...new Set(available)],
+      scenarios:[...new Set([...ids,saveConflictAlias])]
+    }
+    await new Promise(done=>process.stdout.write(JSON.stringify(list)+'\n',done))
+  } else {
+    const labels=targets.map(id=>id==='changed'?'changed [--base REF]':id)
+    console.log('验证范围  '+labels.join('  '))
+    console.log('npm run verify -- ui/<名称>\n  '+available.join('  '))
+    console.log('npm run scenario -- <名称> [--hold]\n  '+ids.join('  ')+'  '+saveConflictAlias)
+  }
   process.exit(0)
 }
 if (positionals.length>1 && (target!=='scenario'||positionals.length>2)) throw Error('请指定一个验证目标')
-if (target==='scenario') target='scenario/'+(name==='save-conflict'?'editor-save-conflict':name)
+if (target==='scenario') target='scenario/'+(name===saveConflictAlias?'editor-save-conflict':name)
 if (values.hold && !target.startsWith('scenario/')) throw Error('--hold 用于单个场景')
 if (values['inject-conflict'] && target!=='scenario/editor-save-conflict') throw Error('--inject-conflict 用于 save-conflict')
 if (values.base && target!=='changed') throw Error('--base 用于 changed')

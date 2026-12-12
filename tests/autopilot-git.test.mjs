@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -111,4 +111,41 @@ test('a concurrent change outside a candidate hunk prevents applying any part of
   assert.throws(() => integrate(root, diff(candidate, baseline)), /工作区文件已更改/u)
   assert.equal(readFileSync(join(root, file), 'utf8'), `original\n${tail}\nconcurrent local edit\n`)
   assert.equal(existsSync(join(root, 'new.txt')), false)
+})
+
+test('a directory replacement preserves concurrent children and succeeds when all children are removed by the patch', t => {
+  const { root, write } = fixture(t)
+  mkdirSync(join(root, 'directory'))
+  write('directory/existing.txt', 'existing\n')
+  const candidate = join(root, '.cache', 'candidate')
+  const baseline = snapshot(root, candidate)
+  rmSync(join(candidate, 'directory', 'existing.txt'))
+  rmdirSync(join(candidate, 'directory'))
+  writeFileSync(join(candidate, 'directory'), 'replacement\n')
+  commit(candidate, 'Replace directory with a file')
+  const patch = diff(candidate, baseline)
+  write('directory/concurrent.txt', 'concurrent\n')
+  assert.throws(() => integrate(root, patch), /工作区文件已更改/u)
+  assert.equal(readFileSync(join(root, 'directory', 'existing.txt'), 'utf8'), 'existing\n')
+  assert.equal(readFileSync(join(root, 'directory', 'concurrent.txt'), 'utf8'), 'concurrent\n')
+  rmSync(join(root, 'directory', 'concurrent.txt'))
+  integrate(root, patch)
+  assert.equal(readFileSync(join(root, 'directory'), 'utf8'), 'replacement\n')
+})
+
+test('mode-only changes retain an applicable patch with a preimage', t => {
+  const { root } = fixture(t)
+  const candidate = join(root, '.cache', 'candidate')
+  const baseline = snapshot(root, candidate)
+  if (process.platform === 'win32') {
+    execFileSync('git', ['update-index', '--chmod=+x', 'unrelated.txt'], { cwd: candidate })
+  } else {
+    chmodSync(join(candidate, 'unrelated.txt'), 0o755)
+  }
+  commit(candidate, 'Change executable mode')
+  const patch = diff(candidate, baseline)
+  assert.match(patch, /new mode 100755\nindex [\da-f]+\.\.[\da-f]+\n/u)
+  integrate(root, patch)
+  assert.equal(readFileSync(join(root, 'unrelated.txt'), 'utf8'), 'keep\n')
+  if (process.platform !== 'win32') assert.equal(statSync(join(root, 'unrelated.txt')).mode & 0o111, 0o111)
 })
