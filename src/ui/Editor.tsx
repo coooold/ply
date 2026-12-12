@@ -3,9 +3,9 @@ import {FileText,FileDiff,FolderOpen,Save,X,ArrowLeft,ArrowRight,Braces,ListTree
 import {useSidebarMenu} from './SidebarMenu'
 import {diffLines} from 'diff'
 import {useApp} from './context'
-import {invalidate,checkInvalidation,type DocumentPath,type EditorTab,type Source} from '../domain/workflow.ts'
+import {invalidate,type DocumentPath,type EditorTab,type Source} from '../domain/workflow.ts'
 import {requestPlanPath} from '../domain/planFiles.ts'
-import {savePlan,updatePlan} from '../platform/planStorage'
+import {savePlanDraft} from '../application/planActions.ts'
 import {closeDocument} from '../domain/sessionEditor.ts'
 import {sameDocument} from '../domain/documents.ts'
 import {explorerPath} from '../domain/explorer.ts'
@@ -244,26 +244,27 @@ function FileContent({tab}:{tab:EditorTab}){
         if(await exportSource(text))notify('已另存副本，原文件不变。')
         return
       }
+      let saved=true
       if(plan){
-        if(doc.source.text!==source.text)throw Error('方案文件已变化，已保留当前草稿。')
-        checkInvalidation(r,doc.task!)
-        await savePlan(r,source,text)
-      }else if(tab.root){
-        await flush()
-        await invoke('write_project',{root:tab.root,path:tab.path,expected:source.text,head:source.head??'',text,branch:expectedBranch??source.branch})
-        setLoaded({tab,source:{...source,text}})
-      }else if(!doc||doc.source.text!==source.text){
-        throw Error('工作区文件已更新，已保留当前草稿。')
-      }
-      if(edit(()=>{
-        if(plan)updatePlan(r,doc.task!,doc.source,text)
-        else if(!tab.root&&doc){
-          if(doc.task)invalidate(r,doc.task)
-          doc.source.text=text
+        await savePlanDraft(r,doc.task!,doc.source,tab,source,text,edit)
+      }else{
+        if(tab.root){
+          await flush()
+          await invoke('write_project',{root:tab.root,path:tab.path,expected:source.text,head:source.head??'',text,branch:expectedBranch??source.branch})
+          setLoaded({tab,source:{...source,text}})
+        }else if(!doc||doc.source.text!==source.text){
+          throw Error('工作区文件已更新，已保留当前草稿。')
         }
-        delete tab.original
-        delete tab.draft
-      })){
+        saved=edit(()=>{
+          if(!tab.root&&doc){
+            if(doc.task)invalidate(r,doc.task)
+            doc.source.text=text
+          }
+          delete tab.original
+          delete tab.draft
+        })
+      }
+      if(saved){
         notify('已保存 '+displayPath)
         if(tab.root)void loadProject(tab.root,true).catch(e=>notify('已保存，刷新项目失败 · '+String(e)))
       }

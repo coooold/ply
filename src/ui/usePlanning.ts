@@ -4,7 +4,7 @@ import type {Request} from '../domain/workflow.ts'
 import {ask,invoke} from '../platform/persistence'
 import {useApp} from './context'
 import {verifyGitFlow} from '../platform/gitFlow'
-import {syncPlans} from '../platform/planStorage'
+import {syncPlans} from '../application/planActions.ts'
 
 async function linkedContent(url:string){
   const source=await invoke<string>('read_requirement_link',{url})

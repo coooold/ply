@@ -10,7 +10,7 @@ import {ChatRun} from './ChatRun'
 import {ask,flush} from '../platform/persistence'
 import {verifyGitFlow} from '../platform/gitFlow'
 import {snapshot} from '../platform/taskChanges.ts'
-import {saveNodePlans,syncPlans} from '../platform/planStorage'
+import {saveNodePlans,syncPlans} from '../application/planActions.ts'
 import {withRequestPlanPaths} from '../domain/planFiles.ts'
 import type {Controller} from './context'
 
@@ -179,14 +179,15 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
         const capability=nodeCapability(request,id)
         const answer=await invoke(capability.prompt(inputWithHistory,outputs))
         const {message,calls}=parseFlowReply(answer)
-        if((request.primaryRoot||request.projectRoots?.[0])&&calls.some(call=>call.name==='write_plan')){
-          await run.perform('保存方案文档',()=>saveNodePlans(request,capability.preview(calls)))
-        }
+        const receipts:string[]=[]
+        const execute=()=>calls.length?capability.execute(calls,text=>receipts.push(text),(call,status)=>run.record(call,status)):[]
         let followUp=false
-        edit(()=>{
-          const receipts:string[]=[]
+        const failReply=(error:unknown)=>{
+          run.finish('failed')
+          receipts.push(error instanceof Error?error.message:String(error))
+        }
+        const publishReply=(results:ReturnType<typeof execute>)=>{
           try{
-            const results=calls.length?capability.execute(calls,text=>receipts.push(text),(call,status)=>run.record(call,status)):[]
             if(message)channel.messages.push({from:agent,text:message})
             for(const [i,result] of results.entries()){
               const output={call:calls[i],result:result.result}
@@ -199,14 +200,30 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
             const summary=flowOf(request).results[id]
             if(advanced&&summary!==message)channel.messages.push({from:agent,text:summary})
             followUp=results.length>0&&!advanced&&(results.some(x=>x.query)||!message)
-            if(!followUp)run.finish('done')
-          }catch(error){
-            run.finish('failed')
-            receipts.push(error instanceof Error?error.message:String(error))
-          }
+          }catch(error){failReply(error)}
           for(const text of receipts)channel.messages.push({from:'系统',text})
+        }
+        if((request.primaryRoot||request.projectRoots?.[0])&&calls.some(call=>call.name==='write_plan')){
+          await run.perform('保存方案文档',()=>saveNodePlans(request,()=>{
+            run.check()
+            return capability.preview(calls)
+          },()=>{
+            let failure:{error:unknown}|undefined
+            const edited=edit(()=>{
+              try{publishReply(execute())}
+              catch(error){failure={error}}
+            })
+            if(failure)throw failure.error
+            if(!edited)throw Error('方案保存失败。')
+          }))
+        }else edit(()=>{
+          try{publishReply(execute())}
+          catch(error){failReply(error);for(const text of receipts)channel.messages.push({from:'系统',text})}
         })
-        if(!followUp)return
+        if(!followUp){
+          if(!question.trace)run.finish('done')
+          return
+        }
       }
     }catch(error){
       await collect()

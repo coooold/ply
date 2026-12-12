@@ -29,14 +29,6 @@ export function readFile(root:string,path:string){
 export function createProjectEntry(root:string,path:string,directory:boolean,branch?:string){
   return invoke<void>('create_project_entry',{root,path,directory,branch})
 }
-export function readPlanFile(root:string,path:string){
-  return invoke<Source|null>('read_plan_file',{root,path})
-}
-export function writePlanFile(root:string,path:string,text:string,expected:Source|null,branch=expected?.branch){
-  return invoke<Source>('write_plan_file',{
-    root,path,text,branch,expected:expected?{text:expected.text,head:expected.head??''}:null
-  })
-}
 export function readProjectDiff(root:string,path:string){
   return invoke<Source>('read_project_diff',{root,path})
 }

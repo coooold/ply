@@ -2,9 +2,10 @@ import {sameDocument} from './documents.ts'
 import {requestThreads} from './directories.ts'
 import {requestFiles} from './explorer.ts'
 import type {FlowTool} from './requestFlow.ts'
+import {planDocumentMatch,updatePlanDocument} from './planChanges.ts'
 import {planDocument,planFiles,requestPlanFile,requestPlanPath} from './planFiles.ts'
 import {movePlanTask,revealPlanTask} from './planTree.ts'
-import {affected,done,get,invalidate,label,newTask,nextTaskId,requestProjects,type DocumentPath,type Request} from './workflow.ts'
+import {affected,done,get,label,newTask,nextTaskId,requestProjects,type Request} from './workflow.ts'
 
 function writePlan(r:Request,{document,markdown}:Record<string,unknown>){
   if(document!=='product'&&document!=='technical')throw Error('请选择产品方案或技术方案。')
@@ -23,21 +24,14 @@ function writePlan(r:Request,{document,markdown}:Record<string,unknown>){
   if(scope.some(done))throw Error('请先在任务中确认已验收方案的修订影响。')
 
   const files=requestFiles(r).filter(f=>f.task&&scope.includes(f.task))
-  const visible=files.find(f=>f.source===source)
-  const local={name:task.project,root:task.copyFrom,path:source.path}
   const tabs=[...r.editor?.tabs??[],...requestThreads(r).flatMap(t=>t.editor?.tabs??[])]
-  const matches=(doc:DocumentPath)=>sameDocument(doc,local)||
-    !!project&&sameDocument(doc,project)||!!visible&&sameDocument(doc,visible)
+  const matches=planDocumentMatch(r,task,source)
   if(tabs.some(tab=>tab.draft!==undefined&&(matches(tab)||files.some(f=>sameDocument(f,tab)))))
     throw Error('请先保存或关闭方案相关的人工草稿。')
   const copies=(r.documents??[]).filter(matches)
   if(copies.some(copy=>copy.source.text!==source.text))throw Error('方案文档已有其他修改，请先核对当前版本。')
 
-  invalidate(r,task)
-  for(const file of new Set([source,...copies.map(copy=>copy.source)])){
-    file.base=file.text
-    file.text=markdown
-  }
+  updatePlanDocument(r,task,source,markdown)
   return saved()
 }
 

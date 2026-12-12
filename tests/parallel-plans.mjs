@@ -32,6 +32,11 @@ try{
         return new Promise(resolve=>{window.finishFirst=()=>resolve(invoke(method,args))})
       }
       if(method==='write_plan_file'&&window.failPlan)throw Error('模拟项目写入失败')
+      if(method==='write_plan_file'&&window.deferPlan){
+        window.deferPlan=false
+        const saved=await invoke(method,args)
+        return new Promise(resolve=>{window.finishPlan=()=>resolve(saved)})
+      }
       if(method==='ask'&&args.pstack==='product')return JSON.stringify({calls:[
         {name:'write_plan',arguments:{document:'product',markdown:'# 修订的产品目标'}},
         {name:'advance_node',arguments:{summary:'产品方案完成'}}
@@ -75,7 +80,17 @@ try{
   await page.getByRole('log').getByText(/模拟项目写入失败/).waitFor()
   assert.equal((await requests())[1].flow.current,'product')
   assert.equal((await requests())[1].tasks[0].files[0].text,editedProduct)
-  await page.evaluate(()=>{window.failPlan=false})
+  await page.evaluate(()=>{window.failPlan=false;window.deferPlan=true})
+  await button('执行产品方案设计',request(1)).click()
+  await page.waitForFunction(()=>window.finishPlan)
+  await request(1).locator('.sidebar-request-header .req').click({button:'right'})
+  await page.getByRole('menuitem',{name:'暂停需求',exact:true}).click()
+  await page.evaluate(()=>window.finishPlan())
+  await page.getByRole('log').getByText(/需求已暂停/).waitFor()
+  assert.equal((await requests())[1].flow.current,'product')
+  assert.equal((await requests())[1].tasks[0].files[0].text,editedProduct)
+  assert.equal((await files()).find(f=>f.path===productPath).text,editedProduct)
+  await button('恢复需求',request(1)).click()
   await button('执行产品方案设计',request(1)).click()
   await page.waitForFunction(key=>JSON.parse(sessionStorage.getItem(key)).requests[1].flow.current==='technical',workspaceKey)
   assert.equal((await files()).find(f=>f.path===productPath).text,'# 修订的产品目标')

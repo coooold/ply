@@ -52,6 +52,24 @@ test('同步写入已有方案快照并保留旧验证记录',()=>{
   assert.ok(planningHistory(t).some(event=>event.kind==='测试通过'&&event.rev===rev))
 })
 
+test('方案快照在旧需求文档与项目路径中保持一致，并拒绝覆盖分歧内容',()=>{
+  const r=request('订单导出','web')
+  r.primaryRoot='C:/web'
+  const t=r.tasks[0],source=t.files[0],original=source.text
+  const legacy={name:'需求文档',path:source.path,source:{...source}}
+  const path='.ply2/requirements/'+r.id+'/product.md'
+  const current={name:'web',root:r.primaryRoot,path,source:{...source,path}}
+  r.documents=[legacy,current]
+  writePlan(r,{document:'product',markdown:product})
+  assert.deepEqual([source,legacy.source,current.source].map(({text,base})=>[text,base]),
+    Array.from({length:3},()=>[product,original]))
+
+  legacy.source.text='# 尚未核对的方案'
+  const before=structuredClone(r)
+  assert.throws(()=>writePlan(r,{document:'product',markdown:product+'\n- 支持空结果'}),/方案文档已有其他修改/)
+  assert.deepEqual(r,before)
+})
+
 test('接管、编辑器草稿及已验收版本阻止覆盖，失败时保留原状态',()=>{
   const r=request('订单导出','web')
   const [t]=r.tasks

@@ -4,7 +4,7 @@ import {requestScope, requestThreads, setRequestProjects} from '../domain/direct
 import type {ChatProject, Request, SoloChat} from '../domain/workflow.ts'
 import {useApp} from './context'
 import {GitCompletion} from './GitCompletion'
-import {syncPlans} from '../platform/planStorage'
+import {syncPlans} from '../application/planActions.ts'
 
 export function ProjectLinks({target}: {target: Request | SoloChat}) {
   const {w, projects, connect, edit, locked, running, loadProject, exclusive, notify} = useApp()
