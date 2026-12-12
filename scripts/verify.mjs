@@ -4,7 +4,7 @@ import {mkdirSync,writeFileSync,createWriteStream,copyFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {parseArgs} from 'node:util'
 import {browserSuites,changedPaths,chooseSuites} from './validation/suites.mjs'
-import {sourceSnapshot,frontendSnapshot,collectBundles} from './validation/source.mjs'
+import {sourceSnapshot,frontendSnapshot,collectBundles,tauriFrontend} from './validation/source.mjs'
 import {scenarios} from '../tests/scenarios/index.mjs'
 
 const {positionals,values}=parseArgs({allowPositionals:true,options:{
@@ -100,14 +100,14 @@ async function run() {
   }
   if (values['windows-smoke'] || (target==='deliver' && process.platform==='win32' && !process.env.CI)) {
     await check('windows-smoke','pwsh',['-NoProfile','-File','scripts/test-windows.ps1','-ProjectsOnly'],
-      'pwsh -NoProfile -File scripts/test-windows.ps1 -ProjectsOnly')
+      'pwsh -NoProfile -File scripts/test-windows.ps1 -ProjectsOnly',{PLY2_TAURI_DIST:tauriFrontend(dist)})
   }
   if (target!=='deliver'||!passed()) return
   if (!await node('benchmark',['scripts/benchmark.mjs','self-check','all'],'npm run benchmark -- self-check all')) return
   const cargoTarget=resolve('.cache','delivery',runId.slice(-8))
   mkdirSync(cargoTarget,{recursive:true})
   const config=resolve(out,'tauri.delivery.json')
-  writeFileSync(config,JSON.stringify({build:{beforeBuildCommand:null,frontendDist:dist}}))
+  writeFileSync(config,JSON.stringify({build:{beforeBuildCommand:null,frontendDist:tauriFrontend(dist)}}))
   if (report.frontend!==frontendSnapshot(dist)) throw Error('验收后前端文件发生变化')
   if (!await node('package',['node_modules/@tauri-apps/cli/tauri.js','build','--config',config],
     'npm run deliver',{CARGO_TARGET_DIR:cargoTarget,CARGO_BUILD_BUILD_DIR:cargoTarget})) return

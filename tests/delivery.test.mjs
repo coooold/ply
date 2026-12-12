@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {mkdtempSync,mkdirSync,rmSync,readFileSync,writeFileSync,utimesSync} from 'node:fs'
-import {join} from 'node:path'
+import {join,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {build} from 'esbuild'
 import {browserSuites,chooseSuites} from '../scripts/validation/suites.mjs'
-import {collectBundles,frontendSnapshot} from '../scripts/validation/source.mjs'
+import {collectBundles,frontendSnapshot,tauriFrontend} from '../scripts/validation/source.mjs'
 import {scenarios} from './scenarios/index.mjs'
 
 const available=browserSuites(), ids=Object.keys(scenarios)
@@ -57,6 +57,12 @@ test('domain modules have no runtime path to React, Tauri, UI, application or pl
     }
   }
   assert.deepEqual(violations,[])
+})
+
+test('Tauri embeds the tested directory using a relative path, including on Windows',()=>{
+  const dist=resolve('.cache/runs/test/dist')
+  assert.equal(tauriFrontend(dist),'../.cache/runs/test/dist')
+  assert.equal(resolve('src-tauri',tauriFrontend(dist)),dist)
 })
 
 test('bundle selection binds the given cargo target, and frontend hashes detect edits',t=>{

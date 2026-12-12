@@ -1,10 +1,16 @@
 import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {readFileSync,existsSync,readdirSync,statSync,copyFileSync,mkdirSync} from 'node:fs'
-import {join,basename} from 'node:path'
+import {join,basename,relative,sep} from 'node:path'
 
 const hash = bytes=>createHash('sha256').update(bytes).digest('hex')
 const git = (...args)=>execFileSync('git',args,{encoding:'utf8',maxBuffer:16*1024*1024})
+
+// A Windows drive prefix is parsed by Tauri as a URL scheme and opens a
+// directory listing in WebView2. Both smoke and release must embed the files.
+export function tauriFrontend(dist) {
+  return relative('src-tauri',dist).split(sep).join('/')
+}
 
 export function sourceSnapshot() {
   const commit=git('rev-parse','HEAD').trim()

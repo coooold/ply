@@ -2,6 +2,7 @@
 param([switch]$ProjectsOnly)
 # The full workflow calls Codex. Project-only checks use local fixtures without CLI requests.
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 if (!$IsWindows) { throw 'This test requires Windows and WebView2.' }
 Set-Location (Split-Path $PSScriptRoot -Parent)
 $identifier = 'app.ply2.smoke' + [guid]::NewGuid().ToString('N').Substring(0,12)
@@ -9,8 +10,8 @@ $relativeDir = ".cache/isolated/$identifier"
 $dir = New-Item -ItemType Directory -Path (Join-Path $PWD $relativeDir) -Force
 $config = Join-Path $dir.FullName 'tauri.test.json'
 $exe = Join-Path $dir.FullName 'isolated.exe'
-$build = if ($env:PLY2_DIST) {
-    @{ beforeBuildCommand = $null; frontendDist = $env:PLY2_DIST }
+$build = if ($env:PLY2_TAURI_DIST) {
+    @{ beforeBuildCommand = $null; frontendDist = $env:PLY2_TAURI_DIST }
 } else {
     @{ beforeBuildCommand = "npm run build -- --outdir $relativeDir/dist"; frontendDist = "../$relativeDir/dist" }
 }
