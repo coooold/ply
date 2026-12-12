@@ -378,8 +378,11 @@ pub fn commit_files(root: &Path, root_label: &str, message: &str, files: &[FileC
 
     // Rebuild both indices from exact path entries. A file/directory replacement may
     // make an otherwise unselected path incompatible with the proposed index.
-    let baseline = if checkout.head.is_empty() { "--empty" } else { &checkout.head };
-    scratch.run(&["read-tree", "--reset", baseline], None)?;
+    if checkout.head.is_empty() {
+        scratch.run(&["read-tree", "--empty"], None)?;
+    } else {
+        scratch.run(&["read-tree", "--reset", &checkout.head], None)?;
+    }
     let original_tree = scratch.text(&["write-tree"], None)?;
     apply_entries(&scratch, &captured)?;
     let tree = scratch.text(&["write-tree"], None)?;
