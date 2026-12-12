@@ -127,7 +127,7 @@ export async function dependencyBlocked({page,step}){
     await page.getByText('等待 T'+upstreamId+' 验收',{exact:true}).waitFor()
     await button(page,'排队 1').waitFor()
     assert.equal((await desktopCalls(page,'ask')).length,count)
-    await button(page,'T'+upstreamId).click()
+    await button(page,'查看 T'+upstreamId).click()
     assert.equal(await taskRow(request,upstream).getAttribute('aria-current'),'true')
     await taskRow(request,downstream).click()
     await page.getByText('等待 T'+upstreamId+' 验收',{exact:true}).waitFor()

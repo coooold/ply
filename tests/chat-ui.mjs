@@ -77,7 +77,10 @@ try{
   await button('引用回复').click()
   assert.ok((await input.inputValue()).startsWith('> ## 已修复滚动问题'))
   assert.ok((await input.inputValue()).endsWith('保留下一条草稿'))
+  // Quote insertion restores the caret on the next frame, after React commits.
+  await input.evaluate(el=>new Promise(resolve=>requestAnimationFrame(()=>resolve(el.selectionEnd))))
   await input.fill('下一条草稿')
+  assert.equal(await input.inputValue(),'下一条草稿')
   await button('重新生成').click()
   assert.equal(await page.evaluate(()=>window.pending.prompt),'检查长对话的滚动行为')
   assert.equal(await input.inputValue(),'下一条草稿')

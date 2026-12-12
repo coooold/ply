@@ -24,7 +24,7 @@ export function usePlanning(){
   return async (r:Request,supplement='')=>{
     const channel=r.talk
     if(!canFillPlans(r)||r.paused||running.some(job=>job.channel===channel))return
-    const fail=(text:string)=>{edit(()=>{r.planError=text});notify(text)}
+    const fail=(text:string)=>{edit(()=>{r.planError=text})}
     const link=requirementLink(r.brief!)
     if(running.length>=w.limit){fail('并发已满，需求已保存。');return}
     const read=!!link&&!supplement

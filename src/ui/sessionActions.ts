@@ -35,6 +35,7 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
   function openNode(request:Request,id:string){
     if(!showNode(request,id))return
     const flow=flowOf(request)
+    if(flow.sessions[id].active||flow.sessions[id].queue?.length)return
     const title=flow.definition.nodes.find(n=>n.id===id)!.title
     void send(flow.sessions[id],'请执行「'+title+'」节点。')
   }
