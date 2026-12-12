@@ -12,6 +12,11 @@
   overflow-y: auto;
 }
 
+.chat-question-content .chat-attachments {
+  justify-content: flex-end;
+  margin: 4px 0 0;
+}
+
 .chat-attachment {
   display: flex;
   align-items: center;

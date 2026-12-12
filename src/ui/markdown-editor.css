@@ -40,3 +40,23 @@
 .markdown-body pre[data-markdown-literal]{color:#b5c0d0}
 .markdown-body>:first-child{margin-top:0}
 .markdown-body>:last-child{margin-bottom:0}
+.markdown-body[contenteditable=true]>p:only-child:has(>br.ProseMirror-trailingBreak:only-child)::before{
+  content:'输入正文，或键入 / 插入内容';float:left;height:0;color:var(--dim);pointer-events:none
+}
+.md-insert{
+  position:fixed;z-index:8;width:min(214px,92vw);padding:4px;overflow:auto;overscroll-behavior:contain;
+  background:var(--panel);border:1px solid #424854;border-radius:7px;box-shadow:0 8px 24px #0006
+}
+.md-insert button{display:flex;justify-content:flex-start;gap:9px;width:100%;height:30px;padding:4px 8px}
+.md-insert svg{color:#bac4d4}
+.md-insert kbd{margin-left:auto;color:var(--dim);font:11px ui-monospace,Consolas,monospace}
+.md-insert button[aria-selected=true]{color:#dceaff;background:var(--select)}
+.md-insert button[aria-selected=true] svg{color:var(--blue)}
+.md-find{flex:none;padding:4px 6px;background:var(--panel);border-bottom:1px solid var(--line)}
+.md-find>div{display:flex;align-items:center;gap:3px}
+.md-find>div+div{margin:4px 0 0 25px}
+.md-find input{flex:1;min-width:0;padding:2px 6px;background:var(--bg);border:1px solid #444955;border-radius:4px}
+.md-find small{flex:none;min-width:30px;text-align:center}
+.md-find button{font-size:11px;padding:4px}
+.md-match{background:#875e22a6}
+.md-match-current{background:#edb761;color:#1b1d21;border-radius:2px}

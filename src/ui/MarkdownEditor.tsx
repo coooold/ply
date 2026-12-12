@@ -2,6 +2,9 @@ import {useLayoutEffect,useRef,useState} from 'react'
 import {Editor} from '@tiptap/core'
 import {CodeXml,SquarePen} from 'lucide-react'
 import {MarkdownToolbar} from './MarkdownToolbar'
+import {MarkdownInsert} from './MarkdownInsert'
+import {MarkdownFind,findHighlight,type FindRequest} from './MarkdownFind'
+import {pasteMarkdown} from './markdownPaste'
 import {extensions,markdownWriter,parseMarkdown} from './markdownDocument'
 import './markdown-editor.css'
 
@@ -17,17 +20,11 @@ export function MarkdownMode({source,onChange}:{source:boolean,onChange:(source:
 type Props={scope:object,path:string,text:string,writable:boolean,onChange:(text:string)=>void,focusEmpty?:boolean}
 function createDocument({text,path,writable}:Props){
   const editor:Editor=new Editor({
-    element:null,extensions,content:parseMarkdown(text),editable:writable,
+    element:null,extensions:[...extensions,findHighlight],content:parseMarkdown(text),editable:writable,
     editorProps:{
       attributes:{class:'markdown-body',role:'textbox','aria-label':path,'aria-multiline':'true',
         'aria-readonly':String(!writable),spellcheck:'false',tabindex:'0'},
-      handlePaste(view,event){
-        const data=event.clipboardData
-        if(!data||data.getData('text/html')||view.state.selection.$from.parent.type.spec.code)return false
-        const plain=data.getData('text/plain')
-        if(!/^(?:#{1,6} |[-*+] |[0-9]+\. |> |~~~|\x60{3}|\|.*\||.*\|.*\n[:\s|-]+\|)/m.test(plain))return false
-        return editor.commands.insertContent(parseMarkdown(plain).content!)
-      }
+      handlePaste:(_,event)=>pasteMarkdown(editor,event)
     }
   })
   return {editor,text,path,writable,write:markdownWriter(text,editor.state.doc),scroll:0}
@@ -40,6 +37,13 @@ export function MarkdownEditor(props:Props){
   const {scope,path,text,writable,focusEmpty}=props
   const host=useRef<HTMLDivElement>(null)
   const [active,setActive]=useState<MarkdownDocument>()
+  const [search,find]=useState<FindRequest>()
+  function openFind(replace=false){
+    if(!active)return
+    const {doc,selection}=active.editor.state
+    const {from,to}=selection
+    find({query:to-from<=120?doc.textBetween(from,to,' '):'',replace})
+  }
   const change=useRef(props.onChange)
   useLayoutEffect(()=>{change.current=props.onChange})
   useLayoutEffect(()=>{
@@ -54,6 +58,7 @@ export function MarkdownEditor(props:Props){
   },[scope,path,text,writable])
   useLayoutEffect(()=>{
     if(!active)return
+    find(undefined)
     const container=host.current!,{editor}=active
     const update=()=>{
       if(!active.writable)return
@@ -79,8 +84,16 @@ export function MarkdownEditor(props:Props){
       editor.unmount()
     }
   },[active,focusEmpty])
-  return <div className="markdown-editor">
-    {active?.writable&&<MarkdownToolbar key={active.editor.instanceId} editor={active.editor}/>}
+  return <div className="markdown-editor" onKeyDownCapture={event=>{
+    if(event.nativeEvent.isComposing||!(event.ctrlKey||event.metaKey)||event.altKey||event.shiftKey)return
+    const key=event.key.toLowerCase()
+    if(key!=='f'&&!(key==='h'&&event.ctrlKey&&writable))return
+    event.preventDefault()
+    openFind(key==='h')
+  }}>
+    {active?.writable&&<MarkdownToolbar key={active.editor.instanceId} editor={active.editor} onFind={()=>openFind()}/>}
+    {active&&search&&<MarkdownFind editor={active.editor} request={search} close={()=>find(undefined)}/>}
     <div className="markdown-scroll" ref={host}/>
+    {active?.writable&&<MarkdownInsert key={'insert-'+active.editor.instanceId} editor={active.editor}/>}
   </div>
 }

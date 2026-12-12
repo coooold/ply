@@ -36,6 +36,11 @@ export async function openDesktop(page,{injectConflict=false}={}){
         return revision+1
       }
       if(method==='agent_availability')return {Codex:true,Claude:true}
+      if(method==='save_chat_image'){
+        sessionStorage.setItem(key+'.image.'+args.id,args.data)
+        return
+      }
+      if(method==='read_chat_image')return sessionStorage.getItem(key+'.image.'+args.id)
       if(method==='ask'){
         if(!args.prompt.startsWith('请根据以下需求拟定简体中文产品方案和技术方案。'))return '已收到：'+args.prompt
         const {content}=JSON.parse(args.prompt.slice(args.prompt.lastIndexOf('\n')+1))

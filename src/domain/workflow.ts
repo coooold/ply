@@ -24,23 +24,27 @@ export type Source = {provisional?:boolean,path:string, text:string, base:string
 export type EditorTarget = DocumentPath & {diff?:'git'}
 export type EditorTab = EditorTarget & {draft?:string, original?:Source}
 export type EditorState = {tabs:EditorTab[], active:number}
-export type ChatStep = {id:string,title:string,detail?:string,status:'running'|'done'|'failed'|'stopped'|'unknown'}
-export type ChatTrace = {agent:Agent,steps:ChatStep[],duration:number,outcome:'done'|'failed'|'stopped',partial?:string}
+export type ChatStep = {id:string,title:string,detail?:string,status:'running'|'done'|'failed'|'stopped'|'unknown',startedAt?:number,finishedAt?:number}
+export type ChatUsage = {inputTokens?:number,outputTokens?:number,cacheReadTokens?:number,cacheWriteTokens?:number,reasoningTokens?:number,costUsd?:number}
+export type ChatRound = {startedAt:number,finishedAt?:number,outcome?:'done'|'failed'|'stopped',usage?:ChatUsage}
+export type ChatTrace = {agent:Agent,model?:string,steps:ChatStep[],rounds?:ChatRound[],startedAt?:number,duration:number,outcome:'done'|'failed'|'stopped',partial?:string}
+export type ChatContextReference = {kind:'方案'|'上游成果',label:string,path?:string,version?:number}
 export type QueuedTurn = {
   id:string, at:number, text:string, options:AgentOptions, attachments?:ChatAttachment[],
   retryOf?:number, automatic?:boolean, execute?:boolean, resume?:boolean
 }
-export type Checkpoint = {turn:QueuedTurn,index:number,started:number,scope:string,baseline?:FileChange[]}
+export type Checkpoint = {turn:QueuedTurn,index:number,started:number,scope:string,baseline?:FileChange[],steps?:ChatStep[],rounds?:ChatRound[],partial?:string}
 export type TaskChange=FileChange & {base:string,baseVersion?:string,commit?:string}
 export type TaskChangeComment={id:string,version:number,root:string,path:string,side:'old'|'new',line:number,code:string,text:string,sentAt?:string,resolved?:boolean}
 export type TaskChangeCommit={root:string,hash:string,paths:string[],message:string,at:string}
-export type ChatMessage = {attachments?:ChatAttachment[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number}
+export type ChatMessage = {attachments?:ChatAttachment[],context?:ChatContextReference[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number}
 export type Thread = {
   awaitingReply?:string, queue?:QueuedTurn[], active?:Checkpoint, interrupted?:Checkpoint, hold?:'失败'|'中断'|'已停止',
   nativeSession?:{id:string,agent:Agent,scope:string}, attachments?:ChatAttachment[],
   editor?:EditorState,pending?:{id:number,rev:number,type:'discard'|'release',draft?:string,scope?:string},agent:Agent, model?:string, composer?:AgentOptions, draft:string, messages:ChatMessage[]}
 export type TestRun = {rev:number,at:string,runner:string,passed:boolean,output:string}
 export type Task = {
+  changeCheckpoints?:import('./checkpoints.ts').TaskCheckpoint[]
   changes?:TaskChange[],changesError?:string,changeComments?:TaskChangeComment[],changeCommits?:TaskChangeCommit[]
   scopedProject?:boolean, result?:string
   root?:string, copyFrom?:string, planningEvents?:PlanningEvent[]
@@ -121,7 +125,7 @@ export function get(r:Request,id:number){
   return t
 }
 export const done=(t:Task)=>t.phase==='已验收'&&t.accepted===t.rev&&t.review===t.rev&&t.test===t.rev
-export const waiting=(r:Request,t:Task)=>t.deps.map(id=>get(r,id)).filter(p=>!done(p))
+export const waiting=(r:Request,t:Task)=>t.deps.map(id=>get(r,id)).filter(p=>!done(p)||p.talk?.active||p.talk?.queue?.length||p.talk?.hold||p.talk?.pending||p.draft)
 export const label=(t:Task)=>'T'+t.id+' '+t.name
 export function state(r:Request,t:Task){
   if(t.talk.pending)return '待确认'
@@ -156,7 +160,7 @@ export function take(r:Request,t:Task){
 }
 export const changed=(t:Task)=>!!t.draft&&t.files.some((f,i)=>f.text!==t.draft![i])
 function invalidateVersion(t:Task){
-  t.rev++; delete t.talk.pending
+  t.rev++; delete t.talk.pending;delete t.result
   delete t.review;delete t.test;delete t.accepted;delete t.evidence;delete t.reason
   t.phase=t.kind==='测试'?'审查':t.kind
   t.view=t.files.length?0:'diff'

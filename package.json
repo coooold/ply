@@ -20,7 +20,8 @@
     "scenario": "node scripts/verify.mjs scenario",
     "dev:isolated": "node scripts/isolated.mjs",
     "benchmark": "node scripts/benchmark.mjs",
-    "deliver": "node scripts/verify.mjs deliver"
+    "deliver": "node scripts/verify.mjs deliver",
+    "auto": "node scripts/auto.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "6.20.4",

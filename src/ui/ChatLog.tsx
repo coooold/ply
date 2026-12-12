@@ -132,10 +132,12 @@ export function ChatLog({channel,run,node,insert}:LogProps){
           const live=run?.question===message?run:undefined
           if(from==='我')return <Fragment key={i}>
             <section className="chat-question">
-              {text&&<p className="bubble">{text}</p>}
-              <Attachments items={message.attachments}/>
+              <div className="chat-question-content">
+                {text&&<p className="bubble">{text}</p>}
+                <Attachments items={message.attachments}/>
+              </div>
               <div className="message-tools">
-                <CopyMessage text={text}/>
+                {text&&<CopyMessage text={text}/>}
                 <button type="button" title="重新编辑" aria-label="重新编辑" onClick={()=>insert(text,false,message.attachments)}><Pencil aria-hidden="true"/></button>
               </div>
             </section>

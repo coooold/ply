@@ -3,6 +3,8 @@ import {FileText,FileDiff,FolderOpen,Save,X,ArrowLeft,ArrowRight,Braces,ListTree
 import {useSidebarMenu} from './SidebarMenu'
 import {diffLines} from 'diff'
 import {useApp} from './context'
+import {attributeChanges} from '../domain/taskRuns.ts'
+import {snapshot,type FileChange} from '../platform/taskChanges.ts'
 import {invalidate,type DocumentPath,type EditorTab,type Source} from '../domain/workflow.ts'
 import {requestPlanPath} from '../domain/planFiles.ts'
 import {savePlanDraft} from '../application/planActions.ts'
@@ -156,7 +158,7 @@ const jumps=new WeakMap<object,{back:Place[],forward:Place[]}>()
 const sourceTabs=new WeakSet<EditorTab>()
 
 function FileContent({tab}:{tab:EditorTab}){
-  const {w,r,projects,files,running,edit,notify,exclusive,jump,loadProject,editor,openDocument,scope}=useApp()
+  const {w,r,t,projects,files,running,edit,notify,exclusive,jump,loadProject,editor,openDocument,scope}=useApp()
   const code=useRef<CodeActions>(null)
   const [,redraw]=useState(0)
   const markdown=isMarkdown(tab.path)
@@ -195,7 +197,8 @@ function FileContent({tab}:{tab:EditorTab}){
   const expectedBranch=w.chat<0?r?.gitFlow?.workspaces.find(p=>p.workspaceRoot===tab.root)?.branch:undefined
   const folder=!!w.projects?.find(p=>p.root===tab.root)?.folder
   const doc=files.find(f=>sameDocument(f,tab))
-  const planning=!!doc?.task&&running.some(job=>job.channel===r?.talk)
+  const writing=running.find(job=>tab.root&&job.roots?.includes(tab.root))
+  const planning=!!writing||!!doc?.task&&running.some(job=>job.channel===r?.talk)
   const disk=loaded?.tab===tab?loaded:undefined
   const plan=doc?.task?.kind==='设计'&&!!requestPlanPath(r,doc.source.path)
   const displayPath=plan?r.title+' / '+doc.source.path:tab.path
@@ -248,14 +251,25 @@ function FileContent({tab}:{tab:EditorTab}){
       if(plan){
         await savePlanDraft(r,doc.task!,doc.source,tab,source,text,edit)
       }else{
+        const owner=w.chat<0&&r&&!r.activeNode&&t?.kind==='开发'&&(!t.scopedProject||t.project===tab.name)?t:undefined
+        let current:FileChange[]|undefined
         if(tab.root){
           await flush()
           await invoke('write_project',{root:tab.root,path:tab.path,expected:source.text,head:source.head??'',text,branch:expectedBranch??source.branch})
           setLoaded({tab,source:{...source,text}})
+          if(owner){
+            try{current=(await snapshot(tab.root)).filter(file=>file.path===tab.path)}
+            catch(error){edit(()=>{owner.changesError=String(error)})}
+          }
         }else if(!doc||doc.source.text!==source.text){
           throw Error('工作区文件已更新，已保留当前草稿。')
         }
         saved=edit(()=>{
+          if(tab.root&&owner&&current){
+            const previous:FileChange={root:tab.root,path:tab.path,before:source.base,after:source.text,
+              head:source.head??'',status:current[0]?.status==='added'?'added':'modified'}
+            attributeChanges(r,owner,[previous],current)
+          }
           if(!tab.root&&doc){
             if(doc.task)invalidate(r,doc.task)
             doc.source.text=text
@@ -285,7 +299,7 @@ function FileContent({tab}:{tab:EditorTab}){
       {canBack()&&<button title="返回跳转前的位置 (Alt + ←)" aria-label="返回跳转前的位置" onClick={back}><ArrowLeft/></button>}
       {canForward()&&<button title="前进 (Alt + →)" aria-label="前进" onClick={forward}><ArrowRight/></button>}
       <span title={(tab.root??tab.name)+' / '+tab.path}>{tab.name} / {displayPath}</span>
-      {planning?<small className="blue">正在生成方案…</small>:folder?<small>编辑副本</small>:dirty?<small className="blue">未保存</small>:null}
+      {writing?<small className="blue">{writing.agent} 写入中 · 只读</small>:planning?<small className="blue">正在生成方案…</small>:folder?<small>编辑副本</small>:dirty?<small className="blue">未保存</small>:null}
       {source&&!comparing&&markdown&&<MarkdownMode source={!visual} onChange={switchMode}/>}
       {source&&!comparing&&!markdown&&<>
         <button title="转到定义 (F12 或 ⌘ / Ctrl + 单击)" aria-label="转到定义" onClick={()=>code.current?.definition()}><ListTree/></button>

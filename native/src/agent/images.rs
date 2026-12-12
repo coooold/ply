@@ -70,7 +70,11 @@ impl ImageAttachment {
     }
 }
 
-pub(super) fn claude_message(prompt: String, images: &[ImageAttachment], session: Option<&str>) -> String {
+pub(super) fn claude_message(
+    prompt: String,
+    images: &[ImageAttachment],
+    session: Option<&str>,
+) -> String {
     let mut content: Vec<_> = images.iter().map(|image| image.claude_block()).collect();
     content.push(json!({"type": "text", "text": prompt}));
     let message = json!({
@@ -93,8 +97,14 @@ mod tests {
         assert_eq!(message.lines().count(), 1);
         let message: Value = serde_json::from_str(&message).unwrap();
         assert_eq!(message["type"], "user");
-        assert_eq!(message["message"]["content"][0]["source"]["media_type"], "image/png");
-        assert_eq!(message["message"]["content"][0]["source"]["data"], "iVBORw0KGgo=");
+        assert_eq!(
+            message["message"]["content"][0]["source"]["media_type"],
+            "image/png"
+        );
+        assert_eq!(
+            message["message"]["content"][0]["source"]["data"],
+            "iVBORw0KGgo="
+        );
         assert_eq!(message["message"]["content"][1]["text"], "下一行\n正文");
     }
 }

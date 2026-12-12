@@ -1,5 +1,6 @@
 import {attachmentError,type ChatAttachment,type TextAttachment} from '../domain/chatAttachments.ts'
 import {sameDocument} from '../domain/documents.ts'
+import {requestPlanPath} from '../domain/planFiles.ts'
 import type {DocumentPath,Thread} from '../domain/workflow.ts'
 import {readFile} from '../platform/projects'
 import {useApp,type Controller} from './context'
@@ -21,7 +22,7 @@ export function editAttachments({edit,notify}:Pick<Controller,'edit'|'notify'>,c
 
 export function useChatAttachments(){
   const app=useApp()
-  const {files,tabs,notify}=app
+  const {r,files,tabs,notify,documentPath}=app
   const channel=chatChannel(app)
   function add(attachments:Omit<TextAttachment,'id'>[]){
     if(channel)editAttachments(app,channel,attachments.map(attachment=>({...attachment,id:crypto.randomUUID()})))
@@ -30,12 +31,13 @@ export function useChatAttachments(){
     if(!channel)return
     const tab=tabs.find(tab=>!tab.diff&&sameDocument(tab,doc))
     const cached=files.find(file=>sameDocument(file,doc))
+    const plan=r&&cached?.task?.kind==='设计'&&requestPlanPath(r,cached.source.path)
     try{
-      const text=tab?.draft??(doc.root?(await readFile(doc.root,doc.path)).text:cached?.source.text)
+      const text=tab?.draft??(doc.root&&!plan?(await readFile(doc.root,doc.path)).text:cached?.source.text)
       if(text===undefined)throw Error('文件内容不可用')
       editAttachments(app,channel,[{kind:'file',id:crypto.randomUUID(),name:doc.path.split(/[\\/]/).at(-1)!,
         path:doc.path,project:doc.name,text}])
     }catch(error){notify('无法添加 '+doc.path+' · '+String(error))}
   }
-  return {channel,add,attachFile}
+  return {channel,add,attachFile,documentPath}
 }

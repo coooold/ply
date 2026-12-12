@@ -132,7 +132,7 @@ try{
   const pricingRow=pricing.locator('.req')
   assert.equal(await pricing.locator('.sidebar-request-header').getByRole('button',{name:/^管理关联项目/}).count(),0)
   await openMenu(pricingRow)
-  assert.deepEqual(await menu.getByRole('menuitem').allTextContents(),['工作空间配置','暂停需求','重命名需求'])
+  assert.deepEqual(await menu.getByRole('menuitem').allTextContents(),['工作空间配置','按依赖执行','暂停需求','重命名需求'])
   await menuItem('暂停需求').click()
   const resume=pricing.getByRole('button',{name:'恢复需求',exact:true})
   await resume.waitFor()

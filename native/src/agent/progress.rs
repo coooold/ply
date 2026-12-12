@@ -280,6 +280,7 @@ impl TurnStream {
     fn codex(&mut self, event: &Value, line: &[u8], progress: &mut impl FnMut(Value)) {
         let kind = event["type"].as_str().unwrap_or_default();
         match kind {
+            "turn.completed" => emit_usage(event, false, progress),
             "turn.failed" => self.failure(line),
             "error" => append_diagnostic(&mut self.diagnostics, line),
             "item.started" | "item.updated" | "item.completed" => {
@@ -333,6 +334,7 @@ impl TurnStream {
         let main = event["parent_tool_use_id"].is_null();
         match event["type"].as_str() {
             Some("result") if main => {
+                emit_usage(event, true, progress);
                 if event["is_error"] == true
                     || matches!(event["subtype"].as_str(), Some(subtype) if subtype.starts_with("error"))
                 {
@@ -422,6 +424,44 @@ impl TurnStream {
             _ => ("调用工具", Some(name)),
         };
         self.action(id, title, detail, "running", progress);
+    }
+}
+
+fn emit_usage(event: &Value, claude: bool, progress: &mut impl FnMut(Value)) {
+    let source = &event["usage"];
+    let (read_key, write_key) = if claude {
+        ("cache_read_input_tokens", "cache_creation_input_tokens")
+    } else {
+        ("cached_input_tokens", "cache_write_input_tokens")
+    };
+    let cache_read = source[read_key].as_u64();
+    let cache_write = source[write_key].as_u64();
+    let input = source["input_tokens"].as_u64().map(|input| {
+        if claude {
+            input.saturating_add(cache_read.unwrap_or(0)).saturating_add(cache_write.unwrap_or(0))
+        } else {
+            input
+        }
+    });
+    let mut usage = serde_json::Map::new();
+    for (key, count) in [
+        ("inputTokens", input),
+        ("outputTokens", source["output_tokens"].as_u64()),
+        ("cacheReadTokens", cache_read),
+        ("cacheWriteTokens", cache_write),
+        ("reasoningTokens", source["reasoning_output_tokens"].as_u64()),
+    ] {
+        if let Some(count) = count {
+            usage.insert(key.into(), json!(count));
+        }
+    }
+    if claude {
+        if let Some(cost) = event["total_cost_usd"].as_f64().filter(|cost| *cost >= 0.0) {
+            usage.insert("costUsd".into(), json!(cost));
+        }
+    }
+    if !usage.is_empty() {
+        progress(json!({"type":"usage", "usage":usage}));
     }
 }
 

@@ -18,10 +18,12 @@ const errorText=(error:unknown)=>error instanceof Error?error.message:String(err
 const fileStatus:Record<string,string>={added:'新增',modified:'修改',deleted:'删除'}
 
 function projectRoots(request:Request,task:Task):ProjectRoot[]{
-  const scope=requestScope(request)
-  const projects=request.gitFlow?.workspaces.map(ws=>({root:ws.workspaceRoot,projectRoot:ws.projectRoot,
-    name:scope.find(project=>project.root===ws.projectRoot)?.name??ws.projectRoot.split(/[\\/]/).at(-1)!}))
-    ??scope.flatMap(project=>project.root?[{root:project.root,projectRoot:project.root,name:project.name}]:[])
+  const scope=requestScope(request).filter(project=>!task.scopedProject||project.name===task.project)
+  const projects=scope.flatMap(project=>{
+    if(!project.root)return []
+    const workspace=request.gitFlow?.workspaces.find(ws=>ws.workspaceRoot===project.root||ws.projectRoot===project.root)
+    return [{root:workspace?.workspaceRoot??project.root,projectRoot:workspace?.projectRoot??project.root,name:project.name}]
+  })
   for(const root of [...(task.root?[task.root]:[]),...(task.changes??[]).map(file=>file.root)]){
     if(!projects.some(project=>project.root===root||project.projectRoot===root)){
       projects.push({root,projectRoot:root,name:root.split(/[\\/]/).at(-1)||task.project})
@@ -37,6 +39,11 @@ function matches(current:FileChange,tracked:TaskChange){
     (!tracked.branch||current.branch===tracked.branch)&&
     (tracked.baseVersion===undefined||current.beforeVersion===tracked.baseVersion)&&
     (tracked.afterVersion===undefined||current.afterVersion===tracked.afterVersion)
+}
+
+function hasEarlierChanges(file:TaskChange){
+  return file.before!==file.base||
+    (file.beforeVersion!==undefined&&file.baseVersion!==undefined&&file.beforeVersion!==file.baseVersion)
 }
 
 function groupFiles<T extends FileChange>(files:T[]){
@@ -217,6 +224,7 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
       const existing=task.changes??[]
       task.changes=[...existing.filter(change=>change.commit||!files.some(file=>fileKey(change)===fileKey(file))),
         ...files.map(file=>({...file,base:file.before,baseVersion:file.beforeVersion}))]
+      delete task.changesError
     })
     if(imported){
       select(fileKey(files[0]))
@@ -237,7 +245,9 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
       for(const [root,items] of groupFiles(files)){
         try{
           const project=projects.find(project=>project.root===root)
-          if(projectsBusy(w,running,[root,project?.projectRoot??root]))throw Error('请等待项目中的 Agent 结束后提交。')
+          const roots=[root,project?.projectRoot??root]
+          if(running.some(job=>job.roots?.some(activeRoot=>roots.includes(activeRoot)))||
+            projectsBusy(w,running.filter(job=>!job.roots),roots))throw Error('请等待项目中的 Agent 结束后提交。')
           const live=await snapshot(root)
           const selectedFiles=items.map(item=>{
             const fresh=live.find(file=>file.path===item.path)
@@ -301,7 +311,7 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
       {committable.length>0&&<form onSubmit={event=>{event.preventDefault();void commitSelected()}}>
         <h3>选择要提交的文件</h3>
         <FileSelection files={committable} checked={checked} toggle={toggle} projectName={name}/>
-        {committable.some(file=>checked.has(fileKey(file))&&file.before!==file.base)&&<p className="amber">选中的文件包含任务开始前已有的变更。Git 将提交文件的全部变更。</p>}
+        {committable.some(file=>checked.has(fileKey(file))&&hasEarlierChanges(file))&&<p className="amber">选中的文件包含任务开始前已有的变更。Git 将提交文件的全部变更。</p>}
         <label className="task-change-message">提交信息<textarea rows={2} required value={message} onChange={event=>setMessage(event.target.value)} placeholder="概述本次提交"/></label>
         <button type="submit" className="primary" disabled={locked||!selectionCount||!message.trim()}>{locked?'正在处理…':`提交${selectionCount?` ${selectionCount} 个`:'选中的'}文件`}</button>
       </form>}
@@ -315,7 +325,7 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
     {(view==='diff'||view==='comments')&&pending.length>0&&<footer className="task-change-feedback">
       <span>{pending.length} 条评论待发送</span>
       <button type="button" className="primary" disabled={sending||locked} onClick={()=>void sendFeedback()}>
-        {sending?'正在发送…':'交给 '+task.talk.agent+' 修复'}
+        {sending?'正在发送…':'交给 '+(task.talk.composer?.agent??task.talk.agent)+' 修复'}
       </button>
     </footer>}
   </section>

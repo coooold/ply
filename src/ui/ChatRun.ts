@@ -1,4 +1,4 @@
-import type {ChatMessage,ChatStep,ChatTrace} from '../domain/workflow.ts'
+import type {ChatMessage,ChatRound,ChatStep,ChatTrace} from '../domain/workflow.ts'
 import type {ToolCall} from '../domain/requestFlow.ts'
 import {cancelAsk,type AgentEvent} from '../platform/persistence'
 
@@ -10,6 +10,8 @@ const tools:Record<string,string>={
 // UI subscribers observe live output. The scheduler saves checkpoints independently of the active tab.
 export class ChatRun {
   readonly started=Date.now()
+  private readonly clock=performance.now()
+  readonly rounds:ChatRound[]=[]
   private listeners=new Set<()=>void>()
   private revision=0
   private requestId?:string
@@ -17,13 +19,14 @@ export class ChatRun {
   text=''
   stopping=false
   constructor(readonly question:ChatMessage,readonly agent:ChatTrace['agent'],
-    readonly session?:(id:string)=>void){}
+    readonly session?:(id:string)=>void,readonly model?:string){}
   subscribe=(listener:()=>void)=>{
     this.listeners.add(listener)
     return ()=>{this.listeners.delete(listener)}
   }
   snapshot=()=>this.revision
   get actions(){return [...this.steps.values()]}
+  private elapsed(){return Math.round(performance.now()-this.clock)}
   private publish(){
     this.revision++
     this.listeners.forEach(listener=>listener())
@@ -47,29 +50,47 @@ export class ChatRun {
   async ask(invoke:(live:{runId:string,onEvent:(event:AgentEvent)=>void})=>Promise<string>,structured:boolean){
     this.check()
     const runId=this.requestId=crypto.randomUUID()
-    const round=this.steps.size
+    const index=this.rounds.length
+    const round:ChatRound={startedAt:this.elapsed()}
+    this.rounds.push(round)
+    this.publish()
     try{
       const answer=await invoke({runId,onEvent:event=>{
-        if(this.requestId!==runId||this.stopping)return
+        if(this.requestId!==runId)return
+        if('type' in event&&event.type==='usage'){
+          round.usage=event.usage
+          this.publish()
+          return
+        }
+        if(this.stopping)return
         if('type' in event){
           if(event.type==='session'){this.session?.(event.id);return}
           if(structured)return
           this.text=event.text
         }else{
-          const id=round+'-'+event.id
-          this.steps.set(id,{...this.steps.get(id),...event,id})
+          const id=index+'-'+event.id
+          const previous=this.steps.get(id)
+          const now=this.elapsed()
+          this.steps.set(id,{...previous,...event,id,
+            startedAt:previous?.startedAt??now,finishedAt:event.status==='running'?undefined:previous?.finishedAt??now})
         }
         this.publish()
       }})
       this.check()
+      round.outcome='done'
       return answer
+    }catch(error){
+      round.outcome=this.stopping?'stopped':'failed'
+      throw error
     }finally{
+      round.finishedAt=this.elapsed()
       this.requestId=undefined
+      this.publish()
     }
   }
   async perform<T>(title:string,fn:()=>Promise<T>){
     this.check()
-    const step:ChatStep={id:'local-'+this.steps.size,title,status:'running'}
+    const step:ChatStep={id:'local-'+this.steps.size,title,status:'running',startedAt:this.elapsed()}
     this.steps.set(step.id,step)
     this.publish()
     try{
@@ -79,19 +100,24 @@ export class ChatRun {
     }catch(error){
       step.status='failed'
       throw error
-    }finally{this.publish()}
+    }finally{step.finishedAt=this.elapsed();this.publish()}
   }
   record(call:ToolCall,status:'done'|'failed'){
     const {name,arguments:args}=call
     const detail=name==='read_task'?'T'+args.id:name==='write_plan'?(args.document==='product'?'产品方案':'技术方案'):undefined
     const id='local-'+this.steps.size
-    this.steps.set(id,{id,title:tools[name]??name,detail,status})
+    const now=this.elapsed()
+    this.steps.set(id,{id,title:tools[name]??name,detail,status,startedAt:now,finishedAt:now})
     this.publish()
   }
   finish(outcome:ChatTrace['outcome']){
     const steps=this.actions
-    for(const step of steps)if(step.status==='running')step.status=outcome==='stopped'?'stopped':'unknown'
-    this.question.trace={agent:this.agent,steps,duration:Date.now()-this.started,outcome,
+    const duration=this.elapsed()
+    for(const step of steps)if(step.status==='running'){
+      step.status=outcome==='stopped'?'stopped':'unknown'
+      step.finishedAt=duration
+    }
+    this.question.trace={agent:this.agent,model:this.model,steps,rounds:this.rounds,startedAt:this.started,duration,outcome,
       partial:outcome!=='done'&&this.text?this.text:undefined}
   }
 }

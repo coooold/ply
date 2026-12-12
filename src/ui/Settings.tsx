@@ -6,6 +6,7 @@ import {extensionError,normalizeExtensions,type Extensions as Config,type Extens
 import {loadExtensions,saveExtensions,invoke,storageInfo,flush} from '../platform/persistence'
 import {useApp} from './context'
 import {openTask,type Settings as Options} from '../domain/workflow.ts'
+import {targets,visit,blocked} from '../domain/taskRuns.ts'
 import {openTaskSession} from '../domain/sessionEditor.ts'
 import {agents,models,defaultAgentOptions,type Agent} from '../domain/agents.ts'
 
@@ -178,6 +179,7 @@ export function Settings({initial,saving,setSaving}:{initial:number,saving:boole
 
 export function Queue(){
   const {jobs,w,running,modal,edit,showNode}=useApp()
+  const queued=targets(w).filter(item=>item.channel.queue?.length)
   return <>
     <div className="queue">
       {running.map(({channel,agent,readingLink},i)=>{
@@ -197,7 +199,11 @@ export function Queue(){
           modal(null)
         }}><span>{title}<small>{owner?.title??row?.r.title??(request>=0?'生成方案':'独立会话')}</small></span><small>{agent}</small><b className="blue">{readingLink?'读取链接':'运行中'}</b></button>
       })}
-      {!running.length&&<p className="dim">当前没有运行中的 Agent。</p>}
+      {queued.map((item,i)=><button key={'q'+i} type="button" className="line" onClick={()=>{
+        edit(()=>visit(w,item));modal(null)
+      }}><span>{item.title}<small>{item.request?.title||'独立会话'}</small></span>
+        <small>排队 {item.channel.queue!.length}</small><b className="amber">{blocked(item)||'等待空位'}</b></button>)}
+      {!queued.length&&!running.length&&<p className="dim">当前没有运行中的 Agent。</p>}
     </div>
     <div className="row prefActions"><small>并发上限 {w.limit}</small><button type="button" className="btn" onClick={()=>modal('schedule')}>调整调度设置</button></div>
   </>

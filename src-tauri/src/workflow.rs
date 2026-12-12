@@ -1,5 +1,6 @@
 use crate::{storage::Storage, with_projects, Database, Repositories};
 use ply_store::{
+    auto_tests,
     git_flow::{self, Mode, ProjectInput, ProjectWorkspace, SwitchBlocker},
     repository::Projects,
     task_changes::{self, FileChange},
@@ -8,13 +9,35 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tauri::State;
 
 #[tauri::command]
+pub async fn run_auto_tests(
+    state: State<'_, Repositories>,
+    roots: Vec<String>,
+) -> Result<auto_tests::Report, String> {
+    let directories = with_projects(&state, move |projects| {
+        roots
+            .iter()
+            .map(|root| projects.authorized_root(root))
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || auto_tests::run(&directories))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub async fn snapshot_task_changes(
     state: State<'_, Repositories>,
     root: String,
+    checkpoint: Option<bool>,
 ) -> Result<Vec<FileChange>, String> {
     with_projects(&state, move |projects| {
         let directory = projects.authorized_root(&root)?;
-        task_changes::snapshot(&directory, &root)
+        if checkpoint.unwrap_or(false) {
+            task_changes::capture(&directory, &root, true)
+        } else {
+            task_changes::snapshot(&directory, &root)
+        }
     })
     .await
 }

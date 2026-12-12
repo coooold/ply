@@ -191,9 +191,7 @@ pub fn ask_with_progress(
     if agent == "Codex" {
         if use_codex_images {
             let temporary = temporary.as_mut().expect("created for Codex images");
-            for (index, image) in options.images.iter().enumerate() {
-                command.arg("--image").arg(temporary.write_image(index, image)?);
-            }
+            attach_codex_images(&mut command, temporary, options.images)?;
         }
         command.arg("-");
     } else if !options.images.is_empty() {
@@ -201,6 +199,35 @@ pub fn ask_with_progress(
         message = images::claude_message(message, options.images, options.session);
     }
     progress::run(command, message, agent, &options, progress, cancelled)
+}
+
+fn attach_codex_images(
+    command: &mut Command,
+    temporary: &mut QuestionDirectory,
+    images: &[ImageAttachment],
+) -> Result<(), String> {
+    for (index, image) in images.iter().enumerate() {
+        command
+            .arg("--image")
+            .arg(temporary.write_image(index, image)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_uses_an_image_file_and_cleans_it_after_the_turn() {
+    let mut temporary = QuestionDirectory::new().unwrap();
+    let mut command = Command::new("codex");
+    let image = ImageAttachment::from_base64("image/png".into(), "iVBORw0KGgo=").unwrap();
+    let expected = image.bytes().to_vec();
+    attach_codex_images(&mut command, &mut temporary, &[image]).unwrap();
+    let args: Vec<_> = command.get_args().collect();
+    assert_eq!(args[0], "--image");
+    let path = PathBuf::from(args[1]);
+    assert_eq!(path.extension().unwrap(), "png");
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    drop(temporary);
+    assert!(!path.exists());
 }
 
 struct QuestionDirectory {
@@ -228,12 +255,18 @@ impl QuestionDirectory {
             .recursive(false)
             .create(&path)
             .map_err(|e| e.to_string())?;
-        Ok(Self { path, files: Vec::new() })
+        Ok(Self {
+            path,
+            files: Vec::new(),
+        })
     }
 
     fn create_file(&mut self, name: &str) -> std::io::Result<(File, &Path)> {
         let path = self.path.join(name);
-        let file = OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
         self.files.push(path);
         Ok((file, self.files.last().unwrap()))
     }
@@ -249,8 +282,11 @@ impl QuestionDirectory {
 
     fn write_image(&mut self, index: usize, image: &ImageAttachment) -> Result<&Path, String> {
         let name = format!("attachment-{index}.{}", image.extension());
-        let (mut file, path) = self.create_file(&name).map_err(|e| format!("无法创建临时图片。{e}"))?;
-        file.write_all(image.bytes()).map_err(|e| format!("无法写入临时图片。{e}"))?;
+        let (mut file, path) = self
+            .create_file(&name)
+            .map_err(|e| format!("无法创建临时图片。{e}"))?;
+        file.write_all(image.bytes())
+            .map_err(|e| format!("无法写入临时图片。{e}"))?;
         Ok(path)
     }
 }
@@ -380,9 +416,12 @@ fn question_command(
         "PATH",
         env::join_paths(search_path).map_err(|e| e.to_string())?,
     );
-    command.args(args.iter().filter(|arg| {
-        options.session.is_none() || !matches!(**arg, "--ephemeral" | "--no-session-persistence")
-    })).args(option_args);
+    command
+        .args(args.iter().filter(|arg| {
+            options.session.is_none()
+                || !matches!(**arg, "--ephemeral" | "--no-session-persistence")
+        }))
+        .args(option_args);
     if let Some(paths) = directories {
         paths.apply(&mut command);
     }
@@ -397,10 +436,20 @@ fn question_command(
 
 fn resume_session(command: &mut Command, agent: &str, session: Option<&str>) -> Result<(), String> {
     if let Some(id) = session.filter(|s| !s.is_empty()) {
-        if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') || id.starts_with('-') {
+        if !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || id.starts_with('-')
+        {
             return Err("会话标识无效".into());
         }
-        command.arg(if agent == "Codex" { "resume" } else { "--resume" }).arg(id);
+        command
+            .arg(if agent == "Codex" {
+                "resume"
+            } else {
+                "--resume"
+            })
+            .arg(id);
     }
     Ok(())
 }
@@ -553,7 +602,12 @@ fn cli_failure(agent: &str, options: &QuestionOptions<'_>, stderr: &[u8], stdout
     )
     .to_ascii_lowercase();
     let has = |terms: &[&str]| terms.iter().any(|term| detail.contains(term));
-    if has(&[
+    if options.session.is_some_and(|id| !id.is_empty()) && has(&[
+        "no conversation found", "no saved rollout", "session not found", "no session found",
+        "failed to resume session", "could not find session", "thread not found",
+    ]) {
+        format!("{agent} 原生会话不可用，继续执行时将使用本地对话记录。")
+    } else if has(&[
         "model_not_found",
         "model not found",
         "invalid model",

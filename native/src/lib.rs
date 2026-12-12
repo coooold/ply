@@ -3,6 +3,7 @@ use serde::Serialize;
 use std::path::Path;
 
 pub mod agent;
+pub mod auto_tests;
 pub mod extensions;
 pub mod git;
 pub mod git_flow;
@@ -184,23 +185,34 @@ impl Store {
     }
 
     pub fn save_chat_image(&self, id: &str, media_type: String, data: &str) -> Result<(), String> {
-        if id.len() != 36 || !id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-') {
+        if id.len() != 36
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        {
             return Err("图片标识无效".into());
         }
         let image = agent::ImageAttachment::from_base64(media_type, data)?;
-        self.0.execute(
-            "INSERT INTO chat_images(id,media_type,data) VALUES(?1,?2,?3)",
-            params![id, image.media_type(), image.bytes()],
-        ).map_err(|e| e.to_string())?;
+        self.0
+            .execute(
+                "INSERT INTO chat_images(id,media_type,data) VALUES(?1,?2,?3)",
+                params![id, image.media_type(), image.bytes()],
+            )
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     fn chat_image(&self, id: &str) -> Result<agent::ImageAttachment, String> {
-        let (media_type, data) = self.0.query_row(
-            "SELECT media_type,data FROM chat_images WHERE id=?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional().map_err(|e| e.to_string())?.ok_or("找不到会话图片")?;
+        let (media_type, data) = self
+            .0
+            .query_row(
+                "SELECT media_type,data FROM chat_images WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or("找不到会话图片")?;
         agent::ImageAttachment::new(media_type, data)
     }
 
@@ -213,14 +225,16 @@ impl Store {
             return Err("每条消息最多添加 12 张图片".into());
         }
         let mut total = 0;
-        ids.iter().map(|id| {
-            let image = self.chat_image(id)?;
-            total += image.bytes().len();
-            if total > agent::images::MAX_IMAGES_BYTES {
-                return Err("每条消息的图片总计不能超过 6 MiB".into());
-            }
-            Ok(image)
-        }).collect()
+        ids.iter()
+            .map(|id| {
+                let image = self.chat_image(id)?;
+                total += image.bytes().len();
+                if total > agent::images::MAX_IMAGES_BYTES {
+                    return Err("每条消息的图片总计不能超过 6 MiB".into());
+                }
+                Ok(image)
+            })
+            .collect()
     }
 
     pub fn save(&mut self, name: &str, expected: i64, data: &str) -> Result<i64, String> {
@@ -271,9 +285,13 @@ mod tests {
         let removed = "b270c7cf-b59f-44b3-810c-a4ee84654a46";
         let image = "iVBORw0KGgo=";
         for id in [kept, removed] {
-            store.save_chat_image(id, "image/png".into(), image).unwrap();
+            store
+                .save_chat_image(id, "image/png".into(), image)
+                .unwrap();
         }
-        assert!(store.save_chat_image(kept, "image/jpeg".into(), image).is_err());
+        assert!(store
+            .save_chat_image(kept, "image/jpeg".into(), image)
+            .is_err());
         let state = serde_json::json!({
             "schema": 1, "mode": "local", "requests": [],
             "chats": [{"messages": [{"attachments": [{"kind":"image","id": kept}]}]}],

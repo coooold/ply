@@ -90,7 +90,10 @@ async fn ask(
     };
     let (extensions, images) = {
         let db = db.lock().map_err(|e| e.to_string())?;
-        (db.load_extensions()?.config, db.chat_images(images.as_deref().unwrap_or_default())?)
+        (
+            db.load_extensions()?.config,
+            db.chat_images(images.as_deref().unwrap_or_default())?,
+        )
     };
     let repositories = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
@@ -158,8 +161,15 @@ fn cancel_ask(runs: State<'_, AgentRuns>, run_id: String) -> Result<(), String> 
 }
 
 #[tauri::command]
-fn save_chat_image(db: State<'_, Database>, id: String, media_type: String, data: String) -> Result<(), String> {
-    db.lock().map_err(|e| e.to_string())?.save_chat_image(&id, media_type, &data)
+fn save_chat_image(
+    db: State<'_, Database>,
+    id: String,
+    media_type: String,
+    data: String,
+) -> Result<(), String> {
+    db.lock()
+        .map_err(|e| e.to_string())?
+        .save_chat_image(&id, media_type, &data)
 }
 
 #[tauri::command]
@@ -477,6 +487,25 @@ fn main() {
     };
     tauri::Builder::default()
         .manage(AgentRuns::default())
+        .on_window_event(|window, event| {
+            if !matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                return;
+            }
+            let runs = window.state::<AgentRuns>();
+            if let Ok(active) = runs.lock() {
+                for cancelled in active.values() {
+                    cancelled.store(true, Ordering::Relaxed);
+                }
+            }
+            // Give the CLI poller time to terminate the child process tree before
+            // the desktop runtime exits. The persisted checkpoint remains resumable.
+            for _ in 0..100 {
+                if runs.lock().map_or(true, |active| active.is_empty()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        })
         .setup(|app| {
             let path = app.path().app_data_dir()?;
             app.manage(Arc::new(language_tools::Tools::new(
@@ -511,6 +540,7 @@ fn main() {
             workflow::finish_git_flow,
             workflow::snapshot_task_changes,
             workflow::commit_task_changes,
+            workflow::run_auto_tests,
             ask,
             cancel_ask,
             save_chat_image,

@@ -2,6 +2,7 @@ import {useLayoutEffect, useRef, useState, type DragEvent, type ReactNode} from 
 import {ArrowLeft, Check, ChevronDown, ChevronRight, Circle, CircleDot, GitBranch, GitFork, Trash2, Inbox, Link2, ListTree, LoaderCircle, MessageSquare, Pause, Pencil, Play, Plus, Settings2} from 'lucide-react'
 import {label, openTask, thread, type Request, type SoloChat, type Task, type Thread} from '../domain/workflow.ts'
 import {openTaskSession} from '../domain/sessionEditor.ts'
+import {inbox,visit} from '../domain/taskRuns.ts'
 import {flowOf} from '../domain/requestFlow.ts'
 import {nodeReached} from '../domain/flowDefinition.ts'
 import {movePlanTask, planChildrenByParent, removePlanTask} from '../domain/planTree.ts'
@@ -71,7 +72,9 @@ function useTaskMenu(rename: Rename) {
 
 function threadStatus(channel: Thread, running: LiveJob[], paused = false) {
   if (running.some(job => job.channel === channel)) return '运行中'
+  if (channel.hold) return channel.hold
   if (paused) return '已暂停'
+  if (channel.queue?.length) return '排队中'
   return channel.draft.trim() ? '草稿' : ''
 }
 
@@ -205,7 +208,7 @@ function PlanTree({request, index, current, statuses, rename}: {request: Request
 }
 
 function RequestTree({request, index, statuses, rename}: {request: Request, index: number, statuses: Map<Task, string>, rename: Rename}) {
-  const {w, r, t, edit, running} = useApp()
+  const {w, r, t, edit, running,enqueuePlan} = useApp()
   const {menu} = useSidebarMenu()
   const active = w.chat < 0 && request === r
   const open = !request.folded
@@ -226,6 +229,7 @@ function RequestTree({request, index, statuses, rename}: {request: Request, inde
   return <section className="request sidebar-request">
     <div className="sidebar-request-header" {...menu(request.title, row => [
       {label: '工作空间配置', icon: Settings2, run: () => showProjects(row)},
+      request.tasks.some(item=>item.kind==='开发') && {label:'按依赖执行',icon:Play,run:()=>enqueuePlan(request)},
       !planning && {label: paused ? '恢复需求' : '暂停需求', icon: paused ? Play : Pause, run: togglePause},
       !planning && {label: '重命名需求', icon: Pencil, run: () => rename(request)}
     ])}>
@@ -281,13 +285,18 @@ function SidebarStatus({pending}: {pending: number}) {
 }
 
 export function Navigation() {
-  const {w, edit, modal, jobs, running} = useApp()
+  const {w, edit, modal, jobs, running,showChanges} = useApp()
   const [renaming, rename] = useState<NamedItem>()
   const {menu, copy} = useSidebarMenu()
   const taskMenu = useTaskMenu(rename)
   const openInbox = !w.hideInbox
-  const statuses = new Map(jobs.rows.map(({r, t}) => [t, threadStatus(t.talk, running, r.paused)]))
-  const pending = jobs.pending.filter(job => job.status === '待确认')
+  const statuses = new Map(jobs.rows.map(({r,t,status}) => [t,
+    t.talk.active?'运行中':status==='等待依赖'?status:threadStatus(t.talk,running,r.paused)||(status==='可执行'?t.phase:status)]))
+  const pending=inbox(w)
+  function openItem(item:typeof pending[number]){
+    edit(()=>visit(w,item))
+    showChanges(item.task&&['待反馈','变更待核对','待审查'].includes(item.reason)&&item.task.kind!=='设计'?item.task:undefined)
+  }
   const toggleInbox = () => edit(() => {w.hideInbox = openInbox})
   const toggleChats = () => edit(() => {w.hideChats = !w.hideChats})
   const addChat = () => edit(() => {
@@ -338,13 +347,15 @@ export function Navigation() {
       <button id="workspace-inbox-toggle" className="line sectionTitle" aria-expanded={openInbox} aria-controls={openInbox ? 'workspace-inbox-items' : undefined}
         onClick={toggleInbox} {...menu('收件箱', () => [
           {label: openInbox ? '收起收件箱' : '展开收件箱', icon: openInbox ? ChevronRight : ChevronDown, run: toggleInbox},
-          pending.length > 0 && {label: '打开首个待办', icon: Inbox, run: () => edit(() => openTaskSession(w, pending[0].index, pending[0].t))}
+          pending.length > 0 && {label: '打开首个待办', icon: Inbox, run: () => openItem(pending[0])}
         ])}>
         <Arrow open={openInbox}/><span>收件箱</span><small className={pending.length ? 'amber' : ''}>{pending.length}</small>
       </button>
       {openInbox && <div id="workspace-inbox-items" className="pending">
-        {pending.map(({index, t: task, r: request, status}) => <button className="todo" key={index + '-' + task.id} title={request.title + ' · ' + label(task)} {...taskMenu(index, task)}
-          onClick={() => edit(() => openTaskSession(w, index, task))}><span className="row"><span>{label(task)}</span><small className="amber">{status}</small></span><small>{request.title}</small></button>)}
+        {pending.map((item,index) => <button className="todo" key={index} title={[item.request?.title,item.title,item.reason].filter(Boolean).join(' · ')}
+          {...(item.task?taskMenu(w.requests.indexOf(item.request!),item.task):{})}
+          onClick={()=>openItem(item)}><span className="row"><span>{item.title}</span><small className="amber">{item.reason}</small></span>
+          <small>{item.request?.title||'独立会话'}</small></button>)}
         {!pending.length && <p className="muted">暂无待处理事项</p>}
       </div>}
     </section>

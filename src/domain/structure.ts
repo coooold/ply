@@ -3,6 +3,7 @@ import {javascriptLanguage,jsxLanguage,typescriptLanguage,tsxLanguage} from '@co
 import {phpLanguage} from '@codemirror/lang-php'
 import {pythonLanguage} from '@codemirror/lang-python'
 import {rustLanguage} from '@codemirror/lang-rust'
+import {lineSymbol} from './symbols.ts'
 
 export type StructureSymbol={name:string,kind:string,container?:string,line:number,character:number}
 
@@ -418,6 +419,17 @@ export function extractSymbols(path:string,text:string):StructureSymbol[]{
   const add:Add=(name,kind,offset,container)=>entries.push(container?{name,kind,offset,container}:{name,kind,offset})
   if(Object.hasOwn(parsers,language))parseStructure(language,text,add)
   else if(language==='java'||language==='proto')fallbackStructure(language,text,add)
+  else if(/^(vue|svelte|swift|kt|kts|cs|cpp|cxx|h|hpp|scala|rb|lua|dart)$/.test(language)){
+    // Preserve lightweight offline navigation for source formats without a local syntax tree.
+    const kinds:Record<string,string>={class:'类',interface:'接口',enum:'枚举',struct:'结构体',type:'类型',
+      trait:'特征',namespace:'命名空间',const:'常量',let:'变量',var:'变量'}
+    return text.split(/\r\n?|\n/).flatMap((row,i)=>{
+      const symbol=lineSymbol(row)
+      if(!symbol)return []
+      const keyword=row.slice(0,symbol.character).trimEnd().split(/\s+/).at(-1)!
+      return [{...symbol,kind:kinds[keyword]??'函数',line:i+1}]
+    })
+  }
   const newlines=/\r\n?|\n/g
   let line=1
   let start=0

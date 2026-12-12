@@ -10,7 +10,7 @@ import {newRequestInput} from '../domain/conversation.ts'
 import {defaultsFor} from './sessionActions'
 import {useApp} from './context'
 import {Attachments,readAttachment} from './ChatAttachments'
-import {editAttachments} from './useChatAttachments'
+import {chatChannel,editAttachments} from './useChatAttachments'
 import {RunControls} from './RunControls'
 import './chat.css'
 
@@ -21,7 +21,7 @@ export function Chat(){
   const flow=!solo&&r.activeNode?r.flow:undefined
   const node=flow?.definition.nodes.find(n=>n.id===r.activeNode)
   const current=flow?.definition.nodes.find(n=>n.id===flow.current)
-  const channel=solo??(node?flow!.sessions[node.id]:t.talk)
+  const channel=chatChannel(app)!
   const box=useRef<HTMLTextAreaElement>(null)
   const upload=useRef<HTMLInputElement>(null)
   const [reading,read]=useState(0)
@@ -79,7 +79,7 @@ export function Chat(){
     <ChatDirectory/>
     <RunControls channel={channel}/>
     <ChatLog channel={channel} run={active?.run} node={!!node} insert={insert}/>
-    <div className="compose">
+    <div className="compose" aria-busy={reading>0}>
       <Attachments items={channel.attachments} remove={id=>edit(()=>{
         channel.attachments=channel.attachments?.filter(item=>item.id!==id)
       })}/>

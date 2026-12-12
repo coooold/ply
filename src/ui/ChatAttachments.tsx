@@ -45,9 +45,11 @@ export function Attachments({items,remove}:{items?:readonly ChatAttachment[],rem
   return <ul className="chat-attachments" aria-label={remove?'待发送的上下文':'消息上下文'}>
     {items.map(item=>{
       const label=attachmentLabel(item)
+      const lines=item.kind==='selection'?item.lines:undefined
+      const range=lines&&(lines[0]===lines[1]?String(lines[0]):lines.join('–'))
       return <li key={item.id} className="chat-attachment" title={label}>
         {item.kind==='image'?<Thumbnail image={item}/>:item.kind==='selection'?<FileCode2 aria-hidden="true"/>:<FileText aria-hidden="true"/>}
-        <span>{item.name}{item.kind==='selection'&&item.lines?' · '+item.lines.join('–').replace(/^(\d+)–\1$/,'$1')+' 行':''}</span>
+        <span>{item.name}{range&&' · '+range+' 行'}</span>
         {remove&&<button type="button" aria-label={'移除 '+label} title={'移除 '+label} onClick={()=>remove(item.id)}><X aria-hidden="true"/></button>}
       </li>
     })}

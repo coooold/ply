@@ -1,9 +1,10 @@
 import {readdirSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
+import {join} from 'node:path'
 
 // Top-level .mjs files are executable tests. Shared helpers belong in subdirectories.
-export function browserSuites() {
-  return readdirSync('tests').filter(name =>
+export function browserSuites(cwd='.') {
+  return readdirSync(join(cwd,'tests')).filter(name =>
     name.endsWith('.mjs') && !name.endsWith('.test.mjs') && name !== 'desktop-fixture.mjs'
   ).map(name => name.slice(0,-4)).sort()
 }

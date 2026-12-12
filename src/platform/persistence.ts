@@ -1,4 +1,4 @@
-import type {Workspace, Source} from '../domain/workflow.ts'
+import type {ChatUsage, Workspace, Source} from '../domain/workflow.ts'
 import type {Agent,AgentOptions} from '../domain/agents.ts'
 import type {ImageAttachment} from '../domain/chatAttachments.ts'
 import type {PstackStage} from '../domain/pstack.ts'
@@ -20,6 +20,7 @@ export type SessionDirectories={cwd?:string,related?:string[]}
 type AskOptions=Partial<Pick<AgentOptions,'effort'|'fast'>> & {sessionId?:string,pstack?:PstackStage,images?:readonly ImageAttachment[]}
 export type AgentEvent=
   | {type:'session',id:string}
+  | {type:'usage',usage:ChatUsage}
   | {id:string,title:string,detail?:string,status:'running'|'done'|'failed'}
   | {type:'text',text:string}
 type LiveAsk={runId:string,onEvent:(event:AgentEvent)=>void}

@@ -25,9 +25,13 @@
   gap: 5px;
   margin-bottom: 14px;
 }
+.chat-question-content {
+  max-width: calc(100% - 55px);
+  min-width: 0;
+}
 .session-chat .messages .chat-question .bubble {
   margin-left: 0 !important;
-  max-width: calc(100% - 55px);
+  max-width: 100%;
 }
 
 .session-chat .messages .chat-markdown {

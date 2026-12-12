@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::{
     io::Read,
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -13,6 +13,18 @@ use std::{
 pub struct Report {
     pub passed: bool,
     pub output: String,
+}
+
+pub(crate) struct Execution {
+    pub status: ExitStatus,
+    pub stdout: String,
+    stderr: String,
+}
+
+impl Execution {
+    pub fn output(&self) -> String {
+        format!("{}\n{}\n{}", self.status, self.stdout, self.stderr)
+    }
 }
 
 fn capture(mut reader: impl Read + Send + 'static) -> mpsc::Receiver<String> {
@@ -48,7 +60,37 @@ pub fn run(root: &Path, runner: &str) -> Result<Report, String> {
         "cargo" => return Err("根目录缺少 Cargo.toml".into()),
         _ => return Err("不支持此测试框架".into()),
     };
-    let mut cmd = Command::new(program);
+    let execution = execute(root, Command::new(program).args(args))?;
+    let ran = match runner {
+        "node" => execution.stdout.lines().any(|l| {
+            l.trim()
+                .strip_prefix("# pass ")
+                .is_some_and(|n| n.parse::<u64>().unwrap_or(0) > 0)
+        }),
+        _ => cargo_has_passing_cases(&execution.stdout),
+    };
+    let passed = execution.status.success() && ran;
+    let output = execution.output();
+    Ok(Report {
+        passed,
+        output: if !ran && execution.status.success() {
+            format!("未检测到实际通过的测试用例。\n{output}")
+        } else {
+            output
+        },
+    })
+}
+
+pub(crate) fn cargo_has_passing_cases(stdout: &str) -> bool {
+    stdout.lines().any(|l| {
+        l.trim()
+            .strip_prefix("test result: ok. ")
+            .and_then(|s| s.split_whitespace().next())
+            .is_some_and(|n| n.parse::<u64>().unwrap_or(0) > 0)
+    })
+}
+
+pub(crate) fn execute(root: &Path, cmd: &mut Command) -> Result<Execution, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -60,13 +102,17 @@ pub fn run(root: &Path, runner: &str) -> Result<Report, String> {
         cmd.process_group(0);
     }
     let mut child = cmd
-        .args(args)
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("请检查 {program} 安装和 PATH。{e}"))?;
+        .map_err(|e| {
+            format!(
+                "请检查 {} 安装和 PATH。{e}",
+                cmd.get_program().to_string_lossy()
+            )
+        })?;
     let out = capture(child.stdout.take().unwrap());
     let err = capture(child.stderr.take().unwrap());
     let start = Instant::now();
@@ -97,30 +143,10 @@ pub fn run(root: &Path, runner: &str) -> Result<Report, String> {
         rx.recv_timeout(Duration::from_secs(2))
             .map_err(|_| "测试输出读取超时")
     };
-    let stdout = read(out)?;
-    let stderr = read(err)?;
-    let output = format!("{status}\n{stdout}\n{stderr}");
-    let ran = match runner {
-        "node" => stdout.lines().any(|l| {
-            l.trim()
-                .strip_prefix("# pass ")
-                .is_some_and(|n| n.parse::<u64>().unwrap_or(0) > 0)
-        }),
-        _ => stdout.lines().any(|l| {
-            l.trim()
-                .strip_prefix("test result: ok. ")
-                .and_then(|s| s.split_whitespace().next())
-                .is_some_and(|n| n.parse::<u64>().unwrap_or(0) > 0)
-        }),
-    };
-    let passed = status.success() && ran;
-    Ok(Report {
-        passed,
-        output: if !ran && status.success() {
-            format!("未检测到实际通过的测试用例。\n{output}")
-        } else {
-            output
-        },
+    Ok(Execution {
+        status,
+        stdout: read(out)?,
+        stderr: read(err)?,
     })
 }
 

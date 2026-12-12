@@ -77,7 +77,14 @@ export function recoverRuns(w:Workspace){
     if(!question?.trace||question.trace.outcome!=='done'){
       channel.hold='中断'
       channel.interrupted=active
-      if(question&&!question.trace)question.trace={agent:active.turn.options.agent,steps:[],duration:0,outcome:'stopped'}
+      if(question&&!question.trace){
+        const steps=active.steps?.map(step=>step.status==='running'?{...step,status:'unknown' as const}:step)??[]
+        const rounds=active.rounds?.map(round=>round.outcome?round:{...round,outcome:'stopped' as const})
+        const duration=Math.max(0,...steps.map(step=>step.finishedAt??step.startedAt??0),
+          ...rounds?.map(round=>round.finishedAt??round.startedAt)??[])
+        question.trace={agent:active.turn.options.agent,model:active.turn.options.model,steps,rounds,
+          startedAt:active.started,partial:active.partial,duration,outcome:'stopped'}
+      }
     }
     delete channel.active
     changed=true
@@ -90,19 +97,21 @@ export function inbox(w:Workspace){
     const {request:r,task:t,channel}=item
     if(channel.active)return []
     const status=t?state(r!,t):''
-    const reason=channel.hold?('执行'+channel.hold):
+    const reason=t&&r?.tasks[0]===t&&r.planError?'方案生成异常':
+      channel.hold?('执行'+channel.hold):
+      channel.awaitingReply?'待回复':
       ['人工接管','待确认','待验收'].includes(status)?status:
       t&&status==='可执行'&&t.phase==='审查'?'待审查':
       t&&status==='可执行'&&t.phase==='测试'?(t.run?.rev===t.rev&&!t.run.passed?'测试失败':'待测试'):
-      t?.changeComments?.some(c=>!c.resolved&&!c.sentAt)?'待反馈':
-      t?.changesError?'变更待核对':''
+      t?.changeComments?.some(c=>c.version===t.rev&&!c.resolved&&!c.sentAt)?'待反馈':
+      t?.changesError?'变更待核对':
+      t&&channel.queue?.length&&t.scopedProject&&blocked(item).startsWith('等待关联')?'项目待关联':''
     return reason?[{...item,reason}]:[]
   })
 }
 
 export function markChanged(r:Request,t:Task){
   invalidate(r,t)
-  delete t.result
 }
 
 const key=({root,path}:FileChange)=>JSON.stringify([root,path])

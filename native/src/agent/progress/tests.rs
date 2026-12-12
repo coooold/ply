@@ -13,6 +13,17 @@ fn process_events(agent: &str, lines: &[Value]) -> (TurnStream, Vec<Value>) {
 }
 
 #[test]
+fn provider_thread_ids_are_exposed_as_session_events() {
+    for (agent, event) in [
+        ("Codex", json!({"type":"thread.started","thread_id":"run-a"})),
+        ("Claude", json!({"type":"system","subtype":"init","session_id":"run-a"})),
+    ] {
+        let (_, events) = process_events(agent, &[event]);
+        assert_eq!(events, [json!({"type":"session","id":"run-a"})]);
+    }
+}
+
+#[test]
 fn codex_uses_public_items_and_tracks_failed_commands() {
     let (result, events) = process_events(
         "Codex",

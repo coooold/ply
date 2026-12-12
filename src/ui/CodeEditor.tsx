@@ -24,7 +24,6 @@ import {tags} from '@lezer/highlight'
 import type {Settings} from '../domain/workflow.ts'
 import {preserveLineEndings,sourceText} from './editorLineEndings'
 import {useChatAttachments} from './useChatAttachments'
-import {useApp} from './context'
 import './code-editor.css'
 
 export type CodeActions={jump:(target:Position)=>void,position:()=>Position,definition:()=>void,complete:()=>void}
@@ -120,8 +119,7 @@ const status=showPanel.of(view=>{
 
 export function CodeEditor(input:Props){
   const {path,root,scope,text,writable,settings}=input
-  const {documentPath}=useApp()
-  const {channel,add}=useChatAttachments()
+  const {channel,add,documentPath}=useChatAttachments()
   const host=useRef<HTMLDivElement>(null)
   const editor=useRef<{view:EditorView;actions:CodeActions;replace:(text:string)=>void}>(null)
   const current=useRef(input)

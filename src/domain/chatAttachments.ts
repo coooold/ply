@@ -49,7 +49,7 @@ export function prepareContext(prompt:string,attachments:readonly ChatAttachment
   return {
     prompt:text.length?[
       prompt||'请查看附加的上下文。',
-      '附加上下文（图片按列出的顺序提供）：\n'+JSON.stringify(text)
+      (images.length?'附加上下文（图片按列出的顺序提供）':'附加上下文')+'\n'+JSON.stringify(text)
     ].join('\n\n'):prompt,
     images
   }

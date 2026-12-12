@@ -4,7 +4,7 @@ import {readFileSync,existsSync,readdirSync,statSync,copyFileSync,mkdirSync} fro
 import {join,basename,relative,sep} from 'node:path'
 
 const hash = bytes=>createHash('sha256').update(bytes).digest('hex')
-const git = (...args)=>execFileSync('git',args,{encoding:'utf8',maxBuffer:16*1024*1024})
+const git = (cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',maxBuffer:16*1024*1024})
 
 // A Windows drive prefix is parsed by Tauri as a URL scheme and opens a
 // directory listing in WebView2. Both smoke and release must embed the files.
@@ -12,12 +12,12 @@ export function tauriFrontend(dist) {
   return relative('src-tauri',dist).split(sep).join('/')
 }
 
-export function sourceSnapshot() {
-  const commit=git('rev-parse','HEAD').trim()
-  const files=git('ls-files','-z','--cached','--others','--exclude-standard')
+export function sourceSnapshot(cwd=process.cwd()) {
+  const commit=git(cwd,'rev-parse','HEAD').trim()
+  const files=git(cwd,'ls-files','-z','--cached','--others','--exclude-standard')
     .split('\0').filter(Boolean).sort()
-  const manifest=files.filter(file=>existsSync(file)).map(file=>[file,hash(readFileSync(file))])
-  return {commit,sha256:hash(JSON.stringify(manifest)),changes:git('status','--porcelain=v1','-uall').trimEnd().split('\n').filter(Boolean)}
+  const manifest=files.filter(file=>existsSync(join(cwd,file))).map(file=>[file,hash(readFileSync(join(cwd,file)))])
+  return {commit,sha256:hash(JSON.stringify(manifest)),changes:git(cwd,'status','--porcelain=v1','-uall').trimEnd().split('\n').filter(Boolean)}
 }
 
 export function frontendSnapshot(dist) {
@@ -26,6 +26,11 @@ export function frontendSnapshot(dist) {
     if (!entries.some(([name])=>name===file)) throw Error('前端构建缺少 '+file)
   }
   return hash(JSON.stringify(entries))
+}
+
+export function bundleSnapshot(path) {
+  const bytes=readFileSync(path)
+  return {file:basename(path),bytes:bytes.length,sha256:hash(bytes)}
 }
 
 export function collectBundles(output,target,platform=process.platform) {
@@ -37,6 +42,6 @@ export function collectBundles(output,target,platform=process.platform) {
   return files.map(file=>{
     const path=join(output,platform==='win32'?'Ply2.exe':basename(file))
     copyFileSync(file,path)
-    return {file:basename(path),bytes:statSync(path).size,sha256:hash(readFileSync(path))}
+    return bundleSnapshot(path)
   })
 }

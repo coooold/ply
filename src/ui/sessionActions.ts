@@ -3,6 +3,7 @@ import {defaultAgentOptions,supportsFast,type Agent} from '../domain/agents.ts'
 import {flowOf,nodeCapability,parseFlowReply,selectNode} from '../domain/requestFlow.ts'
 import {continuationPrompt} from '../domain/sessionPrompt.ts'
 import {prepareContext} from '../domain/chatAttachments.ts'
+import {executionContext} from '../domain/chatContext.ts'
 import {nodeStage,taskStage} from '../domain/pstack.ts'
 import {label,type ChatMessage,type QueuedTurn,type Request,type Thread,type Checkpoint} from '../domain/workflow.ts'
 import {attributeChanges,planCandidates,readyTurns,runScope,type Target} from '../domain/taskRuns.ts'
@@ -63,12 +64,14 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
     edit(()=>{
       const queue=channel.queue??=[]
       queue.unshift({...saved.turn,id:crypto.randomUUID(),at:Date.now(),resume:true})
+      if(channel.draft===saved.turn.text)channel.draft=''
       delete channel.hold
     })
   }
-  async function send(channel:Thread,automatic?:string,retryIndex?:number){
+  async function send(channel:Thread,automatic?:string,retryIndex?:number,execute=false){
     const text=(automatic??channel.draft).trim()
     const turn=turnFor(channel,text,automatic!==undefined,retryIndex)
+    if(execute)turn.execute=true
     if(!text&&!turn.attachments?.length)return false
     return edit(()=>{
       const queue=channel.queue??=[]
@@ -98,13 +101,13 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
     const scope=JSON.stringify(roots)
     const saved=turn.resume?channel.interrupted:undefined
     const prior=channel.nativeSession
-    const continuing=prior?.scope===scope&&prior.agent===agent&&(retryOf===undefined||turn.resume)
+    const continuing=(agent==='Codex'||roots.length>0)&&prior?.scope===scope&&prior.agent===agent&&(retryOf===undefined||turn.resume)
     const pstack=id?nodeStage(id):task?taskStage(task):undefined
     const question:ChatMessage={from:'我',text:input,attachments,retryOf:saved?.index??retryOf}
     const checkpoint:Checkpoint={turn,index:channel.messages.length,started:Date.now(),scope}
     const run=new ChatRun(question,agent,nativeId=>{
       if(channel.active===checkpoint)edit(()=>{channel.nativeSession={id:nativeId,agent,scope}})
-    })
+    },tuning.model)
     const history=channel.messages.slice(0,saved?.index??retryOf)
     const context=prepareContext(input.replace(/^@(Codex|Claude)\s+/i,''),attachments)
     const previous=saved&&channel.messages[saved.index]?.trace
@@ -121,10 +124,26 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
       channel.queue!.shift()
       if(!continuing)delete channel.nativeSession
       delete channel.interrupted
+      delete channel.awaitingReply
       channel.active=checkpoint
       channel.messages.push(question)
     }))return
     setRunning(prev=>[...prev,{channel,agent,run,roots}])
+    // The native process can disappear without a final event if the window closes.
+    let timer:ReturnType<typeof setTimeout>|undefined
+    function saveProgress(){
+      if(timer!==undefined)clearTimeout(timer)
+      timer=undefined
+      if(channel.active!==checkpoint||question.trace)return
+      checkpoint.steps=run.actions.map(step=>({...step}))
+      checkpoint.rounds=run.rounds.map(round=>({...round}))
+      checkpoint.partial=run.text.slice(-4000)
+      edit(()=>{})
+    }
+    const unsubscribe=run.subscribe(()=>{
+      if(timer===undefined)timer=setTimeout(saveProgress,1200)
+    })
+    window.addEventListener('pagehide',saveProgress)
     const capture=async()=> (await Promise.all(roots.map(snapshot))).flat()
     let finished=false
     async function collect(){
@@ -158,8 +177,12 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
           const dependencies=task.deps.map(dep=>request.tasks.find(t=>t.id===dep)!).map(t=>({
             task:label(t),version:t.rev,result:t.result?.slice(-1500),evidence:t.evidence
           }))
-          const details={需求:request.title,任务:label(task),项目:runScope(target).map(p=>p.name),版本:task.rev,前置成果:dependencies}
-          message=withRequestPlanPaths(request,JSON.stringify(details)+'\n'+message)
+          const needsPlanText=task.scopedProject&&request.primaryRoot!==roots[0]
+          const plans=needsPlanText?request.tasks.filter(t=>t.kind==='设计').flatMap(t=>t.files.map(f=>f.text)):undefined
+          question.context=executionContext(request,task,needsPlanText)
+          const details={需求:request.title,任务:label(task),项目:runScope(target).map(p=>p.name),版本:task.rev,前置成果:dependencies,方案:plans}
+          message=JSON.stringify(details)+'\n'+message
+          if(!needsPlanText)message=withRequestPlanPaths(request,message)
         }
         const answer=await invoke(message)
         const changed=await collect()
@@ -178,6 +201,8 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
       for(;;){
         if(request.paused)throw Error('需求已暂停')
         const capability=nodeCapability(request,id)
+        question.context=[...new Map([...(question.context??[]),...executionContext(request,id)]
+          .map(reference=>[JSON.stringify(reference),reference])).values()]
         const answer=await invoke(capability.prompt(inputWithHistory,outputs))
         const {message,calls}=parseFlowReply(answer)
         const receipts:string[]=[]
@@ -198,6 +223,7 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
               outputs.push(output)
             }
             const advanced=results.at(-1)?.name==='advance_node'
+            if(!advanced&&message&&!calls.length&&flowOf(request).current===id)channel.awaitingReply=message
             const summary=flowOf(request).results[id]
             if(advanced&&summary!==message)channel.messages.push({from:agent,text:summary})
             followUp=results.length>0&&!advanced&&(results.some(x=>x.query)||!message)
@@ -231,11 +257,15 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
       edit(()=>{
         run.finish(run.stopping?'stopped':'failed')
         if(!run.stopping){
+          if(String(error).includes('原生会话不可用'))delete channel.nativeSession
           channel.messages.push({from:'系统',text:String(error)})
           if(!turn.automatic&&!channel.draft&&!channel.attachments?.length&&!attachments?.length)channel.draft=input
         }
       })
     }finally{
+      unsubscribe()
+      window.removeEventListener('pagehide',saveProgress)
+      clearTimeout(timer)
       edit(()=>{
         if(question.trace?.outcome!=='done'){
           channel.hold=run.stopping?'已停止':'失败'
