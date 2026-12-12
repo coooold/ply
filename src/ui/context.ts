@@ -13,7 +13,7 @@ export type Controller=ReturnType<typeof sessionEditor>&{
   initialBrief:string,
   showNode:(request:Request,id:string)=>void,
   openNode:(request:Request,id:string)=>void,
-  send:(channel:Thread,automatic?:string)=>Promise<boolean>,
+  send:(channel:Thread,automatic?:string,retryIndex?:number,execute?:boolean)=>Promise<boolean>,
   enqueuePlan:(request:Request)=>void,
   resume:(channel:Thread)=>void,
   showChanges:(task?:Task)=>void,

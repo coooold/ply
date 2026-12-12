@@ -36,7 +36,7 @@ export type TaskChangeComment={id:string,version:number,root:string,path:string,
 export type TaskChangeCommit={root:string,hash:string,paths:string[],message:string,at:string}
 export type ChatMessage = {attachments?:ChatAttachment[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number}
 export type Thread = {
-  queue?:QueuedTurn[], active?:Checkpoint, interrupted?:Checkpoint, hold?:'失败'|'中断'|'已停止',
+  awaitingReply?:string, queue?:QueuedTurn[], active?:Checkpoint, interrupted?:Checkpoint, hold?:'失败'|'中断'|'已停止',
   nativeSession?:{id:string,agent:Agent,scope:string}, attachments?:ChatAttachment[],
   editor?:EditorState,pending?:{id:number,rev:number,type:'discard'|'release',draft?:string,scope?:string},agent:Agent, model?:string, composer?:AgentOptions, draft:string, messages:ChatMessage[]}
 export type TestRun = {rev:number,at:string,runner:string,passed:boolean,output:string}

@@ -1,0 +1,15 @@
+.chat.session-chat:has(.run-controls){grid-template-rows:35px 30px auto minmax(0,1fr) auto}
+.run-controls{min-width:0;max-height:27vh;overflow:auto;background:var(--panel)}
+.run-controls:empty{height:0}
+.run-controls .run-row{display:flex;align-items:center;gap:6px;min-height:32px;padding:3px 10px;flex-wrap:wrap;border-bottom:1px solid var(--line);font-size:11px}
+.run-row>span{min-width:56px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.run-row button{display:inline-flex;align-items:center;gap:4px;padding:3px 6px;border-radius:4px;font-size:11px}
+.run-row button[aria-pressed=true],.run-row button:hover{background:var(--select);color:var(--blue)}
+.run-row button svg{width:13px;height:13px}
+.run-row .input{min-width:70px;flex:1}
+.run-controls pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.run-controls details{padding:6px 12px}
+.queued-turn{color:var(--dim)}
+.sidebar-inbox .pending{overflow-y:auto}
+.sidebar-inbox .todo .row>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sidebar-inbox .todo small{flex:none}
