@@ -184,18 +184,21 @@ npm run package
 
 Windows 下双击 `artifacts/Ply2.exe` 即可运行，无需安装 Ply2。运行环境需要 Microsoft Edge WebView2 Runtime。可在「设置 → 常规」查看当前主工作目录。
 
-桌面命令使用 npm 锁定的 Tauri CLI 2。macOS 下输出 `src-tauri/target/release/bundle/dmg/`。项目包含可手动触发的 GitHub Actions 双平台构建工作流，不自动发布，不含签名证书或公证配置。前端、独立 Rust 库和桌面壳各有锁文件。
+桌面命令使用 npm 锁定的 Tauri CLI 2。macOS 下输出 `src-tauri/target/release/bundle/dmg/`。前端、独立 Rust 库和桌面壳各有锁文件。GitHub Actions 在推送和 PR 时自动检查，主分支、版本标签及手动触发会执行双平台交付。产物未配置签名、公证或自动发布。
 
 ## 验证
 
+开发 Ply2 自身可从[架构导航](ARCHITECTURE.md)定位代码和测试。首次安装依赖后运行以下命令。
+
 ```sh
-npm test
-cargo test --locked --manifest-path native/Cargo.toml
-npm run build
-cargo test --locked --manifest-path src-tauri/Cargo.toml
 npx playwright install chromium
-npm run test:ui
+npm run doctor
+npm run check
+npm run verify -- changed
+npm run scenario -- save-conflict
 ```
+
+`npm run verify:all` 执行全量回归。`npm run deliver` 额外验证故障样本并把已测前端打入桌面包，产物、报告和 SHA-256 位于 `artifacts/<运行编号>/`。Windows 本地交付会启动真实窗口。查看[交付指南](docs/delivery.md)、[独立开发实例](docs/isolated.md)和[七项研发评测](benchmarks/README.md)。
 
 界面检查覆盖 980 × 620 至 1680 × 1050 的五种窗口尺寸。桌面 IPC 契约测试使用替身检查目录选择、保存顺序、读写范围和外部回复隔离。日常测试不会调用在线模型。
 

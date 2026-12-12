@@ -8,6 +8,21 @@
 - 开发时使用 `gpt-6.3-astra`，推理强度 `medium`，作为主 Agent。
 - 每次开发启动 3–10 个子 Agent 并行加速，子 Agent 使用 `gpt-6.2-sol`，推理强度 `medium`。根据任务拆分和环境并发上限安排；若模型或并发额度不可用，应说明实际限制。
 
+## 研发导航
+
+先确认用户行为和验收条件，再定位入口、状态权威和验证范围。本文件的产品原则是目标规范，各产品页记录当前实现。
+
+| 改动范围 | 从这里开始 | 验证入口 |
+| --- | --- | --- |
+| 创建需求、方案、节点、任务、收件箱 | [需求与任务](docs/product/requirements.md) | `npm run verify -- requirements` |
+| 文件、标签、编辑、搜索、Diff | [编辑器](docs/product/editor.md) | `npm run verify -- editor` |
+| 项目、会话隔离、Git、重启 | [工作区](docs/product/workspace.md) | `npm run verify -- workspace` |
+| 状态、持久化、桌面命令 | [架构索引](ARCHITECTURE.md) | `npm run verify -- native` 覆盖 Rust 与 Tauri |
+
+- 首次进入工作树运行 `npm run doctor`。修改后用 `npm run check` 验类型和单测，用 `npm run verify -- changed` 按改动选测。`npm run verify -- smoke` 运行关键浏览器回归，`npm run verify -- scenarios` 运行全部可复现场景。
+- 用 `npm run scenario -- save-conflict` 复现编辑器保存冲突，追加 `--hold` 可保留浏览器窗口。全量验证用 `npm run verify:all`，安装包交付用 `npm run deliver`。报告及使用方法见[交付指南](docs/delivery.md)。
+- 并行开发和原生手验使用[隔离实例](docs/isolated.md)。交付及诊断参考[本库交付技能](.agents/skills/ply2-delivery/SKILL.md)。对比 Agent 开发结果使用[研发评测](benchmarks/README.md)。
+
 ## 设计理念
 
 Ply2 是面向多项目并行开发的桌面工作台。用户在需求页安排工作，在任务对应的 IDE 中检查或接管实现，在收件箱处理需要自己决定的事项。

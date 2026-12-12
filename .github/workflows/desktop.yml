@@ -1,10 +1,37 @@
-name: Desktop bundles
+name: Desktop verification and delivery
 on:
+  pull_request:
+  push:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  NPM_CONFIG_REPLACE_REGISTRY_HOST: always
 jobs:
+  smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npx playwright install chromium
+      - run: npm run verify -- smoke
+      - run: cargo test --manifest-path native/Cargo.toml --locked
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: smoke-evidence
+          include-hidden-files: true
+          path: |
+            .cache/runs/
+            !.cache/runs/*/dist/**
   build:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
+    needs: smoke
     strategy:
       fail-fast: false
       matrix:
@@ -18,15 +45,18 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
-      - run: npm test
-      - run: cargo test --manifest-path native/Cargo.toml --locked
-      - run: npm run build
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
       - run: npx playwright install chromium
-      - run: npm run test:ui
-      - run: npm run package
+      - run: npm run deliver
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-${{ matrix.os }}
+          include-hidden-files: true
+          path: |
+            .cache/runs/
+            !.cache/runs/*/dist/**
       - uses: actions/upload-artifact@v4
         with:
           name: Ply2-${{ matrix.os }}
           if-no-files-found: error
-          path: ${{ runner.os == 'Windows' && 'artifacts/Ply2.exe' || 'src-tauri/target/release/bundle/dmg/*.dmg' }}
+          path: artifacts/*/

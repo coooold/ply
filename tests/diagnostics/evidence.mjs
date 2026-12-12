@@ -12,10 +12,13 @@ function observeBridge() {
     const core = value?.core
     if (!core?.invoke) return value
     let current
-    const wrapped = new WeakSet()
+    const originals = new WeakMap()
     function install(fn) {
-      if (wrapped.has(fn)) { current=fn; return }
+      // Tests often install a new handler and delegate back to the old one.
+      // Only trace the outermost call, even when a handler is later restored.
+      fn=originals.get(fn)??fn
       current = function(method,args) {
+        if (current!==wrapper) return fn.call(this,method,args)
         const id = crypto.randomUUID()
         const start = performance.now()
         const finish = (status,detail) => {
@@ -30,7 +33,8 @@ function observeBridge() {
           return result
         } catch(error) { finish('error',String(error)); throw error }
       }
-      wrapped.add(current)
+      const wrapper=current
+      originals.set(current,fn)
     }
     install(core.invoke)
     Object.defineProperty(core,'invoke',{get:()=>current,set:install,configurable:true})
@@ -55,7 +59,7 @@ async function observe(page,dir) {
     const state=await page.evaluate(()=>{
       const read=key=>JSON.parse(sessionStorage.getItem(key))
       const key='ply2.test.workspace'
-      return {url:location.href,workspace:read(key),files:read(key+'.projectFiles'),
+      return {url:location.href,workspace:read(key)??read('workspace'),files:read(key+'.projectFiles'),
         revision:read(key+'.revision'),focus:document.activeElement?.getAttribute('aria-label'),
         notices:[...document.querySelectorAll('[role=status],[role=alert]')].map(el=>el.textContent)}
     })

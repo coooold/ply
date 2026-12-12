@@ -13,7 +13,7 @@ const reports = join(root, 'artifacts', 'benchmarks')
 const runNode = promisify(execFile)
 const application = ['src', 'index.html', 'package.json', 'package-lock.json', 'tsconfig.json']
 const harness = ['tests', 'scripts', 'skills', 'benchmarks']
-const checkout = [...application, ...harness, 'native', 'src-tauri', 'AGENTS.md', 'README.md']
+const checkout = [...application, ...harness, 'native', 'src-tauri', '.agents', 'docs', '.gitignore', 'AGENTS.md', 'ARCHITECTURE.md', 'README.md']
 const skip = new Set(['.git', '.cache', 'dist', 'target', 'node_modules', 'artifacts', 'gen'])
 const stamp = () => new Date().toISOString()
 
@@ -145,6 +145,14 @@ async function prepare(id, {model, from}) {
     await copyEntries(baseline, workspace, checkout)
     await linkDependencies(workspace)
     await writeFile(join(workspace, 'TASK.md'), '# ' + task.title + '\n\n' + task.request + '\n')
+    // This is a disposable copy. Establish a baseline for normal changed-file
+    // checks without touching the developer's index or their repository.
+    const git = (...args)=>runNode('git',args,{cwd:workspace})
+    await git('init','-q','-b','main','--template=')
+    await git('config','core.autocrlf','false')
+    await git('add','--',...checkout,'TASK.md')
+    await git('-c','user.name=Ply2 benchmark','-c','user.email=benchmark@example.invalid',
+      'commit','--no-gpg-sign','-qm','Coding benchmark starting point')
     const record = {
       id: basename(directory), task: id, model: model?.trim() || null, startedAt: stamp(),
       initial: baseline, workspace, hashes, acceptances: [],

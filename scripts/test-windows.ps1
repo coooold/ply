@@ -9,12 +9,14 @@ $relativeDir = ".cache/isolated/$identifier"
 $dir = New-Item -ItemType Directory -Path (Join-Path $PWD $relativeDir) -Force
 $config = Join-Path $dir.FullName 'tauri.test.json'
 $exe = Join-Path $dir.FullName 'isolated.exe'
+$build = if ($env:PLY2_DIST) {
+    @{ beforeBuildCommand = $null; frontendDist = $env:PLY2_DIST }
+} else {
+    @{ beforeBuildCommand = "npm run build -- --outdir $relativeDir/dist"; frontendDist = "../$relativeDir/dist" }
+}
 @{
     identifier = $identifier
-    build = @{
-        beforeBuildCommand = "npm run build -- --outdir $relativeDir/dist"
-        frontendDist = "../$relativeDir/dist"
-    }
+    build = $build
 } | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
 $previousTarget = $env:CARGO_TARGET_DIR
 $target = Join-Path $PWD '.cache/isolated/smoke-target'
