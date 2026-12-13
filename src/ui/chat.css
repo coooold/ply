@@ -1,5 +1,8 @@
 .chat.session-chat {
-  grid-template-rows: 35px 30px auto minmax(0, 1fr) auto;
+  --chat-gutter: 12px;
+  --chat-head-height: 35px;
+  position: relative;
+  grid-template-rows: var(--chat-head-height) 30px auto minmax(0, 1fr) auto;
   border-inline: 0;
   caret-color: var(--blue);
 }
@@ -7,11 +10,11 @@
 main.chat-only > .session-chat {
   --chat-gutter: max(12px, calc((100% - 760px) / 2));
   grid-column: 2 / -1;
-  grid-template-rows: 35px auto minmax(0, 1fr) auto;
+  grid-template-rows: var(--chat-head-height) auto minmax(0, 1fr) auto;
   border-right: 0;
 }
 
-main.chat-only :is(.chatHead, .messages, .chat-insights) {
+main.chat-only .messages {
   padding-inline: var(--chat-gutter);
 }
 
@@ -19,21 +22,42 @@ main.chat-only .compose {
   margin-inline: var(--chat-gutter);
 }
 
-.chat-insights {padding: 0 10px; border-bottom: 1px solid var(--line); font-size: 12px}
-.chat-insights summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 24px;
-  width: fit-content;
-  cursor: pointer;
+.chat-insights-anchor {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.chat-insights-toggle {
+  width: 26px;
+  height: 26px;
+  padding: 0;
   color: var(--dim);
 }
-.chat-insights summary:hover {color: var(--blue)}
-.chat-insights summary svg {width: 12px; height: 12px}
-.chat-insights[open] summary svg:last-child {transform: rotate(180deg)}
-.chat-insights-body {max-height: min(225px, 30vh); overflow: auto; overscroll-behavior: contain}
-.chat-insights-body section {padding: 7px 0; border-top: 1px solid var(--line)}
+
+.chat-insights-toggle[aria-expanded=true] {
+  background: var(--select);
+  color: var(--blue);
+}
+
+.chat-insights {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: calc(var(--chat-head-height) + 4px);
+  inset-inline-end: var(--chat-gutter);
+  width: min(360px, calc(100% - var(--chat-gutter) - var(--chat-gutter)));
+  max-height: min(420px, calc(100% - var(--chat-head-height) - 16px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-inline: 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  box-shadow: 0 8px 20px #0006;
+  overflow-wrap: anywhere;
+}
+
+.chat-insights-body > section {padding: 7px 0}
+.chat-insights-body > section + section {border-top: 1px solid var(--line)}
 .chat-insights-body p {margin: 4px 0 0}
 .chat-agent-usage {margin-top: 3px}
 .chat-usage {display: flex; flex-wrap: wrap; gap: 3px 10px; font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums}
@@ -45,12 +69,12 @@ main.chat-only .compose {
 .chat-execution small {color: var(--dim); font-variant-numeric: tabular-nums}
 
 .session-chat .chatHead {
-  padding-inline: 12px;
+  padding-inline: var(--chat-gutter);
   border: 0;
   gap: 6px;
 }
 
-.session-chat .chatHead b {
+.session-chat .chatHead > b {
   font-weight: 600;
 }
 
@@ -140,6 +164,10 @@ main.chat-only .compose {
   text-overflow: ellipsis;
 }
 .session-chat .node-current {
+  display: block;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11px;
   flex: none;
 }

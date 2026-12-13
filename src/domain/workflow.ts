@@ -8,15 +8,16 @@ import {planFiles} from './planFiles.ts'
 import {revealPlanTask} from './planTree.ts'
 export type {Agent} from './agents.ts'
 export type Mode = 'local'
+export type EditorTheme = 'dark' | 'light'
 export type Settings = {
   workspace:string, compact:boolean, stage:boolean, planner:Agent, plannerModel:string,
   chat:Agent, font:number, tabs:number, wrap:boolean,
-  numbers:boolean, send:'enter'|'mod', text:number
+  numbers:boolean, editorTheme:EditorTheme, send:'enter'|'mod', text:number
 }
 export const defaults=():Settings=>({
   workspace:'本地工作区',compact:false,stage:true,
   planner:'Codex',plannerModel:defaultCodexModel,chat:'Codex',
-  font:13,tabs:4,wrap:false,numbers:true,send:'enter',text:14
+  font:13,tabs:4,wrap:false,numbers:true,editorTheme:'dark',send:'enter',text:14
 })
 export type Phase = '设计' | '开发' | '审查' | '测试' | '验收' | '已验收'
 export type DocumentPath = {name:string,root?:string,path:string}
@@ -31,6 +32,7 @@ export type ChatRound = {startedAt:number,finishedAt?:number,outcome?:'done'|'fa
 export type ChatTrace = {agent:Agent,model?:string,steps:ChatStep[],rounds?:ChatRound[],startedAt?:number,duration:number,outcome:'done'|'failed'|'stopped',partial?:string}
 export type ChatContextReference = {kind:'方案'|'上游成果'|'项目知识'|'接口约定',label:string,path?:string,version?:number}
 export type QueuedTurn = {
+  publishOnly?:boolean
   deferredNode?:{snapshot:string,answer:string}
   id:string, at:number, text:string, options:AgentOptions, attachments?:ChatAttachment[],
   retryOf?:number, automatic?:boolean, execute?:boolean, resume?:boolean, quality?:QualityStep
@@ -39,7 +41,7 @@ export type Checkpoint = {turn:QueuedTurn,index:number,started:number,scope:stri
 export type TaskChange=FileChange & {base:string,baseVersion?:string,commit?:string}
 export type TaskChangeComment={id:string,version:number,root:string,path:string,side:'old'|'new',line:number,code:string,text:string,sentAt?:string,resolved?:boolean}
 export type TaskChangeCommit={root:string,hash:string,paths:string[],message:string,at:string}
-export type ChatMessage = {quality?:QualityStep['kind'],attachments?:ChatAttachment[],context?:ChatContextReference[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number,suggestedProjects?:SavedProject[]}
+export type ChatMessage = {planning?:boolean,quality?:QualityStep['kind'],attachments?:ChatAttachment[],context?:ChatContextReference[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number,suggestedProjects?:SavedProject[]}
 export type Thread = {
   deliveryScheduled?:boolean
   awaitingReply?:string, queue?:QueuedTurn[], active?:Checkpoint, interrupted?:Checkpoint, hold?:'失败'|'中断'|'已停止',
@@ -54,6 +56,7 @@ export type Task = {
   root?:string, copyFrom?:string, planningEvents?:PlanningEvent[]
   run?:TestRun, legacyManualAcceptance?:number
   parentId?:number
+  description?:string, acceptanceCriteria?:string[]
   id:number, name:string, project:string, deps:number[], kind:'设计'|'开发'|'测试',
   phase:Phase, rev:number, files:Source[], view:number|'diff'|'test', tabs:number[],
   draft?:string[], talk:Thread, review?:number, test?:number, accepted?:number,
@@ -91,6 +94,7 @@ export type SavedProject = {name:string,root:string,folder?:boolean}
 export type ChatProject = {name:string,root?:string}
 export type SoloChat = Thread & {title:string, projects?:ChatProject[]}
 export type Workspace = {
+  panelWidths?:{sidebar?:number,chat?:number}
   knowledge?:Record<string,string>
   editor?:EditorState
   projects?:SavedProject[]
@@ -135,7 +139,7 @@ export function request(title:string,project:string,settings=defaults(),goal='',
 export function incomplete(t:Task,content=t.files.map(f=>f.text)){
   return t.kind==='设计'&&content.some(s=>!s.trim()||/^\s*待补充\s*$/m.test(s)||/^## .+\n\s*(?:## |$)/m.test(s))
 }
-export const checks=(t:Task)=>t.checks??['文件内容完整','符合需求预期','回归验证通过']
+export const checks=(t:Task)=>t.acceptanceCriteria??t.checks??['文件内容完整','符合需求预期','回归验证通过']
 export function get(r:Request,id:number){
   const t=r.tasks.find(x=>x.id===id)
   if(!t)throw Error('找不到任务 T'+id)

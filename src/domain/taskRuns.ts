@@ -51,7 +51,12 @@ export function readyTurns(w:Workspace,running:Running[]){
     if(job.roots)claim(job.roots)
     else{
       const owner=w.requests.find(r=>r.talk===job.channel)
-      if(owner)claim(requestScope(owner).flatMap(p=>p.root?[p.root]:[]))
+      if(owner){
+        claim(requestScope(owner).flatMap(p=>p.root?[p.root]:[]))
+        const first=owner.flow?.definition.nodes[0]?.id
+        const planning=first&&owner.flow?.sessions[first]
+        if(planning)busy.add(planning)
+      }
     }
   }
   for(const item of all)if(item.channel.active||item.task?.draft||busy.has(item.channel))claim(rootsOf(item))
@@ -98,7 +103,7 @@ export function inbox(w:Workspace){
     if(channel.active)return []
     const status=t?state(r!,t):''
     const reason=t&&r?.gitFlow?.mergeError&&r.tasks.find(x=>x.kind==='开发')===t?'合并待处理':
-      t&&r?.tasks[0]===t&&r.planError?'方案生成异常':
+      t&&r?.tasks[0]===t&&r.planError?(r.needsPlan?'方案生成异常':'方案同步失败'):
       channel.hold?('执行'+channel.hold):
       channel.awaitingReply?'待回复':
       t?.changesError?'变更待核对':

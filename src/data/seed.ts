@@ -3,7 +3,12 @@ import {planningHistory} from '../domain/planning.ts'
 import {createFlow, nodeReached, upgradePlanningDefinition} from '../domain/flowDefinition.ts'
 
 export function upgrade(workspace: Workspace) {
-  workspace.settings = {...defaults(), ...workspace.settings}
+  const defaultSettings = defaults()
+  workspace.settings = {...defaultSettings, ...workspace.settings}
+  const {editorTheme} = workspace.settings
+  if (editorTheme !== 'dark' && editorTheme !== 'light') {
+    workspace.settings.editorTheme = defaultSettings.editorTheme
+  }
   delete (workspace.settings as {width?:number}).width
   const legacy: Workspace & {queue?: string[]} = workspace
   delete legacy.queue

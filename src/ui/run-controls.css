@@ -8,4 +8,8 @@
 .run-row .input{min-width:70px;flex:1}
 .run-controls pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .run-controls details{padding:6px 12px}
+.run-controls .task-scope{border-bottom:1px solid var(--line);font-size:11px;overflow-wrap:anywhere}
+.task-scope summary{cursor:pointer}
+.task-scope p,.task-scope ul{margin:4px 0 0;white-space:pre-wrap;user-select:text}
+.task-scope ul{padding-inline-start:24px}
 .queued-turn{color:var(--dim)}

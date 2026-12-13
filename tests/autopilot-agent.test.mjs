@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { ask } from '../scripts/autopilot/agent.mjs'
+import { channel,publishDesign } from '../scripts/autopilot/channel.mjs'
 
 const schema = {
   type: 'object',
@@ -18,14 +18,13 @@ const fs = require('node:fs')
 const args = process.argv.slice(2)
 const arg = name => args[args.indexOf(name) + 1]
 const prompt = fs.readFileSync(0, 'utf8')
-console.log(JSON.stringify({ args, prompt, cwd: process.cwd() }))
-console.error('fake CLI diagnostic')
-if (prompt === 'failure') process.exit(6)
-if (prompt === 'wait') {
-  setInterval(() => {}, 1000)
-} else {
-  fs.writeFileSync(arg('--output-last-message'), prompt === 'invalid' ? '[]' : '{"ok":true}')
+if (prompt.includes('channel-test')) {
+  for (const type of ['item.started','item.completed']) console.log(JSON.stringify({type,item:{
+    id:'cmd',type:'command_execution',command:'node fixture',exit_code:type==='item.completed'?7:null,
+    status:type==='item.completed'?'failed':'in_progress'
+  }}))
 }
+fs.writeFileSync(arg('--output-last-message'), '{"ok":true}')
 `
 
 async function fixture(t) {
@@ -51,57 +50,33 @@ async function fixture(t) {
   return { cwd, role: '独立审查', dir: join(root, 'evidence'), prompt: '需求 & %\n第二行', schema }
 }
 
-test('passes instructions on stdin and retains the structured response and logs', async t => {
-  const options = await fixture(t)
-  assert.deepEqual(await ask(options), { ok: true })
-  const record = name => readFile(join(options.dir, name), 'utf8')
-  assert.equal(await record('prompt.md'), options.prompt)
-  assert.deepEqual(JSON.parse(await record('schema.json')), schema)
-  assert.deepEqual(JSON.parse(await record('reply.json')), { ok: true })
-  assert.match(await record('stderr.log'), /fake CLI diagnostic/)
-  const event = JSON.parse(await record('stdout.jsonl'))
-  assert.equal(event.prompt, options.prompt)
-  assert.equal(await realpath(event.cwd), await realpath(options.cwd))
-  assert.deepEqual(event.args, [
-    'exec', '-C', options.cwd, '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="medium"',
-    '--output-schema', join(options.dir, 'schema.json'),
-    '--output-last-message', join(options.dir, 'reply.json'), '--json', '-',
-  ])
-})
-
-test('reports nonzero exits and invalid structured replies with evidence', async t => {
-  const options = await fixture(t)
-  const dir = join(options.dir, 'failed')
-  await assert.rejects(ask({ ...options, dir, prompt: 'failure' }), error => {
-    return error.message.includes(dir) && /已退出（6）/.test(error.message)
-  })
-  assert.match(await readFile(join(dir, 'stderr.log'), 'utf8'), /fake CLI diagnostic/)
-  await assert.rejects(ask({ ...options, dir: join(options.dir, 'invalid'), prompt: 'invalid' }), /必须为 JSON 对象/)
-})
-
-test('cancels an active call and preserves the original cancellation reason', async t => {
-  const options = await fixture(t)
-  const controller = new AbortController()
-  const reason = new Error('停止审查')
-  const rejected = assert.rejects(
-    ask({ ...options, prompt: 'wait', signal: controller.signal, timeoutMs: 5_000 }),
-    error => error === reason,
-  )
-  const log = join(options.dir, 'stdout.jsonl')
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const contents = await readFile(log, 'utf8').catch(error => {
-      if (error.code === 'ENOENT') return ''
-      throw error
-    })
-    if (contents) break
-    await delay(20)
-  }
-  controller.abort(reason)
-  await rejected
-  assert.match(await readFile(log, 'utf8'), /"prompt":"wait"/)
-})
-
-test('terminates calls that exceed their timeout', async t => {
-  const options = await fixture(t)
-  await assert.rejects(ask({ ...options, prompt: 'wait', timeoutMs: 150 }), /执行超时（150 ms）/)
+test('project Chat preserves command failure independently of a successful provider reply',async t=>{
+  const options=await fixture(t)
+  const root=dirname(options.cwd)
+  const job={root,state:{id:'ab01234567',request:'拖宽分栏'}}
+  const chat=channel(job,options.cwd,options.dir,'product','channel-test')
+  const answer=chat.reply(await ask({...options,prompt:chat.body,onAction:chat.onAction}))
+  const folder=join(root,'.ply2/auto',job.state.id)
+  assert.deepEqual(answer,{ok:true})
+  await assert.rejects(readFile(join(folder,'product.json')),{code:'ENOENT'})
+  publishDesign(job,'product',{result:answer})
+  assert.deepEqual(JSON.parse(await readFile(join(folder,'product.json'),'utf8')),answer)
+  assert.match(await readFile(join(options.cwd,'.ply2/auto',job.state.id,'evidence/input.md'),'utf8'),/拖宽分栏\nchannel-test/)
+  const lines=(await readFile(join(folder,'chat.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line))
+  assert.deepEqual(lines.map(x=>x.type),['start','item.started','item.completed','reply'])
+  assert.equal(lines[2].content.exit,7)
+  assert.equal(lines[2].content.status,'failed')
+  assert.deepEqual(JSON.parse(await readFile(join(root,lines[3].content.file),'utf8')),answer)
+  const next=channel(job,options.cwd,join(root,'second'),'technical','继续')
+  assert.ok(next.body.includes('.ply2/auto/'+job.state.id+'/product.json'))
+  assert.deepEqual(JSON.parse(await readFile(join(options.cwd,'.ply2/auto',job.state.id,'product.json'),'utf8')),answer)
+  job.state.done={product:{result:answer}}
+  publishDesign(job,'plan',{result:{tasks:['old']}})
+  const review=channel(job,options.cwd,join(root,'third'),'review','重新拆解')
+  assert.doesNotMatch(review.body,/plan\.json/)
+  await assert.rejects(readFile(join(options.cwd,'.ply2/auto',job.state.id,'plan.json')),{code:'ENOENT'})
+  job.state.done.plan={result:{criteria:['拖动时即时更新']}}
+  channel(job,options.cwd,join(root,'fourth'),'review','接续')
+  assert.deepEqual(JSON.parse(await readFile(join(options.cwd,'.ply2/auto',job.state.id,'plan.json'),'utf8')),
+    job.state.done.plan.result)
 })

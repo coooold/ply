@@ -1,6 +1,7 @@
-import {requestPlanFile,requestPlanPath,requestPlanReferences} from '../domain/planFiles.ts'
+import {requestHandoffPath,requestPlanFile,requestPlanPath,requestPlanReferences} from '../domain/planFiles.ts'
 import {done,type Request,type Task,type TaskChange} from '../domain/workflow.ts'
 import type {FileChange} from '../platform/taskChanges.ts'
+import {handoffText} from './agentHandoff.ts'
 
 type RecordedChange={task:Task,file:TaskChange}
 
@@ -36,6 +37,7 @@ export function deliverySelection(request:Request,root:string,branch:string,head
     pending.set(file.path,records)
   }
   const sources=new Map<Task,string[]>()
+  const handoff=requestHandoffPath(request)
   const selected=files.map(file=>{
     const {path}=file
     if(file.root!==root||file.branch!==branch||file.head!==head)throw Error(`${path} 的 Git 分支或版本已变化，请核对需求分支。`)
@@ -43,6 +45,8 @@ export function deliverySelection(request:Request,root:string,branch:string,head
     const plan=plans.get(path)
     if(plan&&file.status!=='deleted'&&!file.binary&&file.after===plan.source.text){
       sources.set(plan.task,[...sources.get(plan.task)??[],path])
+    }else if(handoff?.root===root&&handoff.path===path&&file.status!=='deleted'&&!file.binary&&file.after===handoffText(request)){
+      return {file,records:[]}
     }else if(!records)throw Error(`${path} 不属于当前需求的已验收变更，请先处理该文件。`)
     if(records&&!acceptedChanges(file,records))throw Error(`${path} 包含与已验收版本不一致的改动，请核对任务变更。`)
     pending.delete(path)

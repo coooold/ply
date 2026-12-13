@@ -2,8 +2,9 @@ import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {randomUUID} from 'node:crypto'
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,renameSync,unlinkSync,openSync,closeSync,appendFileSync} from 'node:fs'
-import {join} from 'node:path'
+import {dirname,join} from 'node:path'
 import {stopProcessTree} from './agent.mjs'
+import {publishDesign} from './channel.mjs'
 
 const stamp=()=>new Date().toISOString()
 const json=path=>JSON.parse(readFileSync(path,'utf8'))
@@ -23,9 +24,10 @@ export function readJob(root,id) {
 }
 
 export function jobStatus(root,id){
-  const {request,status,stage,rounds,error,output,updated}=readJob(root,id)
+  const {request,status,stage,rounds,error,output,updated,done}=readJob(root,id)
   const dir=jobPath(root,id)
-  const result={id,request,status,stage,rounds:rounds.length,error,output,updated,dir}
+  const result={id,request,status,stage,completed:Object.keys(done),rounds:rounds.length,error,output,updated,dir}
+  if(status==='interrupted'||status==='blocked') result.resume='npm run auto -- --resume '+id
   const history=join(dir,'history.jsonl')
   if(status!=='running'||!existsSync(history)) return result
   for(const row of readFileSync(history,'utf8').trimEnd().split('\n').reverse()){
@@ -92,7 +94,7 @@ export function openJob(root,{id,request,signal}) {
     state.stage=name
     save()
     event(name)
-    const result=await run()
+    const result=publishDesign({root,state},name,await run())
     state.done[name]=result
     save()
     event(name,'完成')
@@ -134,4 +136,11 @@ export async function command(job,cwd,label,args,{timeout=45*60*1000,env={}}={})
     clearTimeout(timer)
     job.signal?.removeEventListener('abort',cancel)
   }
+}
+
+export async function install(job,cwd){
+  const npm=process.env.npm_execpath || join(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js')
+  const result=await command(job,cwd,'install',[npm,'ci','--prefer-offline','--no-audit','--no-fund'])
+  if(!result.ok) throw Error('安装锁定依赖失败 '+result.output)
+  return result
 }

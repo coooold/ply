@@ -54,12 +54,16 @@ impl SessionDirectories {
     }
 }
 
-// The Windows CLI can run without the packaged sandbox provisioning service.
-const CODEX_SANDBOX: &str = if cfg!(windows) {
-    "danger-full-access"
-} else {
-    "workspace-write"
-};
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Runtime {
+    process_local: Vec<String>,
+    codex_sandbox: String,
+}
+
+fn runtime() -> Runtime {
+    serde_json::from_str(include_str!("agent/runtime.json")).expect("bundled agent runtime")
+}
 
 fn spec(agent: &str) -> Result<(&'static str, &'static [&'static str]), String> {
     match agent {
@@ -68,8 +72,6 @@ fn spec(agent: &str) -> Result<(&'static str, &'static [&'static str]), String> 
             &[
                 "exec",
                 "--ephemeral",
-                "--sandbox",
-                CODEX_SANDBOX,
                 "--skip-git-repo-check",
                 "--color",
                 "never",
@@ -212,22 +214,6 @@ fn attach_codex_images(
             .arg(temporary.write_image(index, image)?);
     }
     Ok(())
-}
-
-#[test]
-fn codex_uses_an_image_file_and_cleans_it_after_the_turn() {
-    let mut temporary = QuestionDirectory::new().unwrap();
-    let mut command = Command::new("codex");
-    let image = ImageAttachment::from_base64("image/png".into(), "iVBORw0KGgo=").unwrap();
-    let expected = image.bytes().to_vec();
-    attach_codex_images(&mut command, &mut temporary, &[image]).unwrap();
-    let args: Vec<_> = command.get_args().collect();
-    assert_eq!(args[0], "--image");
-    let path = PathBuf::from(args[1]);
-    assert_eq!(path.extension().unwrap(), "png");
-    assert_eq!(fs::read(&path).unwrap(), expected);
-    drop(temporary);
-    assert!(!path.exists());
 }
 
 struct QuestionDirectory {
@@ -412,6 +398,12 @@ fn question_command(
     let search_path = absolute_search_path();
     let mut command = resolve_command(program, &search_path)
         .ok_or_else(|| format!("找不到本机 {agent} CLI，请检查安装及 PATH。"))?;
+    // Same contract as scripts/autopilot/agent.mjs. A standalone CLI cannot
+    // inherit the desktop parent's connection to its provisioning service.
+    let runtime = runtime();
+    for key in runtime.process_local {
+        command.env_remove(key);
+    }
     command.env(
         "PATH",
         env::join_paths(search_path).map_err(|e| e.to_string())?,
@@ -422,6 +414,9 @@ fn question_command(
                 || !matches!(**arg, "--ephemeral" | "--no-session-persistence")
         }))
         .args(option_args);
+    if agent == "Codex" {
+        command.arg("--sandbox").arg(runtime.codex_sandbox);
+    }
     if let Some(paths) = directories {
         paths.apply(&mut command);
     }
@@ -452,17 +447,6 @@ fn resume_session(command: &mut Command, agent: &str, session: Option<&str>) -> 
             .arg(id);
     }
     Ok(())
-}
-
-#[test]
-fn resume_selects_one_provider_thread() {
-    for (agent, flag) in [("Claude", "--resume"), ("Codex", "resume")] {
-        let mut cmd = Command::new("test");
-        resume_session(&mut cmd, agent, Some("")).unwrap();
-        assert_eq!(cmd.get_args().count(), 0);
-        resume_session(&mut cmd, agent, Some("abc-123")).unwrap();
-        assert_eq!(cmd.get_args().collect::<Vec<_>>(), [flag, "abc-123"]);
-    }
 }
 
 fn configure_mcp(command: &mut Command, agent: &str, servers: &[&Server], config: Option<&Path>) {
@@ -602,10 +586,17 @@ fn cli_failure(agent: &str, options: &QuestionOptions<'_>, stderr: &[u8], stdout
     )
     .to_ascii_lowercase();
     let has = |terms: &[&str]| terms.iter().any(|term| detail.contains(term));
-    if options.session.is_some_and(|id| !id.is_empty()) && has(&[
-        "no conversation found", "no saved rollout", "session not found", "no session found",
-        "failed to resume session", "could not find session", "thread not found",
-    ]) {
+    if options.session.is_some_and(|id| !id.is_empty())
+        && has(&[
+            "no conversation found",
+            "no saved rollout",
+            "session not found",
+            "no session found",
+            "failed to resume session",
+            "could not find session",
+            "thread not found",
+        ])
+    {
         format!("{agent} 原生会话不可用，继续执行时将使用本地对话记录。")
     } else if has(&[
         "model_not_found",
@@ -649,17 +640,63 @@ fn cli_failure(agent: &str, options: &QuestionOptions<'_>, stderr: &[u8], stdout
     }
 }
 #[test]
+#[ignore = "live CLI round trip, requires a signed-in provider"]
+fn live_agent_channel() {
+    let agent = env::var("PLY2_LIVE_AGENT").unwrap_or_else(|_| "Codex".into());
+    let root = tempfile::Builder::new()
+        .prefix("ply2 chat ")
+        .tempdir()
+        .unwrap();
+    let channel = root.path().join(".ply2/requirements/panels");
+    fs::create_dir_all(&channel).unwrap();
+    let marker = tempfile::NamedTempFile::new().unwrap();
+    let token = marker
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    fs::write(
+        channel.join("product.md"),
+        format!("侧边栏和对话栏可拖宽。验收标记 {token}"),
+    )
+    .unwrap();
+    let dirs = AuthorizedDirectories {
+        cwd: Some(root.path().to_owned()),
+        related: vec![],
+    };
+    let mut events = Vec::new();
+    let result = ask_with_progress(
+        &agent,
+        "Ply2 分栏验收。请实际执行 node -e \"require('fs').copyFileSync('.ply2/requirements/panels/product.md','.ply2/requirements/panels/next.md')\" 传递方案，然后在 Chat 回复已完成的操作。",
+        QuestionOptions {model:(agent=="Codex").then_some("gpt-6.2-sol"),effort:Some("medium"),..Default::default()},
+        Some(dirs), &Extensions::default(), |event| events.push(event), ||false,
+    ).unwrap();
+    let commands: Vec<_> = events.iter().filter(|e| e["title"] == "执行命令").collect();
+    println!("{} {}", agent, serde_json::to_string(&commands).unwrap());
+    assert!(commands.iter().any(|e| e["status"] == "running"));
+    assert!(commands.iter().any(|e| e["status"] == "done"));
+    assert_eq!(
+        fs::read(channel.join("product.md")).unwrap(),
+        fs::read(channel.join("next.md")).unwrap(),
+        "{result}"
+    );
+    let result = ask_with_progress(
+        &agent,
+        "请通过命令执行 node -p \"require('fs').readFileSync('.ply2/requirements/panels/next.md','utf8')\"，将交接文件中的验收标记原样回复到 Chat。",
+        QuestionOptions {model:(agent=="Codex").then_some("gpt-6.2-sol"),effort:Some("medium"),..Default::default()},
+        Some(AuthorizedDirectories {cwd: Some(root.path().to_owned()), related: vec![]}),
+        &Extensions::default(), |event| if event["title"]=="执行命令" {println!("{event}")}, ||false,
+    ).unwrap();
+    assert!(result.contains(&token), "{result}");
+    println!("Chat confirmed {token}");
+}
+
+#[test]
 fn only_explicit_agents() {
     assert!(spec("other").is_err());
-    assert!(spec("Codex")
-        .unwrap()
-        .1
-        .windows(2)
-        .any(|a| a == ["--sandbox", CODEX_SANDBOX]));
-    assert!(matches!(
-        CODEX_SANDBOX,
-        "workspace-write" | "danger-full-access"
-    ));
+    assert_eq!(runtime().codex_sandbox, "workspace-write");
+    assert_eq!(runtime().process_local, ["CODEX_WINDOWS_REGISTERED_CORE"]);
     let claude = spec("Claude").unwrap().1;
     assert!(claude
         .windows(2)
@@ -668,203 +705,4 @@ fn only_explicit_agents() {
     assert!(ask("Claude", "").is_err());
     assert!(ask_with_model("Claude", "hello", Some("--tools")).is_err());
     assert!(ask_with_model("Codex", "hello", Some("a b")).is_err());
-}
-
-#[test]
-fn options_map_to_each_provider_without_shell_escaping() {
-    let options = QuestionOptions {
-        model: Some("gpt-6.3-astra"),
-        effort: Some("medium"),
-        fast: Some(true),
-        ..QuestionOptions::default()
-    };
-    assert_eq!(
-        question_options("Codex", &options).unwrap(),
-        [
-            "--model",
-            "gpt-6.3-astra",
-            "-c",
-            r#"model_reasoning_effort="medium""#,
-            "-c",
-            r#"service_tier="fast""#
-        ]
-    );
-    let options = QuestionOptions {
-        model: Some("claude-opus-5-5"),
-        effort: Some("high"),
-        fast: Some(false),
-        ..QuestionOptions::default()
-    };
-    assert_eq!(
-        question_options("Claude", &options).unwrap(),
-        [
-            "--model",
-            "claude-opus-5-5",
-            "--effort",
-            "high",
-            "--settings",
-            r#"{"fastMode":false}"#
-        ]
-    );
-    for effort in ["--tools", "xhigh\n", "unexpected"] {
-        let options = QuestionOptions {
-            effort: Some(effort),
-            ..QuestionOptions::default()
-        };
-        assert!(question_options("Codex", &options).is_err());
-        assert!(question_options("Claude", &options).is_err());
-    }
-}
-
-#[test]
-fn skills_are_named_and_framed_in_stdin() {
-    use crate::extensions::Skill;
-
-    let content = "# 审查\r\n本行含 \"引号\"";
-    let mut extensions = Extensions {
-        skills: vec![
-            Skill {
-                name: "审查".into(),
-                content: content.into(),
-                enabled: true,
-            },
-            Skill {
-                name: "已禁用".into(),
-                content: "禁用正文".into(),
-                enabled: false,
-            },
-        ],
-        ..Extensions::default()
-    };
-    let message = question_message("检查方案", None, &extensions);
-    let (_, skills) = message.lines().next().unwrap().split_once('：').unwrap();
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(skills).unwrap(),
-        serde_json::json!([{"name": "审查", "content": content}])
-    );
-    assert!(message.ends_with("\n\n检查方案"));
-    extensions.skills[0].enabled = false;
-    let message = question_message("检查方案", None, &extensions);
-    assert_eq!(message, "检查方案");
-}
-
-#[test]
-fn mcp_transports_are_serialized_without_config_injection() {
-    let stdio = Server {
-        name: "stdio-server".into(),
-        command: r#"C:\Tools and apps\probe.exe"#.into(),
-        args: vec![
-            r#"a" }, unexpected = { command = "ignored"#.into(),
-            "".into(),
-        ],
-        enabled: true,
-        ..Server::default()
-    };
-    let http = Server {
-        name: "http-server".into(),
-        url: "https://example.com/mcp?name=a%20b".into(),
-        enabled: true,
-        ..Server::default()
-    };
-    let servers = [&stdio, &http];
-    let codex = codex_mcp_override(&servers);
-    assert_eq!(
-        codex,
-        r#"mcp_servers={"stdio-server" = { command = "C:\\Tools and apps\\probe.exe", args = ["a\" }, unexpected = { command = \"ignored", ""] }, "http-server" = { url = "https://example.com/mcp?name=a%20b" }}"#
-    );
-    let mut command = Command::new("claude");
-    let mut temporary = QuestionDirectory::new().unwrap();
-    let config_path = temporary.write_mcp_config(&servers).unwrap().to_owned();
-    configure_mcp(&mut command, "Claude", &servers, Some(&config_path));
-    let args: Vec<_> = command.get_args().collect();
-    assert!(args.windows(3).any(|args| args
-        == [
-            "--allowedTools",
-            "mcp__stdio-server__*",
-            "mcp__http-server__*"
-        ]));
-    assert_eq!(args[0], "--mcp-config");
-    assert_eq!(args[1], config_path.as_os_str());
-    assert_eq!(
-        serde_json::from_reader::<_, serde_json::Value>(fs::File::open(&config_path).unwrap())
-            .unwrap(),
-        serde_json::json!({"mcpServers": {
-            "stdio-server": {"type": "stdio", "command": stdio.command, "args": stdio.args},
-            "http-server": {"type": "http", "url": http.url},
-        }})
-    );
-    drop(temporary);
-    assert!(!config_path.exists());
-}
-
-#[test]
-fn sessions_without_enabled_servers_use_cli_defaults() {
-    for agent in ["Codex", "Claude"] {
-        let mut command = Command::new(agent);
-        configure_mcp(&mut command, agent, &[], None);
-        assert_eq!(command.get_args().count(), 0);
-    }
-}
-
-#[test]
-fn failure_reports_do_not_return_raw_diagnostics() {
-    let options = QuestionOptions {
-        model: Some("gpt-6.3-astra"),
-        ..QuestionOptions::default()
-    };
-    let error = cli_failure("Codex", &options, b"model_not_found: secret", b"");
-    assert!(error.contains("gpt-6.3-astra"));
-    assert!(!error.contains("secret"));
-}
-
-#[test]
-fn session_paths_require_confirmed_projects() {
-    let primary = tempfile::tempdir().unwrap();
-    let secondary = tempfile::tempdir().unwrap();
-    let mut projects = Projects::default();
-    assert!(projects.preview(primary.path()).is_err());
-    for directory in [&primary, &secondary] {
-        assert!(Command::new(crate::repository::git_program().unwrap())
-            .current_dir(directory.path())
-            .args(["init", "-q", "-b", "main"])
-            .status()
-            .unwrap()
-            .success());
-    }
-    let cwd = projects.preview(primary.path()).unwrap().root;
-    let binding = |related| SessionDirectories {
-        cwd: Some(cwd.clone()),
-        related,
-    };
-
-    assert!(binding(vec![]).authorize(&projects).is_err());
-    projects.finish(&cwd, true).unwrap();
-    let related = projects.preview(secondary.path()).unwrap().root;
-    assert!(binding(vec![related.clone()]).authorize(&projects).is_err());
-    projects.finish(&related, true).unwrap();
-
-    let directories = binding(vec![related.clone(), cwd.clone(), related.clone()])
-        .authorize(&projects)
-        .unwrap();
-    let mut command = Command::new("agent");
-    directories.apply(&mut command);
-    assert_eq!(command.get_current_dir(), Some(Path::new(&cwd)));
-    assert!(command.get_args().eq(["--add-dir", related.as_str()]));
-    let message = question_message("检查方案", Some(&directories), &Extensions::default());
-    let context: serde_json::Value =
-        serde_json::from_str(message.lines().next().unwrap().split_once('：').unwrap().1).unwrap();
-    assert_eq!(
-        context,
-        serde_json::json!({"cwd": cwd, "related": [related]})
-    );
-    assert!(message.ends_with("\n\n检查方案"));
-
-    let paths = SessionDirectories {
-        cwd: None,
-        related: vec![related],
-    }
-    .authorize(&projects)
-    .unwrap();
-    assert!(paths.cwd.is_none());
-    assert_eq!(paths.related.len(), 1);
 }

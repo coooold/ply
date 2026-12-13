@@ -206,7 +206,9 @@ impl TurnStream {
         };
         let session = match (agent, event["type"].as_str()) {
             ("Codex", Some("thread.started")) => event["thread_id"].as_str(),
-            ("Claude", Some("system")) if event["subtype"] == "init" => event["session_id"].as_str(),
+            ("Claude", Some("system")) if event["subtype"] == "init" => {
+                event["session_id"].as_str()
+            }
             _ => None,
         };
         if let Some(id) = session {
@@ -305,7 +307,40 @@ impl TurnStream {
                     "done"
                 };
                 let label = match item["type"].as_str() {
-                    Some("command_execution") => ("执行命令", item["command"].as_str()),
+                    Some("command_execution") => {
+                        let command = item["command"]
+                            .as_str()
+                            .or_else(|| self.actions.get(id)?.get("detail")?.as_str())
+                            .unwrap_or_default();
+                        let display = command
+                            .split_once(" -Command ")
+                            .filter(|(prefix, _)| {
+                                prefix.ends_with("pwsh.exe\"")
+                                    || prefix.ends_with("powershell.exe\"")
+                            })
+                            .map_or(command, |(_, body)| body);
+                        let detail = if item["aggregated_output"].as_str().is_some_and(|s| {
+                            s.starts_with("Failed to create unified exec process:")
+                        }) {
+                            let cause = if item["aggregated_output"].as_str().is_some_and(|s| {
+                                s.contains("app runtime provisioning service is unavailable")
+                            }) {
+                                "命令未启动，应用运行环境服务不可用"
+                            } else {
+                                "命令未启动，无法创建执行进程"
+                            };
+                            match item["exit_code"].as_i64() {
+                                Some(code) => format!("{cause} · 退出码 {code} · {display}"),
+                                None => format!("{cause} · {display}"),
+                            }
+                        } else if let Some(code) = item["exit_code"].as_i64() {
+                            format!("退出码 {code} · {display}")
+                        } else {
+                            display.to_owned()
+                        };
+                        self.action(id, "执行命令", Some(&detail), status, progress);
+                        return;
+                    }
                     Some("file_change") => {
                         let paths = item["changes"]
                             .as_array()

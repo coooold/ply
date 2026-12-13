@@ -43,6 +43,10 @@ button:disabled{opacity:.58}
 .sample{border-radius:5px;background:#181a1f;padding-block:8px;margin-top:6px;overflow:auto}
 .sample div{padding-left:8px}
 .sample i{width:26px}
+.source.sample[data-editor-theme=light]{background:#f7f9fc;color:#242e3e;color-scheme:light}
+.source.sample[data-editor-theme=light] i{color:#4d5b6e;border-color:#bbc7d6}
+.source.sample[data-editor-theme=light] .purple{color:#673ab7}
+.source.sample[data-editor-theme=light] .green{color:#596476}
 .queue{max-height:58vh;overflow:auto;padding:9px}
 .queue .line{gap:20px;padding:8px 11px}
 .queue b{font-weight:400;font-size:11px;min-width:46px}

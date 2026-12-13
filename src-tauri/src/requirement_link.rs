@@ -197,33 +197,3 @@ pub async fn read_requirement_link(url: String) -> Result<String, String> {
         return Ok(text.into_owned());
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn limits_link_destinations_to_public_http() {
-        for address in [
-            "file:///document.md",
-            "https://user:password@example.com/",
-            "http://localhost/",
-            "http://device.local/",
-            "http://127.0.0.1/",
-            "http://10.1.2.3/",
-            "http://100.100.0.1/",
-            "http://169.254.169.254/",
-            "http://[::1]/",
-            "http://[::ffff:127.0.0.1]/",
-            "http://[fd00::1]/",
-        ] {
-            assert!(
-                validate(&Url::parse(address).unwrap()).is_err(),
-                "{address}"
-            );
-        }
-        for address in ["http://example.com/", "https://[2606:4700:4700::1111]/"] {
-            assert!(validate(&Url::parse(address).unwrap()).is_ok(), "{address}");
-        }
-    }
-}

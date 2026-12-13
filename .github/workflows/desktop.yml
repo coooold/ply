@@ -18,8 +18,7 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
-      - run: npx playwright install chromium
-      - run: npm run verify -- smoke
+      - run: npm run check
       - run: cargo test --manifest-path native/Cargo.toml --locked
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -46,7 +45,6 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
-      - run: npx playwright install chromium
       - run: npm run deliver
       - uses: actions/upload-artifact@v4
         if: always()

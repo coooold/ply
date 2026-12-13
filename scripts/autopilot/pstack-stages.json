@@ -1,0 +1,11 @@
+{
+  "initial": ["in-your-own-words", "principle-experience-first", "architect", "principle-test-behavior-not-implementation"],
+  "product": ["in-your-own-words", "principle-experience-first"],
+  "technical": ["architect", "principle-foundational-thinking"],
+  "plan": ["principle-sequence-verifiable-units", "principle-separate-before-serializing-shared-state"],
+  "develop": ["principle-model-the-domain", "principle-fix-root-causes", "tdd", "principle-prove-it-works"],
+  "review": ["interrogate", "blast-radius", "in-your-own-words", "unslop"],
+  "test": ["principle-test-behavior-not-implementation", "principle-prove-it-works"],
+  "accept": ["principle-prove-it-works"],
+  "archive": ["principle-prove-it-works"]
+}

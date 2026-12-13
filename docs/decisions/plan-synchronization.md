@@ -1,14 +1,26 @@
 # 方案同步
 
-当前实现允许通过编辑器、节点工具和项目恢复更新同一份产品或技术方案。关联主项目时，磁盘路径为 `.ply2/requirements/<需求 ID>/{product,technical}.md`。设计任务的 `Source` 保存当前方案及比较基线，`Task.rev` 记录任务版本。
+产品方案和技术方案由需求内的设计任务保存。各自的 `Source` 记录当前文本和比较基线，`Task.rev` 记录任务版本。关联主项目后，两份方案分别落在主项目的需求工作区 `.ply2/requirements/<需求 ID>/product.md` 和 `.ply2/requirements/<需求 ID>/technical.md`。路径以需求 ID 隔离同一项目中的多个需求。 [方案标识与路径](../../src/domain/planFiles.ts)
 
-## 决策
+## 写入与恢复
 
-- [planFiles.ts](../../src/domain/planFiles.ts) 解析方案身份及稳定目录。[planChanges.ts](../../src/domain/planChanges.ts) 同步任务和现有文档副本的文本与基线，并调用领域失效逻辑。同一文本重复提交保留原版本。
-- 入口仍持有各自的校验。编辑器检查草稿原文和失效范围，`write_plan` 检查节点、人工编辑及验收修订状态，恢复比较当前方案与磁盘读回的快照。
-- [planActions.ts](../../src/application/planActions.ts) 以需求为单位串行化保存与恢复，在异步项目读写前后重新检查作用域。节点的完整调用先在副本上预演，写盘成功且回复仍有效时才提交工作区和推进节点。失效后按已写入的版本尝试恢复旧文本，条件写入保护其间出现的其他磁盘改动。恢复失败会显式报告。
-- [planStorage.ts](../../src/platform/planStorage.ts) 和 [repository.rs](../../native/src/repository.rs) 保持磁盘协议，校验分支、HEAD 和预期文本。[持久化说明](../architecture/persistence.md)记录工作区快照的保存机制。
+| 入口 | 保存行为 |
+| --- | --- |
+| 生成初稿和关联主项目 | 初稿先进入工作区。关联主项目后同步至需求的稳定路径。恢复时读回磁盘快照，文件缺失时以工作区当前文本创建。 [方案生成](../../src/ui/usePlanning.ts) · [项目关联](../../src/ui/ProjectLinks.tsx) |
+| 编辑器保存 | 校验草稿原文、目标路径和受影响任务的编辑状态。影响已验收任务时先展示差异和受影响文件，确认后保存。发现方案文件已变化时保留编辑草稿。 [编辑器](../../src/ui/Editor.tsx) · [保存协调](../../src/application/planActions.ts) |
+| 节点工具 `write_plan` | 校验节点作用域、人工编辑状态和验收修订状态。先在工作区副本预演整条回复，再写入磁盘。回复仍有效时提交工作区状态，并应用同轮的节点推进。 [方案节点工具](../../src/domain/flowDeliverables.ts) · [节点会话](../../src/ui/sessionActions.ts) |
+
+保存、节点写入及磁盘恢复对同一需求串行执行。保存重新核对目标作用域和原文，原生命令据分支、HEAD 和预期文本校验写入。保存过程中发生冲突时，只在磁盘仍匹配本次写入的版本时回写旧文本。回写失败会显示错误。工作区快照由独立的持久化层保存。 [写入与回写](../../src/application/planActions.ts) · [磁盘协议](../../src/platform/planStorage.ts) · [原生命令](../../native/src/repository.rs) · [工作区持久化](../architecture/persistence.md)
+
+## 版本与影响
+
+磁盘同步或节点写入改变方案时，当前设计任务及已有文档别名同步文本与比较基线。未关联项目时，编辑器保存直接更新工作区方案文本。重复保存相同文本保留原版本。修订使受影响任务的审查、测试和验收失效。手动需求依实际任务依赖传播，自动交付的方案修订还会覆盖全部执行任务。已有任务验收因修订失效时，自动交付会在重新验收后再次评审和归档。 [方案更新](../../src/domain/planChanges.ts) · [版本与影响范围](../../src/domain/workflow.ts)
+
+有关联主项目时，每轮执行前核对分支及方案版本，从主项目重新读取两份 Markdown。即使开发任务只在其他项目运行，Agent 也会收到从主项目读取的正文和文档路径。未关联项目时沿用工作区中的方案。 [执行上下文](../../src/ui/sessionActions.ts)
+
+同目录的 `handoff.json` 保存需求流程、任务范围、依赖和当前版本的执行、审查、测试与验收记录。Ply2 根据已应用的流程操作更新文件，并在下一轮通过桌面接口从磁盘读回。Chat 中的步骤显示交接文件读写和错误。 [交接读写](../../src/application/agentHandoff.ts)
 
 ## 验证
 
-`npm run verify -- ui/parallel-plans` 覆盖相同项目下的需求隔离、人工和节点写入、失败后暂停与恢复、磁盘冲突及重载草稿。[领域测试](../../tests/flow-deliverables.test.mjs) 核对旧文档别名同步、版本失效、重复保存和防止覆盖分歧内容。
+- 领域测试覆盖旧文档别名、版本失效、重复保存和防止覆盖分歧内容。 [节点交付物测试](../../tests/flow-deliverables.test.mjs)
+- 方案隔离、外部磁盘冲突和草稿恢复的实际操作在[隔离桌面实例](../isolated.md)核对。

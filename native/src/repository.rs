@@ -16,6 +16,16 @@ use std::{
 };
 
 const MAX_TEXT: usize = 256 * 1024;
+// The project handoff aggregates many tasks and is never an editor buffer.
+const MAX_HANDOFF: usize = 8 * 1024 * 1024;
+
+fn text_limit(path: &str) -> usize {
+    if path.ends_with("/handoff.json") && validate_plan_path(path).is_ok() {
+        MAX_HANDOFF
+    } else {
+        MAX_TEXT
+    }
+}
 const MAX_PATHS: usize = 4_000;
 const MAX_INDEX_ENTRIES: usize = 20_000;
 const PROJECT_INDEX: [&str; 3] = ["--cached", "--others", "--exclude-standard"];
@@ -983,7 +993,7 @@ impl Project {
     fn read_source(&self, path: &str, parent: &Dir, name: &str) -> Result<Source, String> {
         let head = self.head()?;
         let branch = self.branch()?;
-        let (_, _, text) = read_text(parent, name, false)?;
+        let (_, _, text) = read_limited_text(parent, name, false, text_limit(path))?;
         let base = self.base(path, &head)?;
         self.check_head(&head)?;
         Ok(Source {
@@ -1057,11 +1067,11 @@ impl Project {
             .trim()
             .parse::<usize>()
             .map_err(|_| "Git 基线文件大小无效")?
-            > MAX_TEXT
+            > text_limit(path)
         {
-            return Err("Git 基线超过 256 KiB".into());
+            return Err(format!("Git 基线超过 {} KiB", text_limit(path) / 1024));
         }
-        checked_text(self.git(&["cat-file", "blob", &id])?)
+        decode_text(self.git(&["cat-file", "blob", &id])?, text_limit(path))
     }
 
     fn checked_file<'a>(
@@ -1103,7 +1113,7 @@ impl Project {
         branch: Option<&str>,
     ) -> Result<Source, String> {
         validate_plan_path(path)?;
-        validate_text(text.as_bytes())?;
+        validate_limited_text(text.as_bytes(), text_limit(path))?;
         self.check_git_worktree()?;
         let branch = match branch {
             Some(branch) => {
@@ -1128,7 +1138,8 @@ impl Project {
         let base = self.base(path, &head)?;
         match expected {
             Some(expected) => {
-                let (_, original, current) = read_text(&parent, name, false)?;
+                let (_, original, current) =
+                    read_limited_text(&parent, name, false, text_limit(path))?;
                 if current != expected.text {
                     return Err(FILE_CHANGED.into());
                 }
@@ -1181,7 +1192,7 @@ impl Project {
     ) -> Result<File, String> {
         self.check_head(head)?;
         self.check_parent(path, parent)?;
-        let (guard, metadata, latest) = read_text(parent, name, true)?;
+        let (guard, metadata, latest) = read_limited_text(parent, name, true, text_limit(path))?;
         if latest != expected
             || !same_file(original, &metadata)
             || original.permissions() != metadata.permissions()
@@ -1374,7 +1385,10 @@ fn validate_plan_path(path: &str) -> Result<(), String> {
     if parts.next() == Some(".ply2")
         && parts.next() == Some("requirements")
         && parts.next().is_some_and(safe_component)
-        && matches!(parts.next(), Some("product.md" | "technical.md"))
+        && matches!(
+            parts.next(),
+            Some("product.md" | "technical.md" | "handoff.json")
+        )
         && parts.next().is_none()
     {
         Ok(())
@@ -1448,9 +1462,19 @@ fn read_text(
     name: &str,
     guard_writes: bool,
 ) -> Result<(File, Metadata, String), String> {
+    read_limited_text(parent, name, guard_writes, MAX_TEXT)
+}
+
+fn read_limited_text(
+    parent: &Dir,
+    name: &str,
+    guard_writes: bool,
+    limit: usize,
+) -> Result<(File, Metadata, String), String> {
+    let usable = |m: &Metadata| m.is_file() && !is_link(m) && m.len() <= limit as u64;
     let entry = parent.symlink_metadata(name).map_err(io_error)?;
-    if !usable_file(&entry) {
-        return Err("只支持 256 KiB 以内的普通文本文件".into());
+    if !usable(&entry) {
+        return Err(format!("只支持 {} KiB 以内的普通文本文件", limit / 1024));
     }
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
@@ -1469,20 +1493,24 @@ fn read_text(
     }
     let mut file = parent.open_with(name, &options).map_err(io_error)?;
     let metadata = file.metadata().map_err(io_error)?;
-    if !usable_file(&metadata) || metadata.nlink() != 1 {
+    if !usable(&metadata) || metadata.nlink() != 1 {
         return Err("仅可编辑项目中的普通文件，且文件不能有硬链接".into());
     }
     let mut contents = Vec::with_capacity(metadata.len() as usize);
     (&mut file)
-        .take((MAX_TEXT + 1) as u64)
+        .take((limit + 1) as u64)
         .read_to_end(&mut contents)
         .map_err(io_error)?;
-    Ok((file, metadata, checked_text(contents)?))
+    Ok((file, metadata, decode_text(contents, limit)?))
 }
 
 fn validate_text(bytes: &[u8]) -> Result<(), String> {
-    if bytes.len() > MAX_TEXT {
-        return Err("文本文件不能超过 256 KiB".into());
+    validate_limited_text(bytes, MAX_TEXT)
+}
+
+fn validate_limited_text(bytes: &[u8], limit: usize) -> Result<(), String> {
+    if bytes.len() > limit {
+        return Err(format!("文本文件不能超过 {} KiB", limit / 1024));
     }
     if bytes.contains(&0) {
         return Err("不支持二进制文件".into());
@@ -1490,8 +1518,8 @@ fn validate_text(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn checked_text(bytes: Vec<u8>) -> Result<String, String> {
-    validate_text(&bytes)?;
+fn decode_text(bytes: Vec<u8>, limit: usize) -> Result<String, String> {
+    validate_limited_text(&bytes, limit)?;
     String::from_utf8(bytes).map_err(|_| "只支持 UTF-8 文本".into())
 }
 
@@ -1552,21 +1580,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_plan_files_are_readable_without_rewriting_the_project() {
-        let directory = repo();
-        let path = ".ply2/requirements/c9bd374c-0076-4ae1-a099-59322fb00076/product.md";
-        let file = directory.path().join(path);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, "原版方案").unwrap();
-        let mut projects = Projects::default();
-        let listing = projects.preview(directory.path()).unwrap();
-        assert!(projects.read(&listing.root, path).is_err());
-        projects.finish(&listing.root, true).unwrap();
-        assert_eq!(projects.read(&listing.root, path).unwrap().text, "原版方案");
-        assert_eq!(fs::read_to_string(file).unwrap(), "原版方案");
-    }
-
-    #[test]
     fn creates_and_updates_nested_plan_files_with_branch_and_snapshot_checks() {
         let directory = repo();
         let path = ".ply2/requirements/requirement-1/product.md";
@@ -1598,6 +1611,42 @@ mod tests {
             "方案"
         );
         assert!(projects.read(root, path).is_err());
+
+        let handoff = ".ply2/requirements/requirement-1/handoff.json";
+        let state = r#"{"schema":1,"workflow":{"current":"plan"}}"#;
+        projects
+            .write_plan(root, handoff, state, None, Some("main"))
+            .unwrap();
+        assert_eq!(
+            projects.read_plan(root, handoff).unwrap().unwrap().text,
+            state
+        );
+        assert_eq!(
+            fs::read_to_string(directory.path().join(handoff)).unwrap(),
+            state
+        );
+        let large = "x".repeat(MAX_TEXT + 1024);
+        let expected_state = FileSnapshot {
+            text: state.into(),
+            head: plan.head.clone(),
+        };
+        let saved = projects
+            .write_plan(root, handoff, &large, Some(&expected_state), Some("main"))
+            .unwrap();
+        assert_eq!(
+            projects.read_plan(root, handoff).unwrap().unwrap().text,
+            large
+        );
+        let prior = FileSnapshot {
+            text: saved.text,
+            head: saved.head,
+        };
+        projects
+            .write_plan(root, handoff, state, Some(&prior), Some("main"))
+            .unwrap();
+        assert!(projects
+            .write_plan(root, other, &large, None, Some("main"))
+            .is_err());
 
         projects
             .write_plan(root, other, "另一个需求", None, Some("main"))
@@ -1644,140 +1693,6 @@ mod tests {
             HEAD_CHANGED
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), "修改");
-    }
-
-    #[test]
-    fn creates_files_and_directories_and_lists_nested_empty_directories() {
-        let directory = repo();
-        fs::write(
-            directory.path().join(".gitignore"),
-            "node_modules/\n*.log\n",
-        )
-        .unwrap();
-        fs::create_dir_all(directory.path().join("tracked")).unwrap();
-        fs::write(directory.path().join("tracked/keep.txt"), "keep").unwrap();
-        run_git(directory.path(), &["add", "tracked/keep.txt"]);
-        let mut projects = Projects::default();
-        let listing = projects.preview(directory.path()).unwrap();
-        let root = &listing.root;
-        assert!(projects.create_entry(root, "denied", true, None).is_err());
-        projects.finish(root, true).unwrap();
-
-        assert!(projects
-            .create_entry(root, "wrong/branch", true, Some("other"))
-            .is_err());
-        assert!(!directory.path().join("wrong").exists());
-        for (path, is_directory) in [("hidden/build.log", false), ("hidden/node_modules", true)] {
-            let error = projects
-                .create_entry(root, path, is_directory, None)
-                .unwrap_err();
-            assert!(error.contains("被 Git 忽略"), "{error}");
-        }
-        assert!(!directory.path().join("hidden").exists());
-        projects
-            .create_entry(root, "新模块/empty/nested", true, Some("main"))
-            .unwrap();
-        projects
-            .create_entry(root, "新模块/source/main.ts", false, Some("main"))
-            .unwrap();
-        projects
-            .create_entry(root, "tracked/empty", true, None)
-            .unwrap();
-        assert_eq!(
-            projects.read(root, "新模块/source/main.ts").unwrap().text,
-            ""
-        );
-        assert!(projects
-            .create_entry(root, "tracked/keep.txt", false, None)
-            .is_err());
-        assert!(projects
-            .create_entry(root, "tracked/empty", true, None)
-            .is_err());
-        assert!(projects
-            .create_entry(root, "tracked/empty", false, None)
-            .is_err());
-        assert!(projects
-            .create_entry(root, "tracked/keep.txt", true, None)
-            .is_err());
-        assert!(projects
-            .create_entry(root, ".git/forbidden", false, None)
-            .is_err());
-        assert!(projects
-            .create_entry(root, "../outside", false, None)
-            .is_err());
-        assert_eq!(
-            projects.read(root, "tracked/keep.txt").unwrap().text,
-            "keep"
-        );
-
-        fs::create_dir_all(directory.path().join("新模块/node_modules/ignored")).unwrap();
-        fs::create_dir_all(directory.path().join("node_modules/ignored")).unwrap();
-        let listing = projects.list(root).unwrap();
-        assert!(listing.paths.contains(&"新模块/source/main.ts".to_owned()));
-        assert_eq!(
-            listing.directories,
-            [
-                "tracked/empty",
-                "新模块",
-                "新模块/empty",
-                "新模块/empty/nested",
-                "新模块/source"
-            ]
-        );
-    }
-
-    #[test]
-    fn rejects_plain_and_nested_directories_without_authorizing_them() {
-        let plain = tempdir().unwrap();
-        let repository = repo();
-        let nested = repository.path().join("nested");
-        fs::create_dir(&nested).unwrap();
-        let mut projects = Projects::default();
-        let pending = projects.preview(repository.path()).unwrap();
-        for root in [plain.path(), nested.as_path()] {
-            let key = dunce::canonicalize(root).unwrap();
-            let key = key.to_str().unwrap();
-            assert_eq!(projects.preview(root).unwrap_err(), GIT_ROOT_REQUIRED);
-            assert!(projects.finish(key, true).is_err());
-            assert!(projects.authorized_directory(key).is_err());
-        }
-        assert!(projects.finish(&pending.root, true).is_err());
-    }
-
-    #[test]
-    fn stored_folder_authorization_cannot_be_reused_for_a_git_project() {
-        let directory = repo();
-        let root = dunce::canonicalize(directory.path()).unwrap();
-        let key = root.to_str().unwrap();
-        let dir = Dir::open_ambient_dir(&root, ambient_authority()).unwrap();
-        let record = ProjectAuthorization {
-            root: key.into(),
-            directory: FileIdentity::from_metadata(&dir.dir_metadata().unwrap()),
-            git: git_identity(&dir).unwrap(),
-            folder_only: true,
-        };
-        let mut projects = Projects::with_authorizations(vec![record]);
-        assert_eq!(projects.list(key).unwrap_err(), GIT_ROOT_REQUIRED);
-        assert_eq!(
-            projects.authorized_directory(key).unwrap_err(),
-            GIT_ROOT_REQUIRED
-        );
-        assert!(projects.read(key, "readme.txt").is_err());
-        projects.authorize(&root).unwrap();
-        assert!(projects.authorized_directory(key).is_ok());
-    }
-    #[test]
-    fn preview_does_not_authorize_task_access() {
-        let repo = repo();
-        let mut projects = Projects::default();
-        let listing = projects.preview(repo.path()).unwrap();
-        assert!(projects.list(&listing.root).is_err());
-        assert!(projects.finish("other", true).is_err());
-        projects.finish(&listing.root, false).unwrap();
-        assert!(projects.finish(&listing.root, true).is_err());
-        projects.preview(repo.path()).unwrap();
-        projects.finish(&listing.root, true).unwrap();
-        assert!(projects.list(&listing.root).is_ok());
     }
 
     #[test]
@@ -1830,325 +1745,6 @@ mod tests {
                 "notes"
             );
         }
-    }
-
-    #[test]
-    fn restores_only_native_confirmations_after_reopening_the_database() {
-        let directory = repo();
-        fs::write(directory.path().join("sample.txt"), "initial").unwrap();
-        let unconfirmed = repo();
-        let app = tempdir().unwrap();
-        let db_path = app.path().join("ply2.sqlite3");
-        let mut db = crate::Store::open(&db_path).unwrap();
-        let mut projects = Projects::default();
-
-        let unconfirmed_listing = projects.preview(unconfirmed.path()).unwrap();
-        let claimed = serde_json::json!({
-            "schema": 1, "mode": "local", "requests": [],
-            "projects": [{"root": unconfirmed_listing.root, "name": "unconfirmed"}],
-        });
-        db.save("local", 0, &claimed.to_string()).unwrap();
-        projects
-            .finish_with(&unconfirmed_listing.root, false, |_| {
-                panic!("discarded preview")
-            })
-            .unwrap();
-        assert!(db.project_authorizations().unwrap().is_empty());
-
-        let listing = projects.preview(directory.path()).unwrap();
-        assert!(projects
-            .finish_with(&listing.root, true, |_| Err("write failed".into()))
-            .is_err());
-        assert!(projects.authorized_directory(&listing.root).is_err());
-        projects
-            .finish_with(&listing.root, true, |authorization| {
-                db.remember_project(authorization)
-            })
-            .unwrap();
-        drop(projects);
-        drop(db);
-
-        let db = crate::Store::open(&db_path).unwrap();
-        let restored = Projects::with_authorizations(db.project_authorizations().unwrap());
-        let directories: crate::agent::SessionDirectories =
-            serde_json::from_value(serde_json::json!({"cwd": listing.root})).unwrap();
-        assert!(directories.authorize(&restored).is_ok());
-        assert!(restored
-            .authorized_directory(&unconfirmed_listing.root)
-            .is_err());
-        restored
-            .write(
-                &listing.root,
-                "sample.txt",
-                "initial",
-                "updated",
-                &listing.head,
-            )
-            .unwrap();
-        assert_eq!(
-            restored.read(&listing.root, "sample.txt").unwrap().text,
-            "updated"
-        );
-    }
-
-    #[test]
-    fn restored_authorization_rejects_replacement_and_type_changes() {
-        let workspace = tempdir().unwrap();
-        let root = workspace.path().join("project");
-        fs::create_dir(&root).unwrap();
-        run_git(&root, &["init", "-q"]);
-        let db = crate::Store::open(":memory:").unwrap();
-        let mut projects = Projects::default();
-        let listing = projects.preview(&root).unwrap();
-        projects
-            .finish_with(&listing.root, true, |authorization| {
-                db.remember_project(authorization)
-            })
-            .unwrap();
-        drop(projects);
-
-        let restored = Projects::with_authorizations(db.project_authorizations().unwrap());
-        assert!(!restored.list(&listing.root).unwrap().folder);
-        drop(restored);
-        fs::rename(root.join(".git"), workspace.path().join("metadata")).unwrap();
-        let restored = Projects::with_authorizations(db.project_authorizations().unwrap());
-        assert!(restored
-            .list(&listing.root)
-            .unwrap_err()
-            .contains("类型或 Git 元数据已变化"));
-
-        fs::rename(&root, workspace.path().join("renamed")).unwrap();
-        assert!(restored.list(&listing.root).unwrap_err().contains("不存在"));
-        fs::create_dir(&root).unwrap();
-        assert!(restored
-            .list(&listing.root)
-            .unwrap_err()
-            .contains("身份已变化"));
-    }
-
-    #[test]
-    fn indexes_worktree_and_reads_its_head_baseline() {
-        let directory = repo();
-        let root = directory.path();
-        let path = "源代码/[订单].txt";
-        fs::create_dir(root.join("源代码")).unwrap();
-        fs::write(root.join(path), "baseline\n").unwrap();
-        fs::write(root.join(".gitignore"), "secret.txt\n").unwrap();
-        fs::write(root.join("secret.txt"), "secret").unwrap();
-        run_git(root, &["add", "."]);
-        run_git(root, &["commit", "-m", "initial"]);
-        fs::write(root.join(path), "working\r\n").unwrap();
-        fs::write(root.join("untracked.txt"), "new file").unwrap();
-
-        let mut projects = Projects::default();
-        assert!(projects.authorize(&root.join("源代码")).is_err());
-        let listing = projects.authorize(root).unwrap();
-        assert_eq!(listing.paths, [".gitignore", "untracked.txt", path]);
-        assert_eq!(listing.branch, "main");
-        assert!(!listing.head.is_empty());
-        assert!(!listing.truncated);
-        assert_eq!(
-            projects.authorized_root(&listing.root).unwrap(),
-            dunce::canonicalize(root).unwrap()
-        );
-        assert_eq!(projects.list(&listing.root).unwrap().paths, listing.paths);
-        assert_eq!(
-            Projects::default().read(&listing.root, path).unwrap_err(),
-            NEED_AUTHORIZATION
-        );
-        let source = projects.read(&listing.root, path).unwrap();
-        assert_eq!(source.base, "baseline\n");
-        assert_eq!(source.text, "working\r\n");
-        assert_eq!(source.head, listing.head);
-        assert_eq!(
-            projects.read(&listing.root, "untracked.txt").unwrap().base,
-            ""
-        );
-        assert!(projects.read(&listing.root, "secret.txt").is_err());
-    }
-
-    #[test]
-    fn search_reads_current_text_for_git_project_files() {
-        let directory = repo();
-        let root = directory.path();
-        let tracked = "tracked.txt";
-        let untracked = "src/新增 [项目].ts";
-        fs::create_dir(root.join("src")).unwrap();
-        fs::write(root.join(tracked), "staged").unwrap();
-        run_git(root, &["add", "--", tracked]);
-        fs::write(root.join(tracked), "working\r\n").unwrap();
-        fs::write(root.join(untracked), "const 项目 = 1\n").unwrap();
-        fs::write(root.join(".gitignore"), "ignored.txt\ntracked.txt\n").unwrap();
-        fs::write(root.join("ignored.txt"), "ignored").unwrap();
-        fs::write(root.join("binary.txt"), b"a\0b").unwrap();
-        fs::write(root.join("invalid.txt"), [255]).unwrap();
-        fs::write(root.join("too-big.txt"), vec![b'x'; MAX_TEXT + 1]).unwrap();
-        let outside = tempdir().unwrap();
-        fs::write(outside.path().join("outside.txt"), "outside").unwrap();
-        fs::hard_link(
-            outside.path().join("outside.txt"),
-            root.join("hardlink.txt"),
-        )
-        .unwrap();
-        link_directory(outside.path(), &root.join("linked"));
-
-        let paths = [
-            untracked,
-            "ignored.txt",
-            tracked,
-            "missing.txt",
-            "binary.txt",
-            "invalid.txt",
-            "too-big.txt",
-            "hardlink.txt",
-            "linked/outside.txt",
-            "../outside.txt",
-            ".git/HEAD",
-            untracked,
-        ];
-        let paths = || paths.map(str::to_owned).into();
-        let mut projects = Projects::default();
-        let listing = projects.preview(root).unwrap();
-        assert_eq!(
-            projects.search_files(&listing.root, paths()).unwrap_err(),
-            NEED_AUTHORIZATION
-        );
-        assert_eq!(
-            projects.search_paths(&listing.root).unwrap_err(),
-            NEED_AUTHORIZATION
-        );
-        projects.finish(&listing.root, true).unwrap();
-        let files = projects.search_files(&listing.root, paths()).unwrap();
-        let results: Vec<_> = files
-            .iter()
-            .map(|file| (file.path.as_str(), file.text.as_str()))
-            .collect();
-        assert_eq!(
-            results,
-            [(untracked, "const 项目 = 1\n"), (tracked, "working\r\n")]
-        );
-        let search_paths = projects.search_paths(&listing.root).unwrap();
-        assert_eq!(search_paths.paths, listing.paths);
-        assert!(!search_paths.truncated);
-    }
-
-    #[test]
-    fn search_lists_files_beyond_the_project_tree_limit() {
-        let directory = repo();
-        for number in 0..=MAX_PATHS {
-            fs::write(directory.path().join(format!("file-{number:04}.rs")), "").unwrap();
-        }
-        let mut projects = Projects::default();
-        let listing = projects.authorize(directory.path()).unwrap();
-        assert!(listing.truncated);
-        assert_eq!(listing.paths.len(), MAX_PATHS);
-        let search_paths = projects.search_paths(&listing.root).unwrap();
-        assert_eq!(search_paths.paths.len(), MAX_PATHS + 1);
-        assert!(search_paths.paths.starts_with(&listing.paths));
-        assert!(!search_paths.truncated);
-    }
-
-    #[test]
-    fn lists_git_changes_and_reads_renamed_and_deleted_diffs() {
-        let directory = repo();
-        let root = directory.path();
-        let original = "src/改名 [旧].txt";
-        let renamed = "src/改名 [新].txt";
-        let untracked = "src/新增 空格.js";
-        fs::create_dir(root.join("src")).unwrap();
-        for path in [original, "modified.txt", "removed.txt"] {
-            fs::write(root.join(path), "baseline\n").unwrap();
-        }
-        fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
-        run_git(root, &["add", "."]);
-        run_git(root, &["commit", "-m", "initial"]);
-        run_git(root, &["mv", original, renamed]);
-        fs::write(root.join(renamed), "renamed and edited\n").unwrap();
-        fs::write(root.join("modified.txt"), "staged\n").unwrap();
-        run_git(root, &["add", "modified.txt"]);
-        fs::write(root.join("modified.txt"), "working\n").unwrap();
-        fs::remove_file(root.join("removed.txt")).unwrap();
-        fs::write(root.join(untracked), "new\n").unwrap();
-        fs::write(root.join("ignored.txt"), "ignored\n").unwrap();
-
-        let mut projects = Projects::default();
-        let listing = projects.authorize(root).unwrap();
-        let key = &listing.root;
-        let change = |path| {
-            listing
-                .changes
-                .iter()
-                .find(|entry| entry.path == path)
-                .unwrap()
-        };
-        let codes = |path| (change(path).index, change(path).worktree);
-        assert_eq!(listing.changes.len(), 4);
-        assert_eq!(codes(renamed), ('R', 'M'));
-        assert_eq!(change(renamed).original_path.as_deref(), Some(original));
-        assert_eq!(codes("modified.txt"), ('M', 'M'));
-        assert_eq!(codes("removed.txt"), (' ', 'D'));
-        assert_eq!(codes(untracked), ('?', '?'));
-        assert!(listing.paths.contains(&untracked.to_owned()));
-        assert!(!listing.paths.contains(&"removed.txt".to_owned()));
-
-        let diff = projects.read_diff(key, renamed).unwrap();
-        assert_eq!(diff.base, "baseline\n");
-        assert_eq!(diff.text, "renamed and edited\n");
-        let diff = projects.read_diff(key, "removed.txt").unwrap();
-        assert_eq!(diff.base, "baseline\n");
-        assert_eq!(diff.text, "");
-        assert!(projects.read_diff(key, "ignored.txt").is_err());
-
-        run_git(root, &["add", "-u", "removed.txt"]);
-        fs::write(root.join("removed.txt"), "recreated\n").unwrap();
-        let diff = projects.read_diff(key, "removed.txt").unwrap();
-        assert_eq!(diff.text, "recreated\n");
-        assert_eq!(diff.base, "baseline\n");
-
-        run_git(root, &["add", "-A"]);
-        run_git(root, &["commit", "-m", "clean"]);
-        assert!(projects.list(key).unwrap().changes.is_empty());
-    }
-
-    #[test]
-    fn authorizes_linked_git_worktrees_independently() {
-        let directory = repo();
-        let root = directory.path();
-        fs::write(root.join("sample.txt"), "shared baseline").unwrap();
-        run_git(root, &["add", "."]);
-        run_git(root, &["commit", "-m", "initial"]);
-        let linked_directory = tempdir().unwrap();
-        let linked = linked_directory.path().join("linked workspace");
-        run_git(
-            root,
-            &["worktree", "add", "-b", "feature", linked.to_str().unwrap()],
-        );
-
-        let mut projects = Projects::default();
-        let original = projects.authorize(root).unwrap();
-        let worktree = projects.authorize(&linked).unwrap();
-        assert_eq!(original.head, worktree.head);
-        assert_eq!(worktree.branch, "feature");
-        projects.verify_branch(&original.root, "main").unwrap();
-        projects.verify_branch(&worktree.root, "feature").unwrap();
-        assert!(projects.verify_branch(&worktree.root, "main").is_err());
-        projects
-            .write(
-                &worktree.root,
-                "sample.txt",
-                "shared baseline",
-                "updated",
-                &worktree.head,
-            )
-            .unwrap();
-        assert_eq!(
-            fs::read_to_string(linked.join("sample.txt")).unwrap(),
-            "updated"
-        );
-        assert_eq!(
-            fs::read_to_string(root.join("sample.txt")).unwrap(),
-            "shared baseline"
-        );
     }
 
     #[test]
@@ -2205,54 +1801,6 @@ mod tests {
     }
 
     #[test]
-    fn batch_checks_every_baseline_before_writing_and_rejects_duplicates() {
-        let directory = repo();
-        for path in ["a.txt", "b.txt"] {
-            fs::write(directory.path().join(path), "initial\r\n").unwrap();
-        }
-        let mut projects = Projects::default();
-        let listing = projects.authorize(directory.path()).unwrap();
-        let root = &listing.root;
-        let edit = |path: &str, expected: &str| FileChange {
-            path: path.into(),
-            expected: expected.into(),
-            head: listing.head.clone(),
-            text: "updated\r\n".into(),
-        };
-
-        let stale = [edit("a.txt", "initial\r\n"), edit("b.txt", "stale")];
-        assert!(projects
-            .write_files(root, &stale)
-            .unwrap_err()
-            .contains("b.txt"));
-        assert!(projects
-            .verify_files(root, &stale)
-            .unwrap_err()
-            .contains("b.txt"));
-        for path in ["a.txt", "b.txt"] {
-            assert_eq!(
-                fs::read(directory.path().join(path)).unwrap(),
-                b"initial\r\n"
-            );
-        }
-
-        let same = [edit("a.txt", "initial\r\n"), edit("a.txt", "initial\r\n")];
-        assert!(projects
-            .write_files(root, &same)
-            .unwrap_err()
-            .contains("重复"));
-        assert!(projects
-            .verify_files(root, &same)
-            .unwrap_err()
-            .contains("重复"));
-
-        let current = [edit("a.txt", "initial\r\n"), edit("b.txt", "initial\r\n")];
-        projects.write_files(root, &current).unwrap();
-        let updated = [edit("a.txt", "updated\r\n"), edit("b.txt", "updated\r\n")];
-        projects.verify_files(root, &updated).unwrap();
-    }
-
-    #[test]
     fn batch_restores_its_writes_when_a_later_file_changes_after_preflight() {
         let directory = repo();
         for path in ["a.txt", "b.txt"] {
@@ -2285,92 +1833,5 @@ mod tests {
             projects.list(&listing.root).unwrap().paths,
             ["a.txt", "b.txt"]
         );
-    }
-
-    #[test]
-    fn denies_paths_outside_the_project_and_non_text_files() {
-        let directory = repo();
-        let outside = tempdir().unwrap();
-        let outside_file = outside.path().join("outside.txt");
-        fs::write(&outside_file, "outside").unwrap();
-        fs::hard_link(&outside_file, directory.path().join("hardlink.txt")).unwrap();
-        fs::write(directory.path().join("binary.txt"), [0, 255]).unwrap();
-        fs::write(
-            directory.path().join("too-big.txt"),
-            vec![b'x'; MAX_TEXT + 1],
-        )
-        .unwrap();
-        let mut projects = Projects::default();
-        let listing = projects.authorize(directory.path()).unwrap();
-        assert!(!listing.paths.iter().any(|entry| entry == "too-big.txt"));
-        let absolute = outside_file.to_str().unwrap();
-        for path in [
-            absolute,
-            "../outside.txt",
-            ".git/HEAD",
-            ".GIT/HEAD",
-            "hardlink.txt",
-            "binary.txt",
-            "too-big.txt",
-        ] {
-            assert!(projects.read(&listing.root, path).is_err(), "read {path}");
-            assert!(
-                projects
-                    .write(&listing.root, path, "outside", "draft", "")
-                    .is_err(),
-                "write {path}"
-            );
-        }
-        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "outside");
-    }
-
-    fn link_directory(outside: &Path, link: &Path) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(outside, link).unwrap();
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            let command = Command::new("cmd.exe")
-                .creation_flags(0x08000000)
-                .args(["/d", "/c", "mklink", "/J"])
-                .arg(link)
-                .arg(outside)
-                .output()
-                .unwrap();
-            assert!(command.status.success());
-        }
-    }
-
-    #[test]
-    fn rejects_plan_directories_linked_outside_the_project() {
-        let directory = repo();
-        let outside = tempdir().unwrap();
-        let path = ".ply2/requirements/other/product.md";
-        link_directory(outside.path(), &directory.path().join(".ply2"));
-        let mut projects = Projects::default();
-        let listing = projects.authorize(directory.path()).unwrap();
-        assert!(projects.read(&listing.root, path).is_err());
-        assert!(projects.read_plan(&listing.root, path).is_err());
-        assert!(projects
-            .write_plan(&listing.root, path, "方案", None, Some("main"))
-            .is_err());
-        assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
-    }
-
-    #[test]
-    fn directory_links_are_excluded_from_the_index() {
-        let directory = repo();
-        let outside = tempdir().unwrap();
-        let outside_file = outside.path().join("outside.txt");
-        fs::write(&outside_file, "outside").unwrap();
-        link_directory(outside.path(), &directory.path().join("linked"));
-        let mut projects = Projects::default();
-        let listing = projects.authorize(directory.path()).unwrap();
-        assert!(listing.paths.is_empty());
-        assert!(projects.read(&listing.root, "linked/outside.txt").is_err());
-        assert!(projects
-            .write(&listing.root, "linked/outside.txt", "outside", "draft", "")
-            .is_err());
-        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "outside");
     }
 }

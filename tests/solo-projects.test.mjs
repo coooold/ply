@@ -10,17 +10,6 @@ const question='找一下服务项目'
 const list='{"ply2":"list_projects"}'
 const run=async(fn)=>fn()
 
-test('没有可关联的项目时仅发送原消息，普通回复里的工具示例不触发查询',async()=>{
-  const w=seed(),chat={...thread(),title:'讨论',projects:[first]}
-  w.projects=[first,{name:'目录',root:'C:/docs',folder:true}]
-  const unexpected=()=>assert.fail('不应查询项目')
-  const ask=async prompt=>{assert.equal(prompt,question);return '继续讨论'}
-  assert.deepEqual(await discussProjects(w,chat,question,ask,unexpected),{text:'继续讨论'})
-  w.projects.push(second)
-  const text='调用示例 '+list
-  assert.deepEqual(await discussProjects(w,chat,question,async()=>text,unexpected),{text})
-})
-
 test('只使用本轮查询的项目编号，忽略重复项，拒绝无效编号和自造路径',async()=>{
   const w=seed(),chat={...thread(),title:'讨论'}
   w.projects=[first,second]

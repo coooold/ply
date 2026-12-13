@@ -1,15 +1,21 @@
 # 持久化
 
-| 数据 | 写入入口与状态权威 | 恢复 |
+| 数据 | 存储与写入路径 | 恢复 |
 | --- | --- | --- |
-| 需求、任务、会话、标签、草稿与设置 | [persistence.ts](../../src/platform/persistence.ts) 序列化 `Workspace`。`save` 携带期望修订号，[Store](../../native/src/lib.rs) 在 SQLite 事务内比较修订并保存 `local` 快照 | `load` 校验结构，升级兼容字段并迁移方案与编辑器。应用启动时整理中断的执行检查点 |
-| 项目目录授权、全局扩展和聊天图片 | [Store](../../native/src/lib.rs) 使用各自的 SQLite 表管理授权、配置与图片。会话用图片 ID 关联内容 | 桌面启动载入授权，分别按配置和图片 ID 读取 |
-| Git 项目文件与需求方案 | [repository.rs](../../native/src/repository.rs) 在授权工作树中读取和比较写入。方案磁盘路径按需求 ID 隔离，需求任务持有当前工作流快照和验证版本 | 项目刷新与打开方案触发同步，编辑器草稿保留原读取基线。详见[方案同步](../decisions/plan-synchronization.md) |
-| 存储目录 | [storage.rs](../../src-tauri/src/storage.rs) 在应用数据位置保存 `storage-root.json`，指向实际数据目录的 `ply2.sqlite3` | 启动时执行待迁移操作。默认目录及实际隔离路径以[隔离开发指南](../isolated.md)和启动日志为准 |
+| 需求、任务、会话、轮次、页签、草稿与设置 | [persistence.ts](../../src/platform/persistence.ts) 将 `Workspace` 序列化为 `local` 快照，携带期望修订号调用 `save`。[Store](../../native/src/lib.rs) 在 SQLite 事务内校验并写入 | `load` 校验结构、升级旧数据并迁移方案或编辑器字段。[main.tsx](../../src/main.tsx) 在渲染前整理中断的执行 |
+| 项目目录授权、全局扩展、会话图片 | [Store](../../native/src/lib.rs) 分别保存授权记录、扩展和图片。会话附件通过图片 ID 引用内容 | Tauri 启动时加载项目授权，扩展与图片通过各自 IPC 读取 |
+| 项目文件和需求方案 | [repository.rs](../../native/src/repository.rs) 在授权目录中读取并比较写入。方案磁盘路径按需求 ID 隔离，需求任务保存工作流使用的快照 | 项目加载与打开方案通过 [planActions](../../src/application/planActions.ts) 同步。编辑器草稿保留读取基线，保存时据此检查冲突 |
+| 实际数据目录和工作树位置 | [storage.rs](../../src-tauri/src/storage.rs) 在应用数据位置保留 `storage-root.json`，数据目录下存放 `ply2.sqlite3`，独立工作树也建在数据目录内 | 重启时处理待迁移设置，迁移失败时报告错误并继续使用原目录。正式目录见[主工作目录](../settings.md#主工作目录)，测试目录见[隔离开发](../isolated.md) |
 
-`persist` 串行提交工作区快照。`flush` 等待此前保存并传递失败，适用于随后需要核对磁盘或启动执行的操作。SQLite 修订与项目文件的文本、HEAD 和分支是独立校验条件。对两个存储都有效的操作需要明确先后顺序、失败表现和恢复行为。
+## 写入与恢复边界
+
+- `local` 工作区快照以明文存储，单份上限为 16 MiB。项目授权、扩展配置和会话图片单独保存。
+- `persist` 将快照串行送入保存队列。`flush` 等待队列并传递失败。需要在随后启动 Agent、操作 Git 或删除会话之前确认前序状态落盘时，调用方显式等待 `flush`。
+- `Workspace.panelWidths` 保存侧边栏与对话栏的宽度偏好。拖动预览保留在界面中，松开鼠标或用键盘调整时保存偏好。旧快照沿用默认布局，窗口空间变化只影响当前显示宽度。
+- 新执行写入 `Thread.active` 后在启动原生 Agent 前等待保存。运行中更新进度与部分回复。应用重启时从已保存检查点恢复可见的中断记录，用户可继续对应轮次。
+- SQLite 修订、任务版本与 Git 工作树的分支、HEAD、文件内容分别核对。恢复任务轮次时，Rust 先检查并恢复磁盘快照，前端再更新任务变更、版本与恢复记录。方案编辑的同步顺序见[方案同步决策](../decisions/plan-synchronization.md)。
 
 ## 验证
 
-- `npm run scenario -- workspace-restore` 检查任务、编辑器和会话恢复，`npm run verify -- ui/parallel-plans` 检查方案副本同步、磁盘冲突与重启。
-- `npm run verify -- native` 运行 SQLite 和文件读写相关的 Rust 测试。需要验证实际存储目录迁移和系统对话框时，按[隔离原生验收](../isolated.md)运行。
+- `npm run verify -- requirements` 检查方案快照同步和旧需求数据迁移的领域逻辑。
+- `npm run verify -- native` 覆盖 SQLite、Git 与文件操作相关 Rust 测试。实际存储目录迁移和系统对话框用[隔离桌面实例](../isolated.md)验证。

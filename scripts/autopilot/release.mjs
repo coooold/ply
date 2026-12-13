@@ -1,9 +1,8 @@
-import {execFileSync} from 'node:child_process'
 import {lstatSync,readFileSync,realpathSync,readdirSync} from 'node:fs'
 import {isAbsolute,join,relative,sep} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {bundleSnapshot,frontendSnapshot,sourceSnapshot} from '../validation/source.mjs'
-import {browserSuites,chooseSuites} from '../validation/suites.mjs'
+import {chooseSuites} from '../validation/suites.mjs'
 
 function evidence(root,path,type='file') {
   const target=join(root,path)
@@ -12,13 +11,6 @@ function evidence(root,path,type='file') {
   if (actual==='..' || actual.startsWith('..'+sep) || isAbsolute(actual) ||
     !(type==='file'?entry.isFile():entry.isDirectory())) throw Error('交付证据路径无效 '+path)
   return target
-}
-
-function deliveryPlan(cwd) {
-  const scenarioIds=JSON.parse(execFileSync(process.execPath,['--input-type=module','--eval',
-    "import {scenarios} from './tests/scenarios/index.mjs'; console.log(JSON.stringify(Object.keys(scenarios)))"
-  ],{cwd,encoding:'utf8'}))
-  return chooseSuites('deliver',[],browserSuites(cwd),scenarioIds)
 }
 
 const windowsSmoke=['pwsh','-NoProfile','-File','scripts/test-windows.ps1','-ProjectsOnly']
@@ -38,10 +30,9 @@ export function validateRelease(cwd,runId,commit) {
     throw Error('交付报告的源码提交、摘要或工作树状态与候选版本不匹配')
   }
 
-  const plan=deliveryPlan(root)
+  const plan=chooseSuites('deliver',[])
   if (!isDeepStrictEqual(report.plan,plan)) throw Error('交付报告缺少全量验证计划')
   const required=['types','unit','build','native','desktop',
-    ...plan.scenarios.map(id=>'scenario-'+id),...plan.ui.map(id=>'ui-'+id),
     ...(report.platform==='win32'?['windows-smoke']:[]),'benchmark','package']
   if (!Array.isArray(report.checks) || report.checks.length!==required.length ||
     !report.checks.every((check,index)=>check?.id===required[index] && check.status==='passed' &&

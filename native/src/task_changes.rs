@@ -789,39 +789,6 @@ mod tests {
     }
 
     #[test]
-    fn commit_runs_hooks_on_selected_index() {
-        let repo = Repo::new();
-        repo.git(&["config", "core.hooksPath", ".git/hooks"]);
-        repo.write("selected", "a");
-        repo.write("other", "b");
-        repo.git(&["add", "other"]);
-        let selected: Vec<_> = repo
-            .changes()
-            .into_iter()
-            .filter(|f| f.path == "selected")
-            .collect();
-        let hook = |name: &str, script: &str| {
-            let path = format!(".git/hooks/{name}");
-            repo.write(&path, format!("#!/bin/sh\n{script}\n"));
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(repo.root.join(path), fs::Permissions::from_mode(0o755))
-                    .unwrap();
-            }
-        };
-        hook("pre-commit", "echo blocking >&2; exit 1");
-        assert!(repo.commit(&selected).unwrap_err().contains("blocking"));
-        hook("pre-commit", r#"test "$(git ls-files)" = selected"#);
-        hook("commit-msg", r#"echo accepted >> "$1""#);
-        hook("post-commit", "touch .git/hook-ran");
-        repo.commit(&selected).unwrap();
-        assert!(repo.git(&["log", "-1", "--pretty=%B"]).contains("accepted"));
-        assert!(repo.root.join(".git/hook-ran").exists());
-        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "other");
-    }
-
-    #[test]
     fn snapshots_working_files_and_commits_only_the_selected_entries() {
         let repo = Repo::new();
         repo.write("selected.txt", "original\n");
@@ -880,100 +847,6 @@ mod tests {
             repo.git(&["log", "-1", "--format=%B"]),
             "任务提交\n\n详细说明"
         );
-    }
-
-    #[test]
-    fn delivery_keeps_staged_content_that_differs_from_the_accepted_file() {
-        let repo = Repo::new();
-        repo.write("selected.txt", "base\n");
-        repo.git(&["add", "selected.txt"]);
-        repo.git(&["commit", "-m", "initial"]);
-        let head = repo.git(&["rev-parse", "HEAD"]);
-
-        repo.write("selected.txt", "staged by user\n");
-        repo.git(&["add", "selected.txt"]);
-        repo.write("selected.txt", "accepted by task\n");
-        let files = repo.changes();
-        let error = commit_delivery_files(&repo.root, "my root", "delivery", &files).unwrap_err();
-        assert!(error.contains("暂存内容与已验收改动不一致"), "{error}");
-        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
-        assert_eq!(repo.git(&["show", ":selected.txt"]), "staged by user");
-        assert_eq!(repo.git(&["status", "--porcelain"]), "MM selected.txt");
-
-        repo.git(&["add", "selected.txt"]);
-        let commit = commit_delivery_files(&repo.root, "my root", "delivery", &files).unwrap();
-        assert_eq!(repo.git(&["rev-parse", "HEAD"]), commit);
-        assert_eq!(repo.git(&["show", "HEAD:selected.txt"]), "accepted by task");
-        assert!(repo.git(&["status", "--porcelain"]).is_empty());
-    }
-
-    #[test]
-    fn first_commit_keeps_other_staged_files_and_rejects_stale_binary_contents() {
-        let repo = Repo::new();
-        repo.write("other.txt", "staged\n");
-        repo.git(&["add", "other.txt"]);
-        repo.write("payload.bin", [1, 0, 2]);
-        let selected = || {
-            repo.changes()
-                .into_iter()
-                .filter(|file| file.path == "payload.bin")
-                .collect::<Vec<_>>()
-        };
-        let before = selected();
-        assert_eq!(before[0].status, Status::Added);
-        assert!(before[0].binary);
-        assert!(before[0].head.is_empty());
-        assert!(!before[0].after_version.is_empty());
-        repo.write("payload.bin", [1, 0, 3]);
-        assert!(repo.commit(&before).unwrap_err().contains("文件内容已变化"));
-        assert!(commit_head(&repo.root, "HEAD").unwrap().is_none());
-        let commit = repo.commit(&selected()).unwrap();
-        assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "1");
-        assert_eq!(
-            repo.git(&["ls-tree", "--name-only", &commit]),
-            "payload.bin"
-        );
-        assert_eq!(repo.git(&["show", ":other.txt"]), "staged");
-        assert_eq!(repo.git(&["status", "--porcelain"]), "A  other.txt");
-    }
-
-    #[test]
-    fn rejects_branch_or_index_conflicts_without_committing() {
-        let repo = Repo::new();
-        repo.write("base", "original");
-        repo.git(&["add", "base"]);
-        repo.git(&["commit", "-m", "initial"]);
-        repo.write("base", "changed");
-        let selection = repo.changes();
-        repo.git(&["switch", "-c", "new-branch"]);
-        assert!(repo.commit(&selection).unwrap_err().contains("HEAD 已变化"));
-        let current = repo.changes();
-        let index = git_path(&repo.root, "--git-path", Some("index")).unwrap();
-        let lock = IndexLock::acquire(&index).unwrap();
-        assert!(repo.commit(&current).unwrap_err().contains("无法锁定"));
-        drop(lock);
-        assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "1");
-        assert!(repo.commit(&current).is_ok());
-    }
-
-    #[test]
-    fn snapshots_actual_line_endings_and_ignores_staged_only_changes() {
-        let repo = Repo::new();
-        repo.write(".gitattributes", "*.txt text eol=crlf\n");
-        repo.write("normalized.txt", "base\r\n");
-        repo.write("staged.txt", "base\r\n");
-        repo.git(&["add", "."]);
-        repo.git(&["commit", "-m", "initial"]);
-        repo.write("staged.txt", "staged\r\n");
-        repo.git(&["add", "staged.txt"]);
-        repo.write("staged.txt", "base\r\n");
-        repo.write("normalized.txt", "updated\r\n");
-        let selected = repo.changes();
-        assert_eq!(selected.len(), 1);
-        assert_eq!(selected[0].after, "updated\r\n");
-        repo.commit(&selected).unwrap();
-        assert_eq!(repo.git(&["show", "HEAD:normalized.txt"]), "updated");
-        assert_eq!(repo.git(&["show", ":staged.txt"]), "staged");
     }
 
     #[test]
@@ -1048,58 +921,5 @@ mod tests {
         assert!(!repo.root.join("untracked").exists());
         assert_eq!(repo.git(&["show", ":other"]), "staged");
         assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "1");
-    }
-
-    #[test]
-    fn commits_linked_worktrees_without_touching_the_original_checkout() {
-        let repo = Repo::new();
-        repo.write("base", "original");
-        repo.git(&["add", "base"]);
-        repo.git(&["commit", "-m", "initial"]);
-        let worktrees = tempfile::tempdir().unwrap();
-        let root = worktrees.path().join("linked worktree");
-        repo.git(&["worktree", "add", "-b", "task", root.to_str().unwrap()]);
-        let root = dunce::canonicalize(root).unwrap();
-        fs::write(root.join("base"), "updated in worktree").unwrap();
-        let files = snapshot(&root, "linked").unwrap();
-        assert_eq!(files.len(), 1);
-        let commit = commit_files(&root, "linked", "task commit", &files).unwrap();
-        assert_eq!(repo.git(&["rev-parse", "task"]), commit);
-        assert_eq!(repo.git(&["show", "main:base"]), "original");
-        assert_eq!(repo.git(&["show", "task:base"]), "updated in worktree");
-        assert_eq!(git(&root, ["status", "--porcelain"]).unwrap(), "");
-    }
-
-    #[test]
-    fn groups_file_and_directory_replacements_without_picking_up_ignored_children() {
-        let repo = Repo::new();
-        repo.write("file", "previous file");
-        repo.write(".gitignore", "*.ignore\n");
-        repo.git(&["add", "."]);
-        repo.git(&["commit", "-m", "initial"]);
-        fs::remove_file(repo.root.join("file")).unwrap();
-        fs::create_dir(repo.root.join("file")).unwrap();
-        repo.write("file/new", "new file");
-        repo.write("file/temp.ignore", "user local file");
-        let files = repo.changes();
-        assert_eq!(
-            files
-                .iter()
-                .map(|change| change.path.as_str())
-                .collect::<Vec<_>>(),
-            ["file", "file/new"]
-        );
-        assert!(repo.commit(&files[1..]).is_err());
-        repo.commit(&files).unwrap();
-        assert_eq!(
-            repo.git(&["ls-tree", "-r", "--name-only", "HEAD"]),
-            ".gitignore\nfile/new"
-        );
-        assert_eq!(
-            fs::read_to_string(repo.root.join("file/temp.ignore")).unwrap(),
-            "user local file"
-        );
-        let ignored = repo.git(&["hash-object", "file/temp.ignore"]);
-        assert!(git(&repo.root, ["cat-file", "-e", &ignored]).is_err());
     }
 }

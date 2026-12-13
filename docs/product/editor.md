@@ -1,15 +1,31 @@
 # 编辑器
 
-从项目文件树、设计节点、任务或全局搜索进入文件。需求中的节点和任务共享该需求的标签与草稿，独立会话有自己的编辑器。Markdown 默认打开可视编辑模式，可切换源码。双击 Shift 打开全局搜索，Esc 关闭。
+## 编辑器主题
+
+在[设置 → 编辑器](../settings.md#编辑器主题)切换深色和浅色。代码、Markdown 源码、Markdown 所见即所得和设置示例即时预览。保存后由 `Workspace.settings.editorTheme` 持有偏好，旧工作区默认深色。预览值随设置窗口关闭而清除。CodeMirror 通过 `Compartment` 就地换色，Markdown 使用局部样式，切换时保留草稿、选区、撤销历史和读写状态。
+
+## 打开文件和管理标签
+
+- 在项目文件树单击文件，或双击 Shift 打开全局搜索。搜索可按文件、类与类型、符号、文本、需求与会话、操作筛选。在文件类别中，路径末尾可加 `:行:列` 定位。内容搜索可以匹配尚未保存的编辑缓冲。按 Esc 关闭搜索。
+- 在项目或文件夹右键菜单可以新建文件和文件夹。用文件树顶部的「定位当前文件」展开路径并滚动到当前文件。对话打开时，可将文件或源码选区添加到当前对话。
+- 同一需求的流程节点和任务共享文件标签、活动文件及编辑草稿，每个对话各自保留消息草稿。独立会话有自己的文件标签和草稿。同名文件按项目根目录和相对路径区分。移除关联会隐藏对应文件标签，重新关联可恢复尚存的草稿。
+
+## 编辑、保存和查看差异
+
+- 项目文件用 Ctrl+S（macOS 为 ⌘S）保存。Agent 正在使用该项目目录时，编辑区进入只读状态。保存时核对读取基线、Git HEAD 和分支，遇到冲突保留磁盘文件和编辑草稿。关闭未保存的文件时，可继续编辑或放弃草稿。
+- 工具栏的「查看差异」有草稿时显示未保存改动，无草稿时比较当前内容与文件基线。文件树显示 Git 状态，右键「查看 Git 差异」打开单独的 HEAD → 工作区标签。任务「变更」按任务记录展示文件、执行轮次、评论与提交，入口见[需求与任务](requirements.md)。
+- 源码编辑器可用右键菜单查找和替换、转到行、补全和导航。F12 或 Ctrl / ⌘ + 单击转到定义，Alt + ← / → 在跳转位置间前后移动。语言服务器可在「设置 → LSP 语言支持」检测和安装。
+
+文件树列出 Git 已跟踪及未忽略的未跟踪文件，路径列表上限为 4,000 条。全局搜索每个项目最多枚举 20,000 个候选项。编辑器支持 256 KiB 以内的 UTF-8 普通文本文件。详见[搜索与定位](../guide.md#全局搜索)。
+
+## 实现入口
 
 | 用户行为 | 入口 | 状态权威 |
 | --- | --- | --- |
 | 打开、切换、关闭或恢复标签 | [Editor](../../src/ui/Editor.tsx)、[ProjectFiles](../../src/ui/ProjectFiles.tsx) → [sessionEditor](../../src/domain/sessionEditor.ts) | `Workspace`、`Request` 或 `SoloChat` 上的 `EditorState`。`sameDocument` 按项目根与规范化路径识别本地文件，Git Diff 标签有独立标识 |
 | 编辑、保存、发生外部修改 | [Editor](../../src/ui/Editor.tsx)、[CodeEditor](../../src/ui/CodeEditor.tsx)、[MarkdownEditor](../../src/ui/MarkdownEditor.tsx) | `EditorTab.draft` 与 `original` 持有编辑缓冲及读取基线。[项目写入](../architecture/desktop-ipc.md)使用预期内容及 Git 版本核对磁盘。方案经过[方案同步](../decisions/plan-synchronization.md) |
-| 搜索与定位文件或符号 | [main](../../src/main.tsx) 快捷键 → [GlobalSearch](../../src/ui/GlobalSearch.tsx) → [useSearch](../../src/ui/useSearch.ts)、[searchWorker](../../src/searchWorker.ts) | 文件范围来自工作区及已挂载项目。当前编辑缓冲可以参与内容搜索，结果使用 `openDocument` 跳转 |
+| 搜索与定位文件或符号 | [main](../../src/main.tsx) 快捷键 → [GlobalSearch](../../src/ui/GlobalSearch.tsx) → [useSearch](../../src/ui/useSearch.ts)、[searchWorker](../../src/searchWorker.ts) | 首页可搜索已添加的项目，进入会话后按关联项目和会话文件计算范围。文件结果使用 `openDocument` 跳转 |
 | 检查 Git 文件差异和任务变更 | [Editor](../../src/ui/Editor.tsx) 文件差异、[TaskChanges](../../src/ui/TaskChanges.tsx) 任务差异 | 文件差异读取 Git 或编辑基线。任务差异以任务捕获的变更和版本记录为依据 |
-
-项目文件的标签草稿和人工接管的任务草稿分别保存在编辑器与任务字段。接管及交还的版本规则见[需求与任务](requirements.md)。
 
 ## Markdown 写作
 
@@ -25,6 +41,6 @@ macOS 使用 ⌘ 代替 Ctrl。
 
 ## 验证
 
-- `npm run verify -- editor` 覆盖文件树、键盘、标签、Markdown、搜索及布局。
-- `npm run scenario -- save-conflict` 检查外部修改、冲突提示、磁盘内容和草稿。`npm run scenario -- save-conflict --hold` 可在场景结束后手工检查窗口。
-- `npm run scenario -- editor-unsaved` 和 `npm run scenario -- workspace-restore` 检查放弃编辑、重新加载、标签及草稿恢复。布局断言见 [layout.mjs](../../tests/layout.mjs)。
+- `npm run verify -- editor` 运行类型检查及文档、编辑器状态、搜索和定位相关单测。
+- `npm run test:windows -- -ProjectsOnly` 检查原生窗口中的浅色偏好保存和重启恢复。
+- 在[隔离桌面实例](../isolated.md)核对窗口布局、主题预览、键盘操作、只读与草稿恢复。在外部修改文件后尝试保存，核对冲突提示、磁盘内容和编辑草稿。

@@ -12,6 +12,8 @@ import {openTaskSession} from '../domain/sessionEditor.ts'
 import {usePlanning} from './usePlanning'
 import {send as decide} from '../domain/conversation.ts'
 import {projectOperation,runTests,type Runner} from '../platform/projects'
+import {syncPlans} from '../application/planActions.ts'
+import {persistAgentHandoff} from '../application/agentHandoff.ts'
 import './run-controls.css'
 
 export function RunControls({channel}:{channel:Thread}){
@@ -50,12 +52,28 @@ function DeliveryProgress({channel}:{channel:Thread}){
   </div>
 }
 function PlanIssue(){
-  const {r,edit,running}=useApp()
+  const {r,edit,running,locked,exclusive,loadProject}=useApp()
   const generate=usePlanning()
+  const root=r.primaryRoot??r.projectRoots?.[0]
+  const needsSync=!r.needsPlan&&!!root
+  function retrySync(root:string){
+    void exclusive(async()=>{
+      const applies=()=>(r.primaryRoot??r.projectRoots?.[0])===root
+      try{
+        await syncPlans(r,edit)
+        await persistAgentHandoff(r)
+        await loadProject(root,true)
+        if(applies())edit(()=>{delete r.planError})
+      }catch(error){
+        if(applies())edit(()=>{r.planError='方案已保存在工作区，项目同步失败。'+String(error)})
+      }
+    })
+  }
   return <div className="run-row">
     <span className="amber" title={r.planError}>{r.planError}</span>
     {r.needsPlan&&<button disabled={r.paused||running.some(j=>j.channel===r.talk)} onClick={()=>void generate(r)}>重试方案</button>}
-    <button onClick={()=>edit(()=>{delete r.planError})}>标为已处理</button>
+    {needsSync?<button className="blue" disabled={locked} onClick={()=>retrySync(root)}>重试方案同步</button>:
+      <button onClick={()=>edit(()=>{delete r.planError})}>标为已处理</button>}
   </div>
 }
 function PlanButton(){
@@ -105,6 +123,7 @@ function TaskBar({task:t}:{task:Task}){
   const [mode,setMode]=useState<'test'|'reject'|''>('')
   const [note,setNote]=useState('')
   useEffect(()=>{setMode('');setNote('')},[t.rev])
+  const criteria=t.acceptanceCriteria??[]
   const deps=waiting(r,t)
   const idle=!t.talk.active&&!t.talk.queue?.length&&!r.paused&&!deps.length&&!t.draft&&!t.talk.pending&&!t.talk.hold
   const review=t.phase==='审查',testing=t.phase==='测试',accepting=t.phase==='验收'
@@ -170,8 +189,13 @@ function TaskBar({task:t}:{task:Task}){
     {idle&&t.reason&&(review||testing)&&<div className="run-row"><span title={t.reason} className="amber">{t.reason}</span><button onClick={()=>void send(t.talk,'根据以下反馈修复并验证当前任务。\n'+t.reason,undefined,true)}>交给 Agent 修复</button></div>}
     {!!deps.length&&!t.talk.queue?.length&&<div className="run-row"><small>等待验收</small>{deps.map(dep=><button className="amber" key={dep.id} title={label(dep)}
       onClick={()=>edit(()=>openTaskSession(w,w.active,get(r,dep.id)))}>T{dep.id}</button>)}</div>}
+    {(t.description||criteria.length>0)&&<details className="task-scope">
+      <summary>任务范围与验收标准</summary>
+      {t.description&&<p>{t.description}</p>}
+      {criteria.length>0&&<ul>{criteria.map((criterion,index)=><li key={index}>{criterion}</li>)}</ul>}
+    </details>}
     {t.run?.rev===t.rev&&<details><summary className={t.run.passed?'green':'amber'}>{t.run.passed?'测试通过':'测试失败'} · {t.run.runner}</summary><pre>{t.run.output}</pre></details>}
-    {accepting&&<div className="run-row"><span title={t.evidence}>v{t.rev} 审查通过 · {t.evidence}</span></div>}
+    {(accepting||done(t))&&<div className="run-row"><span title={t.evidence}>v{t.rev} 审查通过 · {t.evidence}</span></div>}
     {idle&&mode&&<form className="run-row" onSubmit={e=>{
       e.preventDefault()
       if(edit(()=>mode==='test'?advance(r,t,note):reject(r,t,note))){setMode('');setNote('')}

@@ -22,6 +22,16 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class Ply2NativeDialog {
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int command);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out int value, int size);
+    public static string Frame(IntPtr h) {
+        int dark, color;
+        int d = DwmGetWindowAttribute(h, 20, out dark, 4);
+        int c = DwmGetWindowAttribute(h, 35, out color, 4);
+        if (d != 0) throw new Exception("Windows frame mode not available");
+        return "dark=" + dark + ", caption=" + (c==0 ? color.ToString() : "system");
+    }
     private delegate bool EnumChild(IntPtr hwnd, IntPtr state);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumChild callback, IntPtr state);
     [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr control);
@@ -131,11 +141,15 @@ function Wait-For([string]$Label, [scriptblock]$Read, [int]$Seconds = 12) {
 }
 
 function Get-AppWindow {
-    $app.Refresh()
-    $handle = $app.MainWindowHandle
-    if ($handle -ne [IntPtr]::Zero) {
-        [System.Windows.Automation.AutomationElement]::FromHandle($handle)
-    }
+    # After a native picker closes, MainWindowHandle can point to Tao's
+    # thread event target. Bind UIA and screenshots to the same Tauri window.
+    [System.Windows.Automation.AutomationElement]::RootElement.FindAll($children, $condition) |
+        Where-Object { $_.Current.ProcessId -eq $app.Id -and $_.Current.ClassName -eq 'Tauri Window' } |
+        Select-Object -First 1
+}
+
+function Get-AppHandle {
+    [IntPtr](Get-AppWindow).Current.NativeWindowHandle
 }
 
 function Get-WebItems {
@@ -170,6 +184,17 @@ function Enter-WebText([string]$Name, [string]$Text) {
         $current = Find-WebItem $Name $editType
         if ($current) { $current.GetCurrentPattern($valuePattern).Current.Value.TrimEnd("`r", "`n") -ceq $Text.TrimEnd("`r", "`n") }
     } -Seconds 3 | Out-Null
+}
+
+function Get-EditorTheme {
+    Find-WebItem '编辑器主题' ([System.Windows.Automation.ControlType]::ComboBox)
+}
+
+function Assert-EditorTheme([string]$Expected) {
+    Wait-For "editor theme $Expected" {
+        $combo = Get-EditorTheme
+        if ($combo) { $combo.GetCurrentPattern($valuePattern).Current.Value -ceq $Expected }
+    } | Out-Null
 }
 
 function Find-NativeDialog {
@@ -297,6 +322,33 @@ check();
     if ($LASTEXITCODE -ne 0) { throw 'Automatic delivery smoke assertions failed' }
 }
 
+function Measure-Editor([string]$Stage) {
+    Add-Type -AssemblyName System.Drawing
+    $handle = Get-AppHandle
+    if ((Get-AppWindow).Current.IsOffscreen) {
+        # A minimized WebView does not paint. Restore only the isolated
+        # test window without taking focus before sampling its editor.
+        $null = [Ply2NativeDialog]::ShowWindowAsync($handle,4)
+        Wait-For 'visible editor' { !(Get-AppWindow).Current.IsOffscreen } | Out-Null
+    }
+    Start-Sleep -Milliseconds 550
+    $rect = (Get-AppWindow).Current.BoundingRectangle
+    $image = [Drawing.Bitmap]::new([int]$rect.Width, [int]$rect.Height)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    $dc = $graphics.GetHdc()
+    try { if (![Ply2NativeDialog]::PrintWindow($handle,$dc,2)) { throw 'PrintWindow failed' } }
+    finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
+    $light = 0
+    for ($x=0;$x -lt $image.Width;$x+=10) {
+        for ($y=0;$y -lt $image.Height;$y+=10) {
+            if ($image.GetPixel($x,$y).GetBrightness() -gt 0.87) { $light++ }
+        }
+    }
+    $image.Dispose()
+    Write-Host "$Stage editor light samples = $light"
+    return $light
+}
+
 function Start-TestApp {
     $previousProfile = $env:WEBVIEW2_USER_DATA_FOLDER
     $env:WEBVIEW2_USER_DATA_FOLDER = $profile.FullName
@@ -324,6 +376,24 @@ try {
         Click-Web '添加项目'
         Click-Web 'value.mjs'
         Wait-For 'Git file preview' { Find-WebItem '查看差异' $buttonType } | Out-Null
+        $dark = Measure-Editor default
+        Click-Web '设置'
+        Click-Web '编辑器'
+        Assert-EditorTheme '深色'
+        $frame = [Ply2NativeDialog]::Frame((Get-AppHandle))
+        Write-Host "Native title before switch $frame"
+        (Get-EditorTheme).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        $light = Wait-For 'light theme option' { Find-WebItem '浅色' ([System.Windows.Automation.ControlType]::ListItem) }
+        Invoke-Element $light
+        Assert-EditorTheme '浅色'
+        $previewFrame = [Ply2NativeDialog]::Frame((Get-AppHandle))
+        Write-Host "Native title during preview $previewFrame"
+        if ($frame -ne $previewFrame) { throw 'Native title changed during preview' }
+        Click-Web '保存设置'
+        $saved = Wait-For 'light editor after saving' {
+            $samples = Measure-Editor saved
+            if ($samples -gt ($dark + 100)) { $samples }
+        }
         $repo = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName "docs-$tag")
         $note = Join-Path $repo.FullName 'note.md'
         [IO.File]::WriteAllText($note, '# Read-only note')
@@ -338,6 +408,21 @@ try {
         $app = Start-TestApp
         Click-Web 'value.mjs'
         Wait-For 'restored Git file preview' { Find-WebItem '查看差异' $buttonType } | Out-Null
+        $restored = Wait-For 'light editor after restart' {
+            $samples = Measure-Editor restored
+            if ($samples -gt ($dark + 100)) { $samples }
+        }
+        Click-Web '设置'
+        Click-Web '编辑器'
+        Assert-EditorTheme '浅色'
+        Click-Web '取消'
+        Wait-For 'editor settings closed' { !(Get-EditorTheme) } | Out-Null
+        $afterFrame = [Ply2NativeDialog]::Frame((Get-AppHandle))
+        Write-Host "Native title after restart $afterFrame"
+        if ($frame -ne $afterFrame) { throw 'Native title changed' }
+        if ($saved -le ($dark+100) -or $restored -le ($dark+100)) { throw 'Native light editor pixels missing' }
+        Write-Host 'PASS native editor palette before and after restart'
+        Write-Host 'PASS editor theme restored after native process restart'
         if (Find-WebItem 'note.md' $buttonType) { throw 'The rejected folder was restored as a project' }
         if (Find-NativeDialog) { throw 'Restoring saved projects opened the folder picker' }
         if ([IO.File]::ReadAllText($featureFile) -cne $before -or [IO.File]::ReadAllText($note) -cne '# Read-only note') {
@@ -346,13 +431,13 @@ try {
         # Move the isolated database through the same settings picker that users see.
         $repo = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'Ply2 工作目录')
         Click-Web '设置'
-        Click-Web '选择目录'
+        Click-Web '选择目录' -Seconds 30
         Select-ProjectFolder
         Click-Web '保存设置'
         Wait-For 'pending storage preference' { Test-Path -LiteralPath (Join-Path $dataRoot 'storage-root.json') } | Out-Null
         Stop-TestApp $app
         $app = Start-TestApp
-        Click-Web 'value.mjs'
+        Click-Web 'value.mjs' -Seconds 30
         Wait-For 'project after moving storage' { Find-WebItem '查看差异' $buttonType } | Out-Null
         if (!(Test-Path -LiteralPath (Join-Path $repo.FullName 'ply2.sqlite3')) -or
             !(Test-Path -LiteralPath (Join-Path $repo.FullName 'worktrees') -PathType Container)) {

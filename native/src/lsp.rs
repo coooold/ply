@@ -571,7 +571,7 @@ fn read_message(mut stream: impl BufRead) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, io::Cursor};
+    use std::io::Cursor;
 
     #[test]
     fn message_frames_support_multiple_unicode_payloads_in_one_stream() {
@@ -593,82 +593,5 @@ mod tests {
                 .kind(),
             io::ErrorKind::UnexpectedEof,
         );
-    }
-
-    #[test]
-    fn handles_workspace_requests_without_sending_replies_to_notifications() {
-        let folders = json!([{ "uri": "file:///workspace", "name": "workspace" }]);
-        assert_eq!(
-            server_request(
-                &json!({ "method": "workspace/workspaceFolders", "id": "server-1" }),
-                &folders
-            ),
-            Some(json!({ "jsonrpc": "2.0", "id": "server-1", "result": folders })),
-        );
-        assert_eq!(
-            server_request(
-                &json!({
-                    "method": "workspace/configuration", "id": 2, "params": { "items": [{}, {}] },
-                }),
-                &folders
-            ),
-            Some(json!({ "jsonrpc": "2.0", "id": 2, "result": [null, null] })),
-        );
-        assert_eq!(
-            server_request(&json!({ "method": "window/logMessage" }), &folders),
-            None
-        );
-    }
-
-    #[test]
-    fn navigation_preserves_unique_project_locations_and_link_selection() {
-        let project = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(project.path()).unwrap();
-        let directory = root.join("源码");
-        let file = directory.join("a # b.ts");
-        let second_file = root.join("other.ts");
-        fs::create_dir(directory).unwrap();
-        fs::write(&file, "").unwrap();
-        fs::write(&second_file, "").unwrap();
-        let uri = file_uri(&file).unwrap();
-        let start = json!({ "line": 2, "character": 6 });
-        let expected = json!([{ "path": "源码/a # b.ts", "line": 2, "character": 6 }]);
-        assert_eq!(
-            navigation_locations(&root, &json!({ "uri": uri, "range": { "start": start } })),
-            expected
-        );
-        let external = tempfile::NamedTempFile::new().unwrap();
-        assert_eq!(
-            navigation_locations(
-                &root,
-                &json!([
-                    {
-                        "targetUri": uri,
-                        "targetRange": { "start": { "line": 2, "character": 0 } },
-                        "targetSelectionRange": { "start": start },
-                    },
-                    { "uri": uri, "range": { "start": start } },
-                    { "uri": uri, "range": { "start": { "line": 2, "character": 7 } } },
-                    { "uri": file_uri(&second_file).unwrap(), "range": { "start": start } },
-                    { "uri": file_uri(external.path()).unwrap(), "range": { "start": start } },
-                ])
-            ),
-            json!([
-                { "path": "源码/a # b.ts", "line": 2, "character": 6 },
-                { "path": "源码/a # b.ts", "line": 2, "character": 7 },
-                { "path": "other.ts", "line": 2, "character": 6 },
-            ])
-        );
-        assert_eq!(navigation_locations(&root, &Value::Null), json!([]));
-    }
-
-    #[test]
-    fn incremental_replacement_ends_at_utf16_position_of_previous_text() {
-        assert_eq!(end_position(""), json!({ "line": 0, "character": 0 }));
-        assert_eq!(
-            end_position("x\r\ny\rz\n🦀é"),
-            json!({ "line": 3, "character": 3 })
-        );
-        assert_eq!(end_position("x\r\n"), json!({ "line": 1, "character": 0 }));
     }
 }

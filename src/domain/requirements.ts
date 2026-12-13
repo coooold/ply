@@ -1,5 +1,6 @@
 import {request,type GitFlow,type Request,type Workspace} from './workflow.ts'
 import type {FlowDefinition} from './flowDefinition.ts'
+import {requestHandoffPath} from './planFiles.ts'
 
 export type Association={name:string,root?:string}
 
@@ -62,7 +63,16 @@ export function createRequirement(w:Workspace,input:string,selection:Association
 }
 
 export function planPrompt(r:Request,content:string,context?:string){
-  return '请根据以下需求拟定简体中文产品方案和技术方案。首个项目为主项目，说明其他项目的协作范围。列出具体、可验证的验收条件和测试步骤。只返回 JSON 对象，格式为 {"title":"简短标题","goal":"产品目标与用户场景","criteria":["验收条件"],"implementation":"实现思路与项目分工","verification":["验证步骤"]}。请结合关联项目的实际情况分析以下 JSON 中的需求资料。如果内容仅为登录页或无法判断需求，返回 {"error":"未获取需求正文"}。\n'+JSON.stringify({projects:r.projects,content,context:context||undefined})
+  const handoff=requestHandoffPath(r)
+  return [
+    '请根据以下需求拟定简体中文产品方案和技术方案。首个项目为主项目，说明其他项目的协作范围。',
+    ...(handoff?[`请在当前 Chat 提交方案。Ply2 会将本轮需求和方案路径写入主项目的 ${handoff.path}，两份正文分别存入同目录的 product.md 和 technical.md。后续 Agent 从该目录接续。`]:[]),
+    'goal 写清现有入口、用户操作、预期变化和应保留的行为。将未明确的选择标为假设。criteria 每项对应一个可观察的结果。',
+    'implementation 根据关联项目中的现有代码说明改动位置、状态归属和数据流，区分已核对的事实和待核实的推断。',
+    'verification 对应每条验收条件，写明输入、操作和预期结果。涉及持久化时区分页面重载与应用重启。验证计划与已执行的检查分开写。',
+    '只返回 JSON 对象，格式为 {"title":"简短标题","goal":"产品目标与用户场景","criteria":["验收条件"],"implementation":"实现思路与项目分工","verification":["验证步骤"]}。如果内容仅为登录页或无法判断需求，返回 {"error":"未获取需求正文"}。',
+    JSON.stringify({projects:r.projects,content,context:context||undefined})
+  ].join('\n')
 }
 
 export function parsePlan(reply:string):Plan{

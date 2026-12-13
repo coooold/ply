@@ -1,5 +1,5 @@
 import {defaultAgentOptions,type Agent,type AgentOptions} from './agents.ts'
-import {affected,checks,done,get,invalidate,label,state,type Request,type SoloChat,type Task,type Workspace} from './workflow.ts'
+import {affected,checks,get,invalidate,type Request,type SoloChat,type Task,type Workspace} from './workflow.ts'
 import {requestScope} from './directories.ts'
 import type {FileChange} from '../platform/taskChanges.ts'
 import type {AutoTestResult} from '../platform/autoTests.ts'
@@ -42,15 +42,18 @@ function failed(r:Request,t:Task,step:QualityStep,detail:string){
   delete t.review;delete t.test;delete t.evidence;delete t.accepted
   schedule(t,{...step,kind:'修复',attempt},step.developer,'第 '+attempt+' 次自动修复 · '+step.kind+'未通过。请修复当前任务并说明改动和验证结果。\n'+detail.slice(-8000))
 }
-export function reviewPrompt(t:Task){
+export function reviewContext(t:Task,maxBytes=24000){
   const changes=t.changes??[]
-  const budget=Math.max(160,Math.floor(24000/(2*changes.length)))
+  const budget=Math.floor(maxBytes/(2*Math.max(1,changes.length)))
   const files=changes.map(f=>({root:f.root,path:f.path,status:f.status,commit:f.commit,
     before:f.before.slice(0,budget),after:f.after.slice(0,budget),binary:f.binary,
     truncated:Math.max(f.before.length,f.after.length)>budget}))
+  return {验收条件:checks(t),开发结果:t.result?.slice(-3000),任务差异:files}
+}
+export function reviewPrompt(t:Task,context=reviewContext(t)){
   return ['请作为独立审查者，核对当前版本的实现、任务差异、验收条件与潜在回归。大文件请结合磁盘内容检查。',
     '仅返回 JSON 对象 {"passed":true,"summary":"审查依据"}。如有阻塞问题，passed 为 false，summary 列出文件、行号、问题和修复建议。',
-    JSON.stringify({验收条件:checks(t),开发结果:t.result?.slice(-3000),任务差异:files})].join('\n')
+    JSON.stringify(context)].join('\n')
 }
 export function currentStep(t:Task,s:QualityStep){
   return s.rev===t.rev&&(s.kind==='修复'?t.phase==='开发':s.kind===t.phase)&&
@@ -113,16 +116,16 @@ export function matchesVersion(t:Task,files:FileChange[]){
   })
 }
 export const projectKey=(r:Request,root:string)=>r.gitFlow?.workspaces.find(ws=>ws.workspaceRoot===root)?.projectRoot??root
-export function projectGuidance(w:Workspace,r:Request,t?:Task){
+export function projectGuidance(w:Workspace,r:Request,t?:Task,allContracts=r.contracts??[]){
   const knowledge=requestScope(r).flatMap(p=>{
     const text=p.root&&w.knowledge?.[projectKey(r,p.root)]
     return text&&(!t?.scopedProject||p.name===t.project)?[{project:p.name,text}]:[]
   })
-  const contracts=(r.contracts??[]).filter(c=>!t||c.provider===t.id||c.consumers.includes(t.id))
+  const contracts=allContracts.filter(c=>!t||c.provider===t.id||c.consumers.includes(t.id))
   return {knowledge,contracts}
 }
-export function guidance(w:Workspace,r:Request,t?:Task){
-  const {knowledge,contracts}=projectGuidance(w,r,t)
+export function guidance(w:Workspace,r:Request,t?:Task,allContracts?:Contract[]){
+  const {knowledge,contracts}=projectGuidance(w,r,t,allContracts)
   return knowledge.length||contracts.length?JSON.stringify({项目知识:knowledge,接口约定:contracts})+'\n':''
 }
 export function soloKnowledge(w:Workspace,solo:SoloChat){
@@ -156,19 +159,4 @@ export function setContract(r:Request,c:Contract){
   invalidate(r,get(r,c.provider))
   if(previous)Object.assign(previous,c)
   else (r.contracts??=[]).push(c)
-}
-export function deliveryReport(r:Request){
-  const tasks=r.tasks.filter(t=>t.kind!=='设计')
-  return ['# '+r.title+' · 交付报告',tasks.filter(done).length+' / '+tasks.length+' 个执行任务已验收',
-    ...tasks.map(t=>['## '+label(t)+' · v'+t.rev+' · '+t.phase,
-      '项目 '+(t.scopedProject?t.project:requestScope(r).map(p=>p.name).join('、'))+' · '+state(r,t),
-      t.deps.length?'前置任务 '+t.deps.map(id=>'T'+id).join('、'):'',
-      t.result,t.reason,t.review===t.rev?'审查通过':'',t.test===t.rev?t.evidence:'',
-      ...(t.qualityLog??[]).map(a=>'- v'+a.rev+' '+a.stage+' · '+a.by+' · '+(a.passed===undefined?'':a.passed?'通过':'未通过')+' '+a.summary.slice(-800)),
-      ...(t.changes??[]).map(f=>'- '+f.path+' · '+(f.commit??'未提交')),
-      ...(t.changeCommits??[]).map(c=>'- '+c.hash+' '+c.message)].filter(Boolean).join('\n')),
-    ...(r.contracts??[]).map(c=>'## '+c.name+' · T'+c.provider+' → '+c.consumers.map(id=>'T'+id).join('、')+'\n'+c.text),
-    r.flow?.results.review&&'## 整体评审\n'+r.flow.results.review,
-    r.flow?.results.archive&&'## 需求归档\n'+r.flow.results.archive,
-    r.gitFlow?.completed==='merged'?'已合并到默认分支':r.gitFlow?.mergeError].filter(Boolean).join('\n\n')
 }

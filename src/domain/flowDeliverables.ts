@@ -35,7 +35,7 @@ function writePlan(r:Request,{document,markdown}:Record<string,unknown>){
   return saved()
 }
 
-type TaskSpec={name:string,project:string,deps:number[],parentId?:number|null}
+type TaskSpec={name:string,project:string,deps:number[],parentId?:number|null,description?:string,acceptanceCriteria?:string[]}
 const taskId=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0
 
 function createTasks(r:Request,{tasks}:Record<string,unknown>){
@@ -44,14 +44,18 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
   const names=projects.length?projects:['']
   const specs=tasks.map((raw:unknown):TaskSpec=>{
     if(!raw||typeof raw!=='object')throw Error('请补全任务名称、项目和前置任务。')
-    const {name,project,deps,parentId}=raw as Record<string,unknown>
+    const {name,project,deps,parentId,description,acceptanceCriteria}=raw as Record<string,unknown>
     if(typeof name!=='string'||!name.trim())throw Error('请填写任务名称。')
     if(typeof project!=='string'||!names.includes(project))throw Error('请选择需求关联的项目。')
     if(!Array.isArray(deps)||!deps.every(taskId))throw Error('前置任务须使用任务编号。')
     if(r.autoDeliver&&deps.some(id=>r.tasks.some(t=>t.id===id&&t.kind==='设计')))
       throw Error('方案已随任务提供，deps 只填写有执行依赖的开发任务编号。')
     if(parentId!==undefined&&parentId!==null&&!taskId(parentId))throw Error('上级任务须使用任务编号。')
-    return {name:name.trim(),project,deps:[...new Set<number>(deps)],parentId}
+    if(description!==undefined&&(typeof description!=='string'||!description.trim()))throw Error('请填写具体的任务说明。')
+    if(acceptanceCriteria!==undefined&&(!Array.isArray(acceptanceCriteria)||!acceptanceCriteria.length||
+      !acceptanceCriteria.every(line=>typeof line==='string'&&line.trim())))throw Error('请填写可验证的任务验收条件。')
+    return {name:name.trim(),project,deps:[...new Set<number>(deps)],parentId,
+      description:description?.trim(),acceptanceCriteria:acceptanceCriteria?.map(line=>line.trim())}
   })
 
   let nextId=nextTaskId(r)
@@ -65,7 +69,10 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
       const task=matches[0]
       if(matches.length!==1||task.kind!=='开发'||
         task.deps.length!==spec.deps.length||task.deps.some(id=>!spec.deps.includes(id))||
-        spec.parentId!==undefined&&task.parentId!==(spec.parentId??undefined))
+        spec.parentId!==undefined&&task.parentId!==(spec.parentId??undefined)||
+        spec.description!==undefined&&task.description!==spec.description||
+        spec.acceptanceCriteria!==undefined&&(task.acceptanceCriteria?.length!==spec.acceptanceCriteria.length||
+          spec.acceptanceCriteria.some((line,index)=>line!==task.acceptanceCriteria?.[index])))
         throw Error('同名任务与本次开发计划不一致 '+label(task)+'。')
       return {spec,id:task.id,existing:true}
     }
@@ -109,6 +116,8 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
     if(spec.project&&r.projects?.length)task.scopedProject=true
     task.deps=spec.deps
     if(spec.parentId!=null)task.parentId=spec.parentId
+    if(spec.description!==undefined)task.description=spec.description
+    if(spec.acceptanceCriteria!==undefined)task.acceptanceCriteria=spec.acceptanceCriteria
     return task
   })
   for(const task of created)revealPlanTask(r,task)
@@ -157,6 +166,9 @@ export const deliverableTools:FlowTool[]=[
     parameters:{type:'object',additionalProperties:false,required:['tasks'],properties:{
       tasks:{type:'array',minItems:1,items:{type:'object',additionalProperties:false,required:['name','project','deps'],properties:{
         name:{type:'string',minLength:1,description:'任务名称。'},
+        description:{type:'string',minLength:1,description:'交给开发和审查 Agent 的任务说明。写清本任务负责的范围、具体产物及与其他任务的交接。'},
+        acceptanceCriteria:{type:'array',minItems:1,items:{type:'string',minLength:1},
+          description:'交给开发和审查 Agent 的本任务验收条件。每项说明验证输入或操作和预期结果。'},
         project:{type:'string',description:'需求关联项目的名称。未关联项目时填写空字符串。'},
         deps:{type:'array',items:{type:'integer',minimum:1},description:'执行前置任务的数字编号，例如 2 表示 T2。可以引用本批新任务。没有前置任务时填空数组。'},
         parentId:{type:['integer','null'],minimum:1,description:'开发计划中的上级开发任务编号，可以引用本批新任务。新建顶层任务时省略或填 null。重复提交已有任务时可省略。'}

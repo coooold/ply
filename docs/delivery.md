@@ -1,6 +1,13 @@
 # Ply2 自身的验证与交付
 
-从一句需求开始执行 `npm run auto -- "需求"`。它会组织独立的开发、测试、审查、返修与验收，成功后执行本页的完整交付，详见[自动交付指南](autopilot.md)。
+要让 Agent 修改并打包本仓库，执行 `npm run auto -- "需求"`。它会组织独立的开发、测试、审查、返修与验收，成功后执行本页的完整交付，详见[自动交付指南](autopilot.md)。
+
+| 目标 | 入口 | 产物 |
+| --- | --- | --- |
+| 启动开发版 | `npm run desktop` 或[隔离实例](isolated.md) | 本机桌面窗口 |
+| 仅打包当前源码 | `npm run package` | Windows 的 `artifacts/Ply2.exe` 或 macOS 的 `src-tauri/target/release/bundle/dmg/` |
+| 验证并打包 | `npm run deliver` | `artifacts/<运行编号>/` 下的包、报告和校验清单 |
+| 从需求开发到打包 | `npm run auto -- "需求"` | `artifacts/auto-<编号>/` 下的交付物、工作流记录和补丁 |
 
 ## 第一次运行
 
@@ -8,41 +15,65 @@
 
 ```sh
 npm ci
-npx playwright install chromium
 npm run doctor
 npm run check
-npm run verify -- smoke
 ```
 
-`doctor` 检查 Git 基线、锁定的直接依赖、编译工具和 Chromium 启动。首次安装及 Cargo 缓存未就绪时需要网络。日常验证采用测试项目和模拟的模型响应，真实模型或语言服务器集成通过 [README](../README.md#真实集成验证) 的独立命令执行。
+`doctor` 检查 Git 基线、锁定的直接依赖和编译工具。首次安装及 Cargo 缓存未就绪时需要网络。真实模型或语言服务器集成通过[真实集成验证](#真实集成验证)的独立命令执行。
+
+## 开发与本地打包
+
+安装依赖后运行 `npm run desktop`。单独运行 `npm run build` 只生成 `dist` 前端资源。桌面命令使用 npm 锁定的 Tauri CLI 2。Windows 也可以双击 [package-windows.bat](../package-windows.bat)，脚本会依次执行 `npm ci` 和 `npm run package`，传入 `/no-pause` 可跳过结束时的暂停。
+
+首次打包需要下载平台工具。非 CI 环境的桌面脚本为 Rustup 设置 RSProxy 默认值，桌面壳使用 [Cargo 配置](../src-tauri/.cargo/config.toml) 中的稀疏索引。独立 native 库仍可使用 crates.io 缓存。
+
+如需在 Windows 当前用户的所有项目中应用国内源，可在有用户目录和注册表写权限的 PowerShell 中执行下列脚本。已有 Cargo 配置会先备份，如发现冲突的源定义则中止。脚本设置用户级 npm、Cargo、Rustup。重新打开终端后生效。
+
+```powershell
+.\scripts\use-cn-mirrors.ps1
+```
 
 ## 选择验证范围
 
 | 目标 | 命令 | 证据范围 |
 | --- | --- | --- |
-| 快速反馈 | `npm run check` | TypeScript 类型、领域与脚本单测、领域运行时依赖检查 |
+| 快速反馈 | `npm run check` | TypeScript 类型、领域与脚本单测 |
 | 改动选测 | `npm run verify -- changed` | 包含暂存、未暂存及未跟踪文件，工作树干净时使用最近提交 |
 | 分支对比 | `npm run verify -- changed --base main` | 从共同祖先到当前工作区，含本地改动 |
-| 专项 | `npm run verify -- editor`、`requirements`、`workspace` | 快速检查及相关用户交互 |
+| 专项 | `npm run verify -- editor`、`requirements`、`workspace` | TypeScript 类型检查和对应范围的 Node 单测 |
 | 本地服务 | `npm run verify -- native` | 快速检查、前端构建、Rust 库与桌面壳测试 |
-| 界面 | `npm run test:ui`、`npm run verify -- ui/parallel-plans` | 自动构建，运行所有顶层浏览器测试或指定脚本 |
-| 场景 | `npm run verify -- scenarios`、`npm run scenario -- save-conflict` | 一组独立场景或单独复现，追加 `--hold` 保留窗口 |
-| 原生窗口 | `npm run verify -- smoke --windows-smoke` | 短浏览器回归及真实 Windows 项目选择、预览、重启、迁移 |
-| 全量回归 | `npm run verify:all` | 类型、单测、构建、两个 Cargo 测试套件、所有场景及浏览器回归 |
-| 自动交付 | `npm run deliver` | 全量回归、七项缺陷对照、桌面打包、版本和文件校验 |
+| 原生窗口 | `npm run test:windows -- -ProjectsOnly` | 真实 Windows 项目选择、预览、重启和迁移 |
+| 全量回归 | `npm run verify:all` | 类型、全量 Node 单测、前端构建、两个 Cargo 测试套件 |
+| 自动交付 | `npm run deliver` | 全量回归、三项缺陷对照、桌面打包、版本和文件校验 |
 
-运行 `npm run verify -- --list` 查看实时列表。影响范围映射在 [suites.mjs](../scripts/validation/suites.mjs)。改动涉及共享入口或未知源码时回退至全量。新增测试时，顶层 `tests/*.test.mjs` 由 Node 自动发现，其余顶层 `.mjs` 除共享桌面替身外均作为独立浏览器套件。浏览器用 [launchBrowser](../tests/diagnostics/evidence.mjs) 打开，调用 `browser.closePage(page)` 保存多窗口证据。场景通过 [index.mjs](../tests/scenarios/index.mjs) 登记，每步用 `step(名称, async 操作)` 描述。
+运行 `npm run verify -- --list` 查看实时列表。脚本可用 `npm run --silent verify -- --list --json` 获取 `targets`。仅改普通文档时，`changed` 运行快速检查。内置 `skills/` 是产品资源，参与选测。
+
+影响范围映射在 [suites.mjs](../scripts/validation/suites.mjs)。`changed` 遇到源码、配置或内置技能改动时也运行原生验证。顶层 `tests/*.test.mjs` 由 Node 自动发现，新增用例沿用[黄金单测](../AGENTS.md#黄金单测)的筛选标准。
 
 ## 根据证据修复
 
-每次执行输出独立的 `.cache/runs/<运行编号>/report.json`。报告记录源码提交、工作区摘要、验证选择、命令、退出码、耗时和重跑入口。浏览器使用本轮专属的前端资源。每项有独立日志，某套测试失败后继续执行其他可运行项，最终退出码仍为非零。构建失败会跳过依赖该构建的验证。
+每次执行输出独立的 `.cache/runs/<运行编号>/report.json`。报告记录源码提交、工作区摘要、验证选择、命令、退出码、耗时和重跑入口。每项有独立日志，某套测试失败后继续执行其他可运行项，最终退出码仍为非零。构建失败会跳过依赖该构建的验证。
 
-1. 从失败项的 `output.log` 和 `steps.json` 找到首个行为差异。具名场景保留每一步完成后的截图和状态。
-2. 用 `screenshot.png` 查看结束时的界面，`state.json` 对照替身工作区与磁盘，`ipc.json` 查看方法、路径、结果摘要、异常和耗时。`console.json` 保存页面错误。自定义替身可能只提供部分状态。
-3. 用 `npx playwright show-trace <trace.zip 路径>` 检查操作时序。修复后先运行报告中的重跑命令，再运行受影响的回归。
-4. 验证断言本身时执行 `npm run scenario -- save-conflict --inject-conflict`。该次仅在测试替身中模拟先覆盖磁盘再报错，应退出非零并显示两份内容的差异。去掉注入参数后应通过。
+1. 从失败项的 `output.log` 找到首个断言失败或命令错误。
+2. 修复后用报告中的重跑命令复核，再运行受影响的回归。涉及系统窗口时，在隔离实例中记录操作与实际结果。
 
 并行开发为独立改动使用独立 Git 工作树。每个工作树用 `npm ci` 准备依赖。[隔离开发命令](isolated.md)提供独立 WebView、数据库、测试仓库和端口。审查时按原始需求核对受影响入口，参考 [Skill](../.agents/skills/ply2-delivery/SKILL.md) 与 [AI 研发评测](../benchmarks/README.md)。
+
+## 真实集成验证
+
+运行 `npm run test:lsp` 可用临时项目检查 JavaScript、TypeScript、Go 和 PHP 的定义跳转及未保存文本补全。缺少的语言服务器会安装到临时目录，可能需要联网。
+
+以下命令会调用已登录的 Codex CLI，Windows 测试还会生成需求方案，消耗模型额度。只使用自动创建的临时 Git 项目。运行前确保 Git、Node.js、Rust、Codex 均在 PATH 中。
+
+```sh
+npm run test:live
+npm run test:windows
+```
+
+- `test:live` 使用两个独立的临时 Git 项目，验证 Codex 能读取各自的随机标识并交叉写入文件。另一个用例检查 Node.js 测试失败、Codex 提议修复、写回、Git 差异和测试通过的完整流程。
+- `test:windows` 还需要 Windows、PowerShell 7、WebView2 和可交互的桌面。脚本使用独立的应用标识、SQLite 数据库和 WebView 配置，检查原生目录授权、创建需求、绑定任务、采纳 Codex 建议、写回、审查、项目测试、验收和重启恢复。测试保留临时仓库及隔离数据以便复查，不使用正式工作区。
+
+无模型的 Windows 原生验收见[隔离开发指南](isolated.md#windows-原生验收)。
 
 ## 交付物
 

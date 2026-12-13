@@ -3,8 +3,8 @@ import {ChatDirectory} from './ChatDirectory'
 import {ChatLog,StopButton} from './ChatLog'
 import {ChatInsights} from './ChatInsights'
 import {useComposerPopover} from './useComposerPopover'
-import {useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {ArrowUp,ChevronDown,MessageSquare,Paperclip,Zap} from 'lucide-react'
+import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react'
+import {ArrowUp,ChevronDown,Info,MessageSquare,Paperclip,Zap} from 'lucide-react'
 import type {ChatAttachment} from '../domain/chatAttachments.ts'
 import {label} from '../domain/workflow.ts'
 import {newRequestInput} from '../domain/conversation.ts'
@@ -28,7 +28,8 @@ export function Chat(){
   const box=useRef<HTMLTextAreaElement>(null)
   const upload=useRef<HTMLInputElement>(null)
   const [reading,read]=useState(0)
-  const active=running.find(job=>job.channel===channel)
+  const planningNode=node&&node.id===flow?.definition.nodes[0]?.id
+  const active=running.find(job=>job.channel===channel||planningNode&&job.channel===r.talk)
   const task=!solo&&!node?t:undefined
   const primary=task&&runScope({request:r,task,channel,title:label(task)}).find(project=>
     project.root&&!w.projects?.some(registered=>registered.root===project.root&&registered.folder))?.root
@@ -44,6 +45,8 @@ export function Chat(){
   const fastState=!fastAvailable?'当前模型不支持':fastOn?'已开启':'已关闭'
   const settingsDisabled=!!active
   const settings=useComposerPopover(channel,settingsDisabled)
+  const details=useComposerPopover(channel)
+  const detailsId=useId()
   function choose(next:AgentOptions){
     edit(()=>{channel.composer={...next,fast:next.fast&&supportsFast(next)}})
   }
@@ -82,16 +85,28 @@ export function Chat(){
     void send(channel)
     box.current?.focus()
   }
-  return <section className="chat session-chat" aria-label={title}>
+  return <section id="workspace-chat" className="chat session-chat" aria-label={title}>
     <div className="row chatHead"><MessageSquare aria-hidden="true"/><b title={title}>{title}</b>
       {node&&<small className="node-context" title={r.title}>{r.title}</small>}
-      {node&&current&&current!==node&&<button className="blue node-current" onClick={()=>showNode(r,current.id)}>当前 · {current.title}</button>}
+      {node&&current&&current!==node&&<button className="blue node-current" title={'当前 · '+current.title} onClick={()=>showNode(r,current.id)}>当前 · {current.title}</button>}
       {node&&!current&&<small className="green">流程已完成</small>}
+      <div className="chat-insights-anchor" {...details.containerProps}>
+        <button type="button" className="chat-insights-toggle" {...details.triggerProps}
+          aria-label="会话详情" aria-controls={detailsId} title="会话详情"
+          onClick={event=>{
+            event.currentTarget.focus({preventScroll:true})
+            details.triggerProps.onClick()
+          }}>
+          <Info aria-hidden="true"/>
+        </button>
+        <section className="chat-insights" id={detailsId} aria-label="会话详情" hidden={!details.open}>
+          {details.open&&<ChatInsights channel={channel} run={active?.run} references={references}/>}
+        </section>
+      </div>
     </div>
     <ChatDirectory/>
     <div className="chat-controls">
       <RunControls channel={channel}/>
-      <ChatInsights key={title} channel={channel} run={active?.run} references={references}/>
     </div>
     <ChatLog channel={channel} run={active?.run} node={!!node} insert={insert}/>
     <div className="compose" aria-busy={reading>0}>

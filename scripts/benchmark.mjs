@@ -65,12 +65,8 @@ async function modify(folder, task) {
 
 async function execute(folder, args) {
   const start = performance.now()
-  const env = {...process.env}
-  delete env.PLY2_INJECT_CONFLICT
-  delete env.PLY2_EVIDENCE
-  delete env.PLY2_DIST
   try {
-    const {stdout, stderr} = await runNode(process.execPath, args, {cwd: folder, env, timeout: 120_000, maxBuffer: 4 * 1024 * 1024})
+    const {stdout, stderr} = await runNode(process.execPath, args, {cwd: folder, timeout: 120_000, maxBuffer: 4 * 1024 * 1024})
     return {exitCode: 0, durationMs: Math.round(performance.now() - start), output: stdout + stderr}
   } catch (error) {
     if (typeof error.code !== 'number' && !error.killed) throw error
@@ -80,15 +76,10 @@ async function execute(folder, args) {
 }
 
 async function verify(folder, task) {
-  const buildArgs = ['scripts/build.mjs']
-  const build = task.build ? await execute(folder, buildArgs) : undefined
-  if (build?.exitCode) return {phase: 'build', ...build}
   const result = await execute(folder, task.check)
   return {
     ...result, phase: 'acceptance',
-    durationMs: (build?.durationMs ?? 0) + result.durationMs,
-    output: (build ? '$ node ' + buildArgs.join(' ') + '\n' + build.output : '') +
-      '$ node ' + task.check.join(' ') + '\n' + result.output
+    output: '$ node ' + task.check.join(' ') + '\n' + result.output
   }
 }
 
@@ -175,7 +166,6 @@ async function accept(id) {
       await copyEntries(record.initial, folder, harness)
       await copyEntries(record.workspace, folder, application)
       await linkDependencies(folder)
-      await mkdir(join(folder, '.cache'), {recursive: true})
       const {phase, exitCode, durationMs, output} = await verify(folder, task)
       const finishedAt = stamp()
       const log = join(reports, record.id + '.acceptance-' + (record.acceptances.length + 1) + '.log')
@@ -291,7 +281,6 @@ async function selfCheck(id) {
   try {
     await copyEntries(root, folder, [...application, ...harness])
     await linkDependencies(folder)
-    await mkdir(join(folder, '.cache'), {recursive: true})
     let ok = true
     for (const key of selected) {
       const task = tasks[key]
@@ -301,8 +290,7 @@ async function selfCheck(id) {
       try {
         await modify(folder, task)
         const flawed = await verify(folder, task)
-        const passed = clean.exitCode === 0 && flawed.exitCode !== 0 &&
-          flawed.phase === 'acceptance' && task.failure.test(flawed.output)
+        const passed = clean.exitCode === 0 && flawed.exitCode !== 0 && task.failure.test(flawed.output)
         console.log(key + ' ' + task.title + ' · ' + (passed ? '正常版通过，缺陷版被验收识别' : '对照失败'))
         if (!passed) console.error('正常版\n' + clean.output + '\n缺陷版\n' + flawed.output)
         ok &&= passed
@@ -334,7 +322,7 @@ async function main(argv) {
     case 'summary': await summary(values.json); break
     case 'self-check': if (!await selfCheck(id)) process.exitCode = 1; break
     case undefined:
-    case 'help': console.log('list | prepare E01 [--model <模型>] [--from <尝试>] | accept <尝试> | record <尝试> [--interventions <次数>] [--cost <金额> --currency <货币>] [--reopened <次数>] | summary [--json] | self-check [all|E01]'); break
+    case 'help': console.log('list | prepare <任务> [--model <模型>] [--from <尝试>] | accept <尝试> | record <尝试> [--interventions <次数>] [--cost <金额> --currency <货币>] [--reopened <次数>] | summary [--json] | self-check [all|<任务>]'); break
     default: throw Error('未知命令 · ' + command)
   }
 }

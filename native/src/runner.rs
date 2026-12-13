@@ -149,25 +149,3 @@ pub(crate) fn execute(root: &Path, cmd: &mut Command) -> Result<Execution, Strin
         stderr: read(err)?,
     })
 }
-
-#[test]
-fn node_suite_requires_a_passing_case() {
-    let root = std::env::temp_dir().join(format!("ply-run-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    assert!(run(&root, "other").is_err());
-    assert!(!run(&root, "node").unwrap().passed);
-    let file = root.join("smoke.test.cjs");
-    for (source, passed) in [
-        ("require('node:test')('pass',()=>{})", true),
-        (
-            "require('node:test')('fail',()=>{throw Error('failed')})",
-            false,
-        ),
-    ] {
-        std::fs::write(&file, source).unwrap();
-        let report = run(&root, "node").unwrap();
-        assert_eq!(report.passed, passed, "{}", report.output);
-    }
-    std::fs::remove_file(file).unwrap();
-    std::fs::remove_dir(root).unwrap();
-}

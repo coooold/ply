@@ -1,0 +1,8 @@
+{
+  "common.save": "Save",
+  "common.cancel": "Cancel",
+  "common.close": "Close",
+  "common.project": "Project {name}",
+  "workspace.resizeSidebar": "Resize sidebar",
+  "workspace.resizeChat": "Resize conversation pane"
+}

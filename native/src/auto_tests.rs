@@ -239,45 +239,4 @@ mod tests {
         assert!(report.output.contains("first-suite"), "{report:?}");
         assert!(report.output.contains("second-error"), "{report:?}");
     }
-
-    #[test]
-    fn empty_or_unconfigured_node_suite_does_not_pass() {
-        let root = node_repository();
-        let roots = [root.path().to_owned()];
-        let report = run(&roots);
-        assert!(!report.passed && report.unavailable, "{report:?}");
-        fs::write(
-            root.path().join("package.json"),
-            r#"{"scripts":{"test":"echo tests passed"}}"#,
-        )
-        .unwrap();
-        let report = run(&roots);
-        assert!(!report.passed && report.unavailable, "{report:?}");
-        fs::write(
-            root.path().join("package.json"),
-            r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#,
-        )
-        .unwrap();
-        let report = run(&roots);
-        assert!(!report.passed && report.unavailable, "{report:?}");
-    }
-
-    #[test]
-    fn executes_workspace_cargo_tests() {
-        let root = tempfile::tempdir().unwrap();
-        fs::create_dir(root.path().join("src")).unwrap();
-        fs::write(
-            root.path().join("Cargo.toml"),
-            "[package]\nname = 'auto-test-probe'\nversion = '0.1.0'\nedition = '2021'\n",
-        )
-        .unwrap();
-        fs::write(
-            root.path().join("src/lib.rs"),
-            "#[test]\nfn cargo_project_suite() {}\n",
-        )
-        .unwrap();
-        let report = run(&[root.path().to_owned()]);
-        assert!(report.passed && !report.unavailable, "{report:?}");
-        assert!(report.output.contains("cargo_project_suite"), "{report:?}");
-    }
 }

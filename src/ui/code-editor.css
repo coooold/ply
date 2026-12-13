@@ -40,3 +40,59 @@
 .ply-code-editor .cm-tooltip-autocomplete>ul>li[aria-selected]{background:var(--select);color:white}
 .ply-code-editor .cm-completionMatchedText{color:#96baff;text-decoration:none;font-weight:600}
 .ply-code-editor .cm-completionDetail{color:#adb6c6;font-style:normal}
+
+.ply-code-editor[data-editor-theme=light]{
+  --code-token-keyword:#673ab7;
+  --code-token-string:#17653c;
+  --code-token-number:#8a460a;
+  --code-token-type:#21529a;
+  --code-token-comment:#4b5668;
+  --code-token-function:#2b568a;
+  --code-editor-bg:#f7f9fc;
+  --code-editor-fg:#242e3e;
+  --code-editor-panel:#edf2f8;
+  --code-editor-border:#bbc7d6;
+  --code-editor-muted:#4d5b6e;
+  --code-editor-selected:#d3e3fa;
+  --code-editor-accent:#21529a;
+  background:var(--code-editor-bg);color:var(--code-editor-fg);color-scheme:light;
+}
+.ply-code-editor[data-editor-theme=light] .cm-editor.cm-focused{outline-color:#6783aa}
+.ply-code-editor[data-editor-theme=light] .cm-content{caret-color:var(--code-editor-fg)}
+.ply-code-editor[data-editor-theme=light] .cm-cursor{border-left-color:var(--code-editor-fg)}
+.ply-code-editor[data-editor-theme=light] .cm-gutters{
+  background:var(--code-editor-bg);color:var(--code-editor-muted);border-color:var(--code-editor-border)
+}
+.ply-code-editor[data-editor-theme=light] .cm-foldGutter .cm-gutterElement,
+.ply-code-editor[data-editor-theme=light] .editor-status,
+.ply-code-editor[data-editor-theme=light] .cm-completionDetail{color:var(--code-editor-muted)}
+.ply-code-editor[data-editor-theme=light] .cm-gutters .cm-activeLineGutter{color:var(--code-editor-fg)}
+.ply-code-editor[data-editor-theme=light] .cm-activeLine{background:#e9eff8}
+.ply-code-editor[data-editor-theme=light] .cm-foldPlaceholder,
+.ply-code-editor[data-editor-theme=light] .editor-status button:hover{
+  background:var(--code-editor-selected);color:var(--code-editor-accent)
+}
+.ply-code-editor[data-editor-theme=light] .cm-selectionLayer .cm-selectionBackground{background:#dbe4ef}
+.ply-code-editor[data-editor-theme=light] .cm-editor.cm-focused>.cm-scroller>.cm-selectionLayer .cm-selectionBackground{
+  background:#bfd8fa
+}
+.ply-code-editor[data-editor-theme=light] .cm-searchMatch{background:#ffe7a2}
+.ply-code-editor[data-editor-theme=light] .cm-searchMatch.cm-searchMatch-selected{background:#ffd078}
+.ply-code-editor[data-editor-theme=light] .cm-selectionMatch,
+.ply-code-editor[data-editor-theme=light] .cm-matchingBracket{background:#c6ddf5}
+.ply-code-editor[data-editor-theme=light] .cm-panels{
+  background:var(--code-editor-panel);color:var(--code-editor-fg);border-color:var(--code-editor-border)
+}
+.ply-code-editor[data-editor-theme=light] :is(.cm-textfield,.cm-button,.cm-tooltip){
+  background:var(--code-editor-bg);color:var(--code-editor-fg);border-color:var(--code-editor-border)
+}
+.ply-code-editor[data-editor-theme=light] .cm-button:hover{background:var(--code-editor-selected)}
+.ply-code-editor[data-editor-theme=light] .cm-search input[type=checkbox]{accent-color:var(--code-editor-accent)}
+.ply-code-editor[data-editor-theme=light] .cm-tooltip-autocomplete>ul>li[aria-selected]{
+  background:var(--code-editor-selected);color:var(--code-editor-fg)
+}
+.ply-code-editor[data-editor-theme=light] .cm-completionMatchedText,
+.ply-code-editor[data-editor-theme=light] .cm-navigation-link{color:var(--code-editor-accent)}
+.ply-code-editor[data-editor-theme=light] :is(.cm-jump-target,.cm-jump-line){
+  background:var(--code-editor-selected);color:var(--code-editor-fg)
+}

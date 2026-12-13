@@ -5,7 +5,7 @@ import {LanguageSettings} from './LanguageSettings'
 import {extensionError,normalizeExtensions,type Extensions as Config,type ExtensionSnapshot} from '../domain/extensions'
 import {loadExtensions,saveExtensions,invoke,storageInfo,flush} from '../platform/persistence'
 import {useApp} from './context'
-import {openTask,type Settings as Options} from '../domain/workflow.ts'
+import {openTask,type EditorTheme,type Settings as Options} from '../domain/workflow.ts'
 import {targets,visit,blocked} from '../domain/taskRuns.ts'
 import {openTaskSession} from '../domain/sessionEditor.ts'
 import {agents,models,defaultAgentOptions,type Agent} from '../domain/agents.ts'
@@ -24,7 +24,9 @@ const extensionPages=['skills','servers'] as const
 const languagePage=pages.length-1
 const extensionStart=languagePage-extensionPages.length
 const sizes=(min:number)=>Array.from({length:19-min},(_,n)=>n+min)
-export function Settings({initial,saving,setSaving}:{initial:number,saving:boolean,setSaving:(value:boolean)=>void}){
+export function Settings({initial,saving,setSaving,previewEditorTheme}: {
+  initial:number,saving:boolean,setSaving:(value:boolean)=>void,previewEditorTheme:(theme:EditorTheme)=>void
+}){
   const {w,running,edit,modal,notify}=useApp()
   const [storage,setStorage]=useState<Awaited<ReturnType<typeof storageInfo>>>()
   const [root,setRoot]=useState('')
@@ -68,6 +70,7 @@ export function Settings({initial,saving,setSaving}:{initial:number,saving:boole
     const value=p[key]
     const change=(next:unknown)=>{
       set({...p,[key]:next,...(key==='planner'&&next!==p.planner?{plannerModel:defaultAgentOptions(next as Agent).model}:{})})
+      if(key==='editorTheme'&&(next==='dark'||next==='light'))previewEditorTheme(next)
       fail('')
     }
     return <label className="prefField"><div>{title}{hint&&<small>{hint}</small>}</div>
@@ -127,12 +130,13 @@ export function Settings({initial,saving,setSaving}:{initial:number,saving:boole
     </>,
     <>
       <h4>代码显示</h4>
+      {field('editorTheme','编辑器主题','',['dark','light'],'',['深色','浅色'])}
       {field('font','字号','适用于代码、编辑区和差异视图',sizes(11),' px')}
       {field('tabs','制表符宽度','保留文件已有缩进',[2,4,8],' 个空格')}
       {field('wrap','自动换行','长行按编辑区宽度折行')}
       {field('numbers','显示行号','在文件编辑区显示')}
       <h4>预览</h4>
-      <pre className="source sample" style={appearance(p)}>
+      <pre className="source sample" data-editor-theme={p.editorTheme} style={appearance(p)}>
         <div><i>1</i><span className="purple">function</span> formatTitle(task) {'{'}</div>
         <div><i>2</i><span className="green">{'\t// 显示任务和版本'}</span></div>
         <div><i>3</i>{'\treturn task.name + " · v" + task.rev'}</div>

@@ -109,7 +109,8 @@ function RequestFlow({request, active, children}: {request: Request, active: boo
       const reached = nodeReached(flow, node.id)
       const selected = active && request.activeNode === node.id
       const current = flow.current === node.id
-      const executing = running.some(job => job.channel === flow.sessions[node.id])
+      const executing = running.some(job => job.channel === flow.sessions[node.id] ||
+        node === flow.definition.nodes[0] && job.channel === request.talk)
       const state = executing ? 'running' : Object.hasOwn(flow.results, node.id) ? 'complete' :
         current ? (request.paused ? 'paused' : 'current') : 'pending'
       const {label: status, icon: Marker} = nodeStates[state]
@@ -323,7 +324,7 @@ export function Navigation() {
   const foldAll = (folded: boolean) => edit(() => {
     for (const request of w.requests) request.folded = folded
   })
-  return <aside className="workspace-sidebar" aria-label="会话、需求与任务">
+  return <aside id="workspace-sidebar" className="workspace-sidebar" aria-label="会话、需求与任务">
     <div className="sidebar-tree-scroll" onScroll={event => {
       event.currentTarget.querySelector<HTMLElement>('.project-links:popover-open')?.hidePopover()
     }}>

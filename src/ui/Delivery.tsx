@@ -4,28 +4,24 @@ import {Settings2,X} from 'lucide-react'
 import {useApp} from './context'
 import {requestScope} from '../domain/directories.ts'
 import {affected,done,label,type Task} from '../domain/workflow.ts'
-import {openTaskSession} from '../domain/sessionEditor.ts'
-import {policy,contractImpact,setContract,projectKey,deliveryReport,type Contract,type Automation} from '../domain/automation.ts'
-import {exportSource} from '../platform/persistence'
+import {policy,contractImpact,setContract,projectKey,type Contract,type Automation} from '../domain/automation.ts'
 import './delivery.css'
 
-const sections=['执行流程','项目知识','接口与影响','交付报告'] as const
+const sections=['执行流程','项目知识','接口与影响'] as const
 export function Delivery(){
-  const {r}=useApp()
   const [open,setOpen]=useState(false)
   return <>
-    <button title="需求设置与交付报告" aria-label="需求设置与交付报告" onClick={()=>setOpen(true)}><Settings2/>{r.autoDeliver?'交付报告':'流程'}</button>
+    <button title="需求流程设置" onClick={()=>setOpen(true)}><Settings2/>流程</button>
     {open&&createPortal(<Panel close={()=>setOpen(false)}/>,document.body)}
   </>
 }
 function Panel({close}:{close:()=>void}){
-  const {w,r,edit,notify}=useApp()
+  const {w,r,edit}=useApp()
   const dialog=useRef<HTMLDialogElement>(null)
-  const [page,select]=useState<typeof sections[number]>(r.autoDeliver?'交付报告':'执行流程')
+  const [page,select]=useState<typeof sections[number]>('执行流程')
   const [config,configure]=useState({...policy(r)})
   const [knowledge,remember]=useState({...w.knowledge})
   const roots=requestScope(r).flatMap(p=>p.root?[{name:p.name,key:projectKey(r,p.root)}]:[])
-  const report=deliveryReport(r)
   useEffect(()=>{const el=dialog.current!;el.showModal();return ()=>el.close()},[])
   function save(){
     if(edit(()=>{
@@ -37,7 +33,7 @@ function Panel({close}:{close:()=>void}){
       }
     }))close()
   }
-  return <dialog className="delivery" ref={dialog} onCancel={close} aria-label="需求设置与交付报告">
+  return <dialog className="delivery" ref={dialog} onCancel={close} aria-label="需求流程设置">
     <header className="row"><b>{r.title}</b><button aria-label="关闭" title="关闭" onClick={close}><X/></button></header>
     <nav className="row">{sections.map(name=><button key={name} aria-pressed={page===name} onClick={()=>select(name)}>{name}</button>)}</nav>
     <div className="dialogBody">
@@ -60,43 +56,12 @@ function Panel({close}:{close:()=>void}){
         </label>)}
       </>}
       <section hidden={page!=='接口与影响'}><Interfaces/></section>
-      {page==='交付报告'&&<Report report={report} close={close}/>}
     </div>
     <footer className="row">
       <button className="btn" onClick={close}>关闭</button>
-      {page==='交付报告'?<button className="primary" onClick={()=>void exportSource(report).catch(e=>notify(String(e)))}>导出报告</button>:
-        <button className="primary" onClick={save}>保存流程与知识</button>}
+      <button className="primary" onClick={save}>保存流程与知识</button>
     </footer>
   </dialog>
-}
-function Report({report,close}:{report:string,close:()=>void}){
-  const {w,r,edit,showChanges}=useApp()
-  const tasks=r.tasks.filter(t=>t.kind!=='设计')
-  const summary=r.flow?.results.archive||r.flow?.results.review
-  const visit=(task:Task,changes=false)=>{
-    if(edit(()=>openTaskSession(w,w.requests.indexOf(r),task))){
-      showChanges(changes?task:undefined)
-      close()
-    }
-  }
-  return <section className="delivery-report">
-    <div className="row"><b>{tasks.filter(done).length} / {tasks.length} 个执行任务已验收</b>
-      {r.gitFlow?.completed==='merged'&&<span className="green">已合并到默认分支</span>}</div>
-    {r.gitFlow?.mergeError&&<p className="amber">{r.gitFlow.mergeError}</p>}
-    {tasks.map(task=>{
-      const repairs=task.qualityLog?.filter(entry=>entry.stage==='修复').length
-      return <div className="delivery-task" key={task.id}>
-        <button title={'打开 '+label(task)} onClick={()=>visit(task)}>{label(task)}</button>
-        <span className={done(task)?'green':'dim'}>v{task.rev} · {task.phase}</span>
-        <button className="blue" onClick={()=>visit(task,true)}>变更 {task.changes?.length??0}</button>
-        <small title={task.evidence}>{[task.review===task.rev?'审查通过':'',
-          task.test===task.rev?(task.run?.rev===task.rev?task.run.runner+' 测试通过':task.evidence):'',
-          repairs?'修复 '+repairs+' 次':'',task.changesError||task.reason].filter(Boolean).join(' · ')}</small>
-      </div>
-    })}
-    {summary&&<p>{summary}</p>}
-    <details><summary>完整记录</summary><pre>{report}</pre></details>
-  </section>
 }
 function Interfaces(){
   const {r,edit,t}=useApp()

@@ -2,8 +2,10 @@ import {join} from 'node:path'
 import {existsSync,writeFileSync,readFileSync,unlinkSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
 import {ask} from './agent.mjs'
+import {channel} from './channel.mjs'
+import {withPstack} from './pstack.mjs'
 import {snapshot,fork,commit,diff,integrate} from './git.mjs'
-import {schemas,prompt,files,context,applyEdits,validatePlan} from './protocol.mjs'
+import {schemas,prompt,files,referencedFiles,context,readSnapshot,applyEdits,validatePlan} from './protocol.mjs'
 import {sourceSnapshot} from '../validation/source.mjs'
 
 const show=data=>JSON.stringify(data,null,2)
@@ -13,10 +15,10 @@ export function clean(candidate) {
     throw Error('候选已在调度器外改变，无法复用已有结论 '+candidate.cwd)
   return now
 }
-export function baseCopy(job) {
+export function baseCopy(job,base) {
   const before=sourceSnapshot(job.root)
   const cwd=job.temp('base')
-  const commit=snapshot(job.root,cwd)
+  const commit=snapshot(job.root,cwd,base)
   const {sha256}=sourceSnapshot(cwd)
   if(before.sha256!==sha256 || before.sha256!==sourceSnapshot(job.root).sha256)
     throw Error('创建快照时源码发生变化，恢复任务即可重新采集')
@@ -31,7 +33,7 @@ export async function parallel(operations){
 export function team(job,invoke=ask){
   const {state,stage,temp,signal}=job
   const request=state.request
-  async function call(source,role,body){
+  async function attempt(source,role,body){
     const model=role==='plan'?'gpt-6.3-astra':'gpt-6.2-sol'
     const cwd=temp(role)
     fork(source,cwd)
@@ -39,10 +41,14 @@ export function team(job,invoke=ask){
     for(let n=0;n<2;n++){
       const dir=temp('log-'+role)
       job.event(role,dir)
+      const chat=channel(job,cwd,dir,role,body)
+      const input=withPstack(role,prompt(role,request,chat.body))
       try {
-        const result=await invoke({cwd,dir,model,signal,role,prompt:prompt(role,request,body),schema:schemas[role]})
-        return {result,dir,model}
+        writeFileSync(join(dir,'pstack.json'),JSON.stringify(input.pstack,null,2)+'\n')
+        const result=chat.reply(await invoke({cwd,dir,model,signal,role,prompt:input.prompt,schema:schemas[role],onAction:chat.onAction}))
+        return {result,dir,model,pstack:input.pstack}
       }catch(e){
+        chat.error?.(e.message)
         signal?.throwIfAborted()
         error=e
         job.event(role,e.message)
@@ -50,44 +56,86 @@ export function team(job,invoke=ask){
     }
     throw error
   }
+  async function call(source,role,body,baseline){
+    let extra=''
+    for(let turn=0;turn<5;turn++){
+      const answer=await attempt(source,role,body+(extra?'\n已按请求补充源码，请继续完成当前阶段。'+extra:''))
+      if(!answer.result.reads?.length) return answer
+      const requested=readSnapshot(source,answer.result.reads,baseline)
+      job.event(role,'补充源码 '+answer.result.reads.map(r=>r.path+':'+r.line).join('、'))
+      extra=(extra+requested).slice(-85000)
+    }
+    throw Error(role+' 多次请求源码后未提交阶段成果')
+  }
   async function plan(base){
-    return stage('plan',async()=>{
-      const answer=await call(base.cwd,'plan','仓库路径\n'+files(base.cwd).join('\n')+
-        context(base.cwd,['ARCHITECTURE.md','AGENTS.md','package.json']))
-      validatePlan(answer.result)
+    if(state.done.plan){
+      try{
+        validatePlan(state.done.plan.result)
+        return state.done.plan
+      }catch(error){
+        job.event('plan','重新拆解已保存计划 '+error.message)
+        state.previousPlan=state.done.plan
+        // Keep previous decisions attached to the plan they actually evaluated.
+        if(state.rounds?.length){
+          for(const round of state.rounds) round.plan??=state.previousPlan.result
+          state.planStart=state.rounds.length+1
+        }
+        delete state.done.plan
+      }
+    }
+    const {cwd}=base
+    const matches=referencedFiles(cwd,request)
+    const index='仓库路径\n'+files(cwd).join('\n')+'\n需求原文引用位置\n'+matches.join('\n')
+    const design=(role,input)=>stage(role,async()=>{
+      const answer=await call(cwd,role,input)
+      const {summary,criteria}=answer.result
+      if(!summary.trim() || (role==='product' && (!criteria.length || criteria.some(c=>!c.trim()))))
+        throw Error('设计阶段缺少方案或验收标准 '+role)
       return answer
+    })
+    const product=(await design('product',index+context(cwd,['ARCHITECTURE.md','AGENTS.md','package.json',...matches,
+      'docs/product/editor.md','docs/product/requirements.md','docs/product/workspace.md','docs/settings.md']))).result
+    const technical=(await design('technical',show({product})+'\n'+index+context(cwd,[...product.files,...matches]))).result
+    return stage('plan',async()=>{
+      const input=show({product,technical})+'\n'+index+
+        context(cwd,[...technical.files,...product.files,...matches])
+      let issue=state.previousPlan?'\n上次任务拆解缺少有效覆盖。保留产品范围、任务目标和批次，补齐映射与验证方法。\n'+show(state.previousPlan.result.tasks):''
+      for(let n=0;n<3;n++){
+        const answer=await call(cwd,'plan',input+issue)
+        Object.assign(answer.result,{product:product.summary,technical:technical.summary,criteria:product.criteria})
+        try{
+          validatePlan(answer.result)
+          return answer
+        }catch(error){
+          job.event('plan',error.message)
+          if(n===2) throw error
+          issue='\n上次计划需要修正，保留有效任务并重新输出完整计划。\n'+error.message+'\n'+show(answer.result.tasks)
+        }
+      }
     })
   }
   const sources=plan=>[...plan.tasks.flatMap(t=>t.files),...plan.testFiles]
+  const uiContext=plan=>sources(plan).some(path=>/^src\/(ui\/|main\.tsx)/.test(path))
+    ? ['src-tauri/tauri.conf.json','src/main.tsx'] : []
   async function test(base,plan,feedback=''){
-    const names=[...plan.testFiles,...sources(plan),'tests/AGENTS.md','package.json']
-    let problem=feedback
+    const names=['tests/AGENTS.md',...uiContext(plan),...plan.testFiles,...sources(plan),'package.json']
+    const revision=feedback?'复核上一版独立用例，只修正有证据的测试问题，保留原有行为断言。\n':''
+    let problem=''
     for(let i=0;i<3;i++){
-      const answer=await call(base.cwd,'test',show({criteria:plan.criteria,feedback:problem,existing:files(base.cwd).filter(n=>n.startsWith('tests/'))})+context(base.cwd,names))
+      const answer=await call(base.cwd,'test',revision+show({criteria:plan.criteria,feedback,problem,existing:files(base.cwd).filter(n=>n.startsWith('tests/'))})+context(base.cwd,names))
       const {path,code}=answer.result
-      if(/^tests\/[a-z0-9][a-z0-9_-]*(?:\.test)?\.mjs$/.test(path) && !existsSync(join(base.cwd,path)) && code.trim()) return answer
-      problem='独立用例须返回新的 tests/<英文语义名>.test.mjs 或 tests/<英文语义名>.mjs 和完整代码。请重新生成。'
+      if(/^tests\/[a-z0-9][a-z0-9_-]*\.test\.mjs$/.test(path) && !existsSync(join(base.cwd,path)) && code.trim()) return answer
+      problem='独立用例须返回新的 tests/<英文语义名>.test.mjs 和完整代码。请重新生成。'
     }
     throw Error(problem)
   }
   async function implementation(cwd,plan,task,feedback){
     const role=feedback?'repair':'develop'
-    let issue='',extra=''
+    let issue=''
     for(let n=0;n<5;n++){
-      const body=show({plan,assignment:task.goal,feedback,issue,paths:files(cwd)})+extra+
+      const body=show({plan,assignment:task.goal,feedback,issue,paths:files(cwd)})+
         context(cwd,[...task.files,...sources(plan),'package.json'])
       const answer=await call(cwd,role,body)
-      if(answer.result.reads?.length){
-        const known=new Set(files(cwd))
-        extra=answer.result.reads.map(({path,line})=>{
-          if(!known.has(path)) return '\n路径不存在 '+path
-          const from=Math.max(0,line-1)
-          return '\n--- '+path+' 从第 '+(from+1)+' 行起 ---\n'+readFileSync(join(cwd,path),'utf8')
-            .split('\n').slice(from,from+500).join('\n').slice(0,30000)
-        }).join('').slice(0,85000)
-        issue='已附加请求的源码，请继续给出 edits。'
-        continue
-      }
       const draft=temp('edit')
       const start=fork(cwd,draft)
       try{
@@ -140,10 +188,12 @@ export function team(job,invoke=ask){
     clean(candidate)
     const patch=diff(candidate.cwd,base.commit)
     const overview=execFileSync('git',['diff','--stat',base.commit,'HEAD'],{cwd:candidate.cwd,encoding:'utf8'})
+    const truncated=patch.length>180000
     const body=show({plan,commit:candidate.commit,record})+'\n变动清单\n'+overview+'\n候选差异\n'+
-      patch.slice(0,90000)+'\n独立用例\n'+readFileSync(join(candidate.cwd,candidate.test),'utf8')+
-      context(candidate.cwd,sources(plan),65000)
-    const answer=await call(candidate.cwd,role,body)
+      patch.slice(0,180000)+(truncated?'\n[差异有截断，请按需取回原版与候选文件]\n独立用例\n'+
+        readFileSync(join(candidate.cwd,candidate.test),'utf8'):'')+
+      context(candidate.cwd,[...uiContext(plan),...sources(plan)],Math.max(15000,Math.min(65000,175000-patch.length)))
+    const answer=await call(candidate.cwd,role,body,base.cwd)
     return {...answer,commit:candidate.commit,sha256:candidate.sha256}
   }
   return {plan,test,develop,candidate,evaluate}

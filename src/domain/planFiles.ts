@@ -9,6 +9,16 @@ const idPattern=new RegExp('^'+uuid+'$','i')
 const pathPattern=new RegExp('^\\.ply2/requirements/('+uuid+')/(product|technical)\\.md$','i')
 const normalized=(path:string)=>path.replaceAll('\\','/').replace(/^\.\//,'')
 
+export function requestHandoffPath(r:Request){
+  const root=r.primaryRoot??r.projectRoots?.[0]
+  if(root&&r.id&&idPattern.test(r.id))return {root,path:directory+'/'+r.id+'/handoff.json'}
+}
+
+export function isRequestHandoffFile(path:string){
+  const suffix='/handoff.json'
+  return path.endsWith(suffix)&&!!planDirectoryName(path.slice(0,-suffix.length))
+}
+
 export function planDirectoryName(path:string){
   if(!path.startsWith(directory+'/'))return
   const id=path.slice(directory.length+1)

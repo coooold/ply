@@ -3,17 +3,55 @@
 .markdown-mode svg{width:14px;height:14px}
 .markdown-mode button[aria-pressed=true]{background:var(--select);color:var(--blue)}
 .markdown-editor{height:100%;min-width:0;display:flex;flex-direction:column;background:var(--bg)}
+.markdown-editor[data-editor-theme='light']{
+  color-scheme:light;
+  --bg:#fbfcfe;
+  --panel:#f0f3f8;
+  --bar:#e7ecf4;
+  --line:#c4cfdd;
+  --dim:#516078;
+  --blue:#225bad;
+  --select:#dbe8fa;
+  --amber:#874900;
+  --md-text:#253247;
+  --md-heading:#18263a;
+  --md-caret:#174888;
+  --md-marker:#405f8d;
+  --md-quote-line:#8299b9;
+  --md-quote:#4b5c75;
+  --md-rule:#b5c1d1;
+  --md-inline-code-bg:#e8eef7;
+  --md-inline-code:#284d7c;
+  --md-code-bg:#edf2f8;
+  --md-literal:#475a74;
+  --md-control-line:#a7b5c9;
+  --md-selected-text:#173b6b;
+  --md-table-selection:#5d92d84d;
+  --md-match:#f6dfa1;
+  --md-current-match:#efbb61;
+  --md-popup-shadow:#273b532e;
+  color:var(--md-text);
+}
+.markdown-editor[data-editor-theme='light'] :is(button,select):enabled:hover{
+  color:var(--md-text)
+}
+.markdown-editor[data-editor-theme='light'] :is(button,select):enabled:hover:where(:not([aria-selected=true],[aria-pressed=true],[aria-expanded=true])){
+  background:var(--bar)
+}
+.markdown-editor[data-editor-theme='light'] input::placeholder{color:var(--dim)}
+.markdown-editor[data-editor-theme='light'] :where(button,input,select):focus-visible{outline-color:var(--blue)}
 .markdown-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding:18px}
 .markdown-body{
   min-height:100%;padding:18px clamp(12px,2%,20px) 64px;
-  font-size:var(--code-size,13px);line-height:1.75;color:#d7dbe3;
-  overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;caret-color:#bbd5ff
+  font-size:var(--code-size,13px);line-height:1.75;color:var(--md-text,#d7dbe3);
+  overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;caret-color:var(--md-caret,#bbd5ff)
 }
+.markdown-editor[data-editor-theme='light'] .markdown-body ::selection{background:var(--select);color:var(--md-text)}
 .markdown-body:focus,
 .file-pane:has(.markdown-mode) .cm-editor.cm-focused,
 .skill-markdown>textarea:focus{outline:none}
 .markdown-body :is(h1,h2,h3,h4,h5,h6){
-  margin:1.15em 0 .5em;font-weight:600;line-height:1.45;color:#edf0f6
+  margin:1.15em 0 .5em;font-weight:600;line-height:1.45;color:var(--md-heading,#edf0f6)
 }
 .markdown-body h1{font-size:1.55em;letter-spacing:.01em}
 .markdown-body h2{font-size:1.28em}
@@ -21,23 +59,27 @@
 .markdown-body :is(h4,h5,h6){font-size:1em}
 .markdown-body p{margin:.6em 0}
 .markdown-body :is(ol,ul){padding-left:1.65em;margin:.6em 0}
-.markdown-body li::marker{color:#9cb5dc}
+.markdown-body li::marker{color:var(--md-marker,#9cb5dc)}
 .markdown-body li :is(p,ol,ul){margin:.15em 0}
 .markdown-body ul[data-type=taskList]{list-style:none;padding-left:0}
 .markdown-body ul[data-type=taskList]>li{display:flex;align-items:baseline;gap:7px}
 .markdown-body li>label input{margin:0;accent-color:var(--blue);vertical-align:-2px}
 .markdown-body li>div{min-width:0;flex:1}
-.markdown-body blockquote{border-left:3px solid #536582;padding-left:12px;color:#abb8ce;margin:12px 0}
+.markdown-body blockquote{
+  border-left:3px solid var(--md-quote-line,#536582);padding-left:12px;color:var(--md-quote,#abb8ce);margin:12px 0
+}
 .markdown-body a{color:var(--blue);text-underline-offset:3px}
 .markdown-body img{max-width:100%;height:auto}
-.markdown-body hr{border:0;border-top:1px solid #40444e;margin:1.4em 0}
+.markdown-body hr{border:0;border-top:1px solid var(--md-rule,#40444e);margin:1.4em 0}
 .markdown-body code{font:0.95em/1.6 "SFMono-Regular",Consolas,monospace}
-.markdown-body :not(pre)>code{background:#2c3139;border-radius:4px;color:#c3d8ff;padding:2px 4px}
+.markdown-body :not(pre)>code{
+  background:var(--md-inline-code-bg,#2c3139);border-radius:4px;color:var(--md-inline-code,#c3d8ff);padding:2px 4px
+}
 .markdown-body pre:not(.ply-mermaid-source){
-  margin:12px 0;padding:10px 12px;border-radius:6px;background:#15171b;border:1px solid var(--line);
+  margin:12px 0;padding:10px 12px;border-radius:6px;background:var(--md-code-bg,#15171b);border:1px solid var(--line);
   white-space:pre;overflow:auto;tab-size:var(--tab-width);font-size:1em
 }
-.markdown-body pre[data-markdown-literal]{color:#b5c0d0}
+.markdown-body pre[data-markdown-literal]{color:var(--md-literal,#b5c0d0)}
 .markdown-body>:first-child{margin-top:0}
 .markdown-body>:last-child{margin-bottom:0}
 .markdown-body[contenteditable=true]>p:only-child:has(>br.ProseMirror-trailingBreak:only-child)::before{
@@ -45,18 +87,21 @@
 }
 .md-insert{
   position:fixed;z-index:8;width:min(214px,92vw);padding:4px;overflow:auto;overscroll-behavior:contain;
-  background:var(--panel);border:1px solid #424854;border-radius:7px;box-shadow:0 8px 24px #0006
+  background:var(--panel);border:1px solid var(--md-control-line,#424854);border-radius:7px;
+  box-shadow:0 8px 24px var(--md-popup-shadow,#0006)
 }
 .md-insert button{display:flex;justify-content:flex-start;gap:9px;width:100%;height:30px;padding:4px 8px}
-.md-insert svg{color:#bac4d4}
+.md-insert svg{color:var(--md-literal,#bac4d4)}
 .md-insert kbd{margin-left:auto;color:var(--dim);font:11px ui-monospace,Consolas,monospace}
-.md-insert button[aria-selected=true]{color:#dceaff;background:var(--select)}
+.md-insert button[aria-selected=true]{color:var(--md-selected-text,#dceaff);background:var(--select)}
 .md-insert button[aria-selected=true] svg{color:var(--blue)}
 .md-find{flex:none;padding:4px 6px;background:var(--panel);border-bottom:1px solid var(--line)}
 .md-find>div{display:flex;align-items:center;gap:3px}
 .md-find>div+div{margin:4px 0 0 25px}
-.md-find input{flex:1;min-width:0;padding:2px 6px;background:var(--bg);border:1px solid #444955;border-radius:4px}
+.md-find input{
+  flex:1;min-width:0;padding:2px 6px;background:var(--bg);border:1px solid var(--md-control-line,#444955);border-radius:4px
+}
 .md-find small{flex:none;min-width:30px;text-align:center}
 .md-find button{font-size:11px;padding:4px}
-.md-match{background:#875e22a6}
-.md-match-current{background:#edb761;color:#1b1d21;border-radius:2px}
+.md-match{background:var(--md-match,#875e22a6)}
+.md-match-current{background:var(--md-current-match,#edb761);color:#1b1d21;border-radius:2px}

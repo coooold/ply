@@ -13,7 +13,8 @@ export function nextDeliveryNode(r:Request){
     requestThreads(r).some(c=>c.pending||c.active||c.hold||c.interrupted||c.awaitingReply||c.queue?.length))return
   const id=flow.current
   if(id==='product'){
-    if(r.tasks.slice(0,2).some(t=>t.kind!=='设计'||incomplete(t))||flow.sessions.product?.messages.length)return
+    if(r.tasks.slice(0,2).some(t=>t.kind!=='设计'||incomplete(t))||
+      flow.sessions.product?.messages.some(message=>!message.planning))return
     return 'plan'
   }
   if(id!=='plan'&&id!=='review'&&id!=='archive')return

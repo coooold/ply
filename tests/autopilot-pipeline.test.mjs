@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fork } from '../scripts/autopilot/git.mjs'
 import { jobPath, readJob } from '../scripts/autopilot/job.mjs'
+import { readSnapshot } from '../scripts/autopilot/protocol.mjs'
 import { execute } from '../scripts/autopilot/pipeline.mjs'
 
 const request = '将状态变更为已验收并可正式交付。'
@@ -40,7 +41,7 @@ function runProof(cwd, path) {
   return { ok: result.status === 0, code: result.status, timedOut: false, phase: 'test', output: result.stdout + result.stderr }
 }
 
-function fixture(t, { review = () => judgment(), accept = () => judgment(), deliver = () => ({ ok: true, runId: 'release' }) } = {}) {
+function fixture(t, { testCode = () => proofCode, review = () => judgment(), accept = () => judgment() } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ply2 autopilot pipeline '))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }).trim()
@@ -67,9 +68,9 @@ function fixture(t, { review = () => judgment(), accept = () => judgment(), deli
       const proof = runProof(candidate.cwd, candidate.test)
       return { ok: proof.ok, proof, check: { ok: true } }
     },
-    deliver(job, candidate) {
+    deliver(_job, candidate) {
       calls.push({ name: 'deliver', commit: candidate.commit })
-      return deliver(job, candidate)
+      return { ok: true, runId: 'release' }
     },
   }
 
@@ -78,11 +79,18 @@ function fixture(t, { review = () => judgment(), accept = () => judgment(), deli
     const contents = readFileSync(join(cwd, source), 'utf8')
     calls.push({ name: role, prompt, commit, contents })
     switch (role) {
+      case 'product':
+        return { summary: '显示正式状态', criteria: [request], files: [source] }
+      case 'technical':
+        assert.match(prompt, /显示正式状态/)
+        assert.ok(prompt.includes(baseline))
+        return { summary: '更新状态常量', files: [source] }
       case 'plan':
-        return { summary: request, baseline: 'regression', criteria: [request],
-          tasks: [{ wave: 1, goal: request, files: [source] }], testFiles: [source] }
+        assert.match(prompt, /更新状态常量/)
+        return { summary: request, baseline: 'regression',
+          tasks: [{ wave: 1, goal: request, files: [source], criteria:[1], verification:'运行状态断言' }], testFiles: [source] }
       case 'test':
-        return { summary: '执行独立回归', path: proofPath, code: proofCode }
+        return { summary: '执行独立回归', path: proofPath, code: testCode() }
       case 'develop':
       case 'repair':
         return { summary: request, edits: [{ path: source, before: contents, after: role === 'develop' ? developed : repaired }] }
@@ -115,12 +123,45 @@ function fixture(t, { review = () => judgment(), accept = () => judgment(), deli
   }
 }
 
+test('resampling a conflicting workspace uses the last complete candidate and renews delivery decisions', async t => {
+  const work=fixture(t)
+  await assert.rejects(work.execute({finish(){throw Error('工作区文件已更改')}}),/工作区文件已更改/)
+  const stored=work.stored()
+  const dir=jobPath(work.root,stored.id)
+  delete stored.done.plan.result.tasks[0].criteria
+  stored.rounds.push({round:2})
+  stored.stage='r2-test'
+  stored.status='interrupted'
+  stored.done['r2-develop']=stored.done['r1-develop']
+  writeFileSync(join(dir,'state.json'),JSON.stringify(stored))
+  writeFileSync(join(work.root,source),repaired)
+  const first=work.calls.length
+  const state=await work.execute({id:stored.id,fromWorkspace:'保留并发修改和状态修复'})
+  assert.equal(state.status,'delivered')
+  assert.deepEqual(work.names().slice(first),['plan','baseline','verify','review','accept','deliver','finish'])
+  assert.deepEqual(state.done.plan.result.tasks[0].criteria,[1])
+  assert.match(work.calls.findLast(c=>c.name==='review').prompt,/保留并发修改和状态修复/)
+  assert.equal(readFileSync(state.output,'utf8'),repaired)
+  assert.equal(state.resolution.sourceRound,1)
+  assert.equal(state.resolution.round,3)
+  const current=state.done['r3-candidate']
+  const base=state.done.snapshot
+  assert.notEqual(state.rounds[0].commit,current.commit)
+  const files=readSnapshot(current.cwd,[{path:'@base/'+source,line:1},{path:source,line:1}],base.cwd)
+  assert.ok(files.includes(baseline)&&files.includes(repaired))
+  execFileSync('git',['merge-base','--is-ancestor',base.commit,current.commit],{cwd:current.cwd})
+})
+
 test('acceptance findings trigger repair and re-verification before delivery', async t => {
   const work = fixture(t, {
     accept: ({ contents }) => judgment(contents === developed ? ['status.mjs 仍显示预览状态'] : []),
   })
   const state = await work.execute({ maxRounds: 2 })
   assert.equal(state.status, 'delivered')
+  assert.deepEqual(state.done.plan.result.criteria, [request])
+  assert.equal(state.done.plan.result.product, '显示正式状态')
+  assert.equal(state.done.plan.result.technical, '更新状态常量')
+  assert.match(work.calls.find(call => call.name === 'develop').prompt, /更新状态常量/)
   assert.equal(state.rounds[0].baseline.ok, false)
   assert.equal(state.rounds[0].baseline.code, 1)
   assert.match(state.rounds[0].baseline.output, /AssertionError|ERR_ASSERTION/)
@@ -134,73 +175,38 @@ test('acceptance findings trigger repair and re-verification before delivery', a
   assert.equal(readFileSync(state.output, 'utf8'), repaired)
   assert.match(work.calls.find(call => call.name === 'repair').prompt, /仍显示预览状态/)
   assert.deepEqual(work.names(), [
-    'plan', 'test', 'develop', 'baseline', 'verify', 'review', 'accept',
+    'product', 'technical', 'plan', 'test', 'develop', 'baseline', 'verify', 'review', 'accept',
     'repair', 'verify', 'review', 'accept', 'deliver', 'finish',
   ])
 })
 
-test('independent review blocks acceptance and packaging despite a passing proof', async t => {
-  const work = fixture(t, { review: () => judgment(['status.mjs 审查缺陷']) })
-  await assert.rejects(work.execute({ maxRounds: 1 }), /连续 1 轮未通过/)
-  const state = work.stored()
-  assert.equal(state.status, 'blocked')
-  assert.equal(state.rounds[0].verified.ok, true)
-  assert.equal(state.rounds[0].review.result.verdict, 'repair')
-  assert.equal(state.rounds[0].acceptance, undefined)
-  assert.equal(state.rounds[0].delivery, undefined)
-  assert.equal(readFileSync(join(work.root, source), 'utf8'), baseline)
-  assert.deepEqual(work.names(), ['plan', 'test', 'develop', 'baseline', 'verify', 'review'])
-})
-
-test('resuming an interrupted delivery reuses proofs and decisions for the same candidate', async t => {
-  const controller = new AbortController()
-  const interruption = new Error('交付中断')
-  const work = fixture(t, {
-    deliver(job) {
-      if (job.signal) {
-        controller.abort(interruption)
-        job.signal.throwIfAborted()
-      }
-      return { ok: true, runId: 'resumed' }
-    },
+test('a passing baseline blocks delivery and a manual proof remains visible after independent replacement',async t=>{
+  const testCode=proofCode.replace('/^accepted /','/./')
+  let authors=0
+  const work=fixture(t,{
+    testCode:()=>++authors===1?testCode:proofCode,
+    review:({prompt})=>prompt.includes("assert.equal(status,'accepted ready')")&&authors===1
+      ? {...judgment(),verdict:'invalid-test',testIssue:'需要更新独立用例'}
+      : judgment(),
   })
-  await assert.rejects(work.execute({ signal: controller.signal }), error => error === interruption)
-  const interrupted = work.stored()
-  assert.equal(interrupted.status, 'interrupted')
-  assert.ok(interrupted.done['r1-review'])
-  assert.ok(interrupted.done['r1-accept'])
-  assert.equal(interrupted.done['r1-deliver'], undefined)
-  assert.equal(existsSync(join(jobPath(work.root, interrupted.id), 'owner')), false)
-  const callsBeforeResume = work.calls.length
-  const resumed = await work.execute({ id: interrupted.id })
-  assert.equal(resumed.status, 'delivered')
-  assert.equal(resumed.rounds.length, 1)
-  const commit = interrupted.done['r1-candidate'].commit
-  assert.deepEqual(work.calls.slice(callsBeforeResume), [{ name: 'deliver', commit }, { name: 'finish', commit }])
-  assert.equal(readFileSync(resumed.output, 'utf8'), developed)
-})
-
-test('a full delivery failure requires repair and fresh decisions for the new revision', async t => {
-  const output = '平台打包目标失败'
-  const work = fixture(t, {
-    deliver(job, candidate) {
-      return readFileSync(join(candidate.cwd, source), 'utf8') === developed
-        ? { ok: false, output }
-        : { ok: true, runId: 'repaired-release' }
-    },
-  })
-  const state = await work.execute({ maxRounds: 2 })
-  const [first, second] = state.rounds
-  assert.equal(first.acceptance.result.verdict, 'pass')
-  assert.deepEqual(first.delivery, { ok: false, output })
-  assert.equal(first.failed, true)
-  assert.notEqual(second.commit, first.commit)
-  assert.match(work.calls.find(call => call.name === 'repair').prompt, new RegExp(output))
-  assert.deepEqual(work.calls.filter(call => ['review', 'accept', 'deliver', 'finish'].includes(call.name))
-    .map(({ name, commit }) => [name, commit]), [
-    ['review', first.commit], ['accept', first.commit], ['deliver', first.commit],
-    ['review', second.commit], ['accept', second.commit], ['deliver', second.commit], ['finish', second.commit],
-  ])
-  assert.equal(state.status, 'delivered')
-  assert.equal(readFileSync(state.output, 'utf8'), repaired)
+  await assert.rejects(work.execute({maxRounds:1}),/未通过/)
+  const {id,rounds:[first]}=work.stored()
+  assert.ok(first.baseline.ok && first.verified.proof.ok && first.baselineIssue)
+  assert.equal(first.acceptance,undefined)
+  writeFileSync(join(work.root,source),repaired)
+  writeFileSync(join(work.root,proofPath),testCode+"\nassert.equal(status,'accepted ready')\n")
+  const state=await work.execute({id,fromWorkspace:'补充最终状态断言',maxRounds:2})
+  const [,manual,replacement]=state.rounds
+  assert.equal(manual.originalProof,testCode)
+  assert.equal(manual.baseline.ok,false)
+  assert.ok(manual.verified.proof.ok)
+  assert.equal(replacement.proofParent,manual.round)
+  assert.notEqual(replacement.independentTest.dir,manual.independentTest.dir)
+  assert.equal(replacement.originalProof,testCode)
+  assert.equal(state.status,'delivered')
+  for(const role of ['review','accept']){
+    const {prompt}=work.calls.findLast(call=>call.name===role)
+    assert.ok(prompt.includes(JSON.stringify(testCode)))
+    assert.ok(prompt.includes("assert.equal(status,'accepted ready')"))
+  }
 })

@@ -1,13 +1,15 @@
 # 桌面 IPC
 
-前端通过 [persistence.ts](../../src/platform/persistence.ts) 的 `invoke` 调用 `window.__TAURI__.core.invoke`。从 [main.rs 的命令注册表](../../src-tauri/src/main.rs) 追踪到 Rust handler 和具体服务。
+前端通过 [persistence.ts](../../src/platform/persistence.ts) 封装的 `invoke` 调用 `window.__TAURI__.core.invoke`。[Tauri 入口](../../src-tauri/src/main.rs) 装配 SQLite、项目授权和语言工具，并通过 `generate_handler!` 注册可用命令。
 
-| 行为 | 前端与命令入口 | Rust 业务权威 |
+| 行为 | 前端与命令 | 原生服务 |
 | --- | --- | --- |
-| 加载和保存工作区 | [persistence](../../src/platform/persistence.ts) → `load`、`save` | [Store](../../native/src/lib.rs) 验证 SQLite 修订并提供原子快照更新 |
-| 浏览、搜索、写入或验证文件 | [projects](../../src/platform/projects.ts)、[useSearch](../../src/ui/useSearch.ts)、[planStorage](../../src/platform/planStorage.ts) → `read_project`、`search_project_files`、`write_project`、`read_plan_file`、`write_plan_file` 等 | [repository](../../native/src/repository.rs) 解析授权根及相对路径，核对写入快照。项目写入及方案写入分别使用对应的快照格式 |
-| 分支、工作树和任务变更 | [gitFlow](../../src/platform/gitFlow.ts)、[taskChanges](../../src/platform/taskChanges.ts) → [Tauri workflow](../../src-tauri/src/workflow.rs) | [git_flow](../../native/src/git_flow.rs) 操作 Git 工作树，[task_changes](../../native/src/task_changes.rs) 读取和提交任务关联的文件变更 |
-| Agent 进度、结果和取消 | [ChatRun](../../src/ui/ChatRun.ts)、[persistence](../../src/platform/persistence.ts) → `ask`、`cancel_ask` | [Tauri main](../../src-tauri/src/main.rs) 按 `runId` 注册和取消。`Channel` 传执行事件，最终回复包含按序编号的补充事件。[agent](../../native/src/agent.rs) 实际启动 Codex 或 Claude |
-| 语言支持 | [editorIntelligence](../../src/ui/editorIntelligence.ts)、[LanguageSettings](../../src/ui/LanguageSettings.tsx) → [Tauri language_tools](../../src-tauri/src/language_tools.rs) | [lsp](../../native/src/lsp.rs) 管理语言服务请求，[languages](../../native/src/languages.rs) 管理语言工具 |
+| 工作区与独立存储 | [persistence](../../src/platform/persistence.ts) → `load`、`save`、`load_extensions`、`save_extensions`、`save_chat_image`、`read_chat_image` | [Store](../../native/src/lib.rs) 在 SQLite 校验快照修订并读写各类数据 |
+| 项目文件、搜索和方案 | [projects](../../src/platform/projects.ts)、[useSearch](../../src/ui/useSearch.ts)、[planStorage](../../src/platform/planStorage.ts) → `read_project`、`search_project_files`、`write_project`、`read_plan_file`、`write_plan_file` 等 | [repository](../../native/src/repository.rs) 解析授权根及相对路径，核对文件或方案各自的写入快照 |
+| 分支、工作树与需求清理 | [gitFlow](../../src/platform/gitFlow.ts) → `prepare_git_flow`、`verify_git_flow`、`activate_git_flow`、`finish_git_flow`、`auto_merge_git_flow`。[DeleteRequirement](../../src/ui/DeleteRequirement.tsx) → `delete_requirement` | [Tauri workflow](../../src-tauri/src/workflow.rs) 协调授权、SQLite 与 [git_flow](../../native/src/git_flow.rs) |
+| 任务快照、提交与轮次恢复 | [taskChanges](../../src/platform/taskChanges.ts) → `snapshot_task_changes`、`commit_task_changes`、`restore_task_checkpoint` | [Tauri workflow](../../src-tauri/src/workflow.rs) 和 [checkpoints](../../src-tauri/src/checkpoints.rs) 校验项目归属，[task_changes](../../native/src/task_changes.rs) 核对并操作实际文件与 Git 状态 |
+| 项目测试 | [autoTests](../../src/platform/autoTests.ts) → `run_auto_tests` | [auto_tests](../../native/src/auto_tests.rs) 在授权项目目录识别并运行测试，返回运行器、结果及输出 |
+| Agent 进度、取消与图片上下文 | [ChatRun](../../src/ui/ChatRun.ts)、[persistence](../../src/platform/persistence.ts) → `ask`、`cancel_ask` | [Tauri 入口](../../src-tauri/src/main.rs) 按 `runId` 管理取消、按图片 ID 读取附件。[agent](../../native/src/agent.rs) 启动 Codex 或 Claude。实时事件经 `Channel` 发送，最终响应补充带序号的事件 |
+| 语言支持 | [editorIntelligence](../../src/ui/editorIntelligence.ts)、[LanguageSettings](../../src/ui/LanguageSettings.tsx) → `lsp_status`、`install_lsp`、`lsp_request` | [Tauri language_tools](../../src-tauri/src/language_tools.rs) 转交 [lsp](../../native/src/lsp.rs) 与 [languages](../../native/src/languages.rs) |
 
-新增命令时同步核对跨边界的字段命名、返回值与错误、Rust 注册表和测试替身。先用 `npm run verify -- ui/bridge` 或相关场景检查前端桥接，再用 `npm run verify -- native` 检查 Rust。WebView、系统对话框和已安装 CLI 的行为用[隔离桌面实例](../isolated.md)验收。替身和原生验证的职责见[测试导航](../../tests/AGENTS.md)。
+改动命令时同步核对前端参数、Rust 注册、返回值和错误形状。用 `npm run verify -- native` 检查 Rust 和桌面壳。WebView、系统对话框和已安装 CLI 的行为按[隔离开发](../isolated.md)验收，Windows 用 `npm run test:windows`。

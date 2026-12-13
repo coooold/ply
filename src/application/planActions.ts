@@ -1,5 +1,6 @@
 import {updatePlanDocument} from '../domain/planChanges.ts'
-import {requestPlanFile,requestPlanPath,requestPlanReferences} from '../domain/planFiles.ts'
+import {requestHandoffPath,requestPlanFile,requestPlanPath,requestPlanReferences} from '../domain/planFiles.ts'
+import {handoffText} from './agentHandoff.ts'
 import {checkInvalidation,type EditorTab,type Request,type Source,type Task} from '../domain/workflow.ts'
 import {flush} from '../platform/persistence.ts'
 import {readPlan,writePlan} from '../platform/planStorage.ts'
@@ -54,7 +55,8 @@ async function save(r:Request,changes:PlanChange[],check:()=>void,apply:()=>void
     await flush()
     for(const {source,before,text} of changes){
       check()
-      const location=requestPlanPath(r,source.path)
+      const handoff=requestHandoffPath(r)
+      const location=handoff?.path===source.path?handoff:requestPlanPath(r,source.path)
       if(!location?.root)continue
       const {root,path}=location
       const disk=await readPlan(r,root,path)
@@ -104,7 +106,13 @@ export function saveNodePlans(r:Request,preview:()=>Request,apply:()=>void){
       const {text}=requestPlanFile(proposed,document)!.source
       return source.text===text?[]:[{source,before:{...source},text}]
     })
-    // Preview re-checks the bound node and current workflow, including the entry's draft guards.
+    // Commit the new workflow last. A failed write rolls back the Markdown
+    // and leaves the current node available for the normal Chat retry.
+    const handoff=requestHandoffPath(r)
+    if(handoff){
+      const source={path:handoff.path,text:handoffText(r),base:''}
+      changes.push({source,before:{...source},text:handoffText(proposed)})
+    }
     await save(r,changes,preview,apply)
   })
 }

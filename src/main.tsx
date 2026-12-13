@@ -3,7 +3,8 @@ import {bindChatProject,requestScope,setRequestProjects} from './domain/director
 import {MessageSquare,Plus} from 'lucide-react'
 import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {schedule,get,thread,type Task,type Workspace,type Request,type SoloChat,type EditorTarget} from './domain/workflow.ts'
+import {I18nProvider} from './i18n/index.ts'
+import {schedule,get,thread,type Task,type Workspace,type Request,type SoloChat,type EditorTarget,type EditorTheme} from './domain/workflow.ts'
 import {trackPlanning} from './domain/planning.ts'
 import {useProjects} from './ui/useProjects'
 import {syncPlans} from './application/planActions.ts'
@@ -13,8 +14,8 @@ import {Actions} from './ui/Actions'
 import {agentAvailability,load,persist,storageInfo,exportSource,type AgentAvailability} from './platform/persistence'
 import {ProjectDialog,type Selection} from './ui/ProjectDialog'
 import {Navigation} from './ui/Navigation'
-import {SidebarMenus} from './ui/SidebarMenu'
 import {Chat} from './ui/Chat'
+import {WorkspaceLayout} from './ui/WorkspaceLayout'
 import {TaskChanges} from './ui/TaskChanges'
 import {recoverRuns} from './domain/taskRuns.ts'
 import {useAutoMerge} from './ui/useAutoMerge'
@@ -44,7 +45,13 @@ function App({initial}:{initial:Workspace}){
   const [locked,lock]=useState(false),working=useRef(false)
   const [,redraw]=useState(0),[dialog,setDialog]=useState<Modal|null>(null)
   const [initialBrief,setBrief]=useState('')
-  function modal(kind:Modal|null,brief=''){setBrief(brief);setDialog(kind)}
+  const [editorThemePreview,setEditorThemePreview]=useState<EditorTheme>()
+  const editorTheme=editorThemePreview??w.settings.editorTheme
+  function modal(kind:Modal|null,brief=''){
+    setEditorThemePreview(undefined)
+    setBrief(brief)
+    setDialog(kind)
+  }
   const [notice,notify]=useState(''),[warning,report]=useState('')
   const last=useRef(-1000)
   const r=w.requests[w.active],t=r&&get(r,r.selected),jobs=schedule(w)
@@ -162,28 +169,24 @@ function App({initial}:{initial:Workspace}){
   useEffect(()=>{if(!changesOpen&&viewingChanges)showChanges(undefined)},[changesOpen,viewingChanges])
   const controller={...actions,newChat,forgetProjects,showChanges,viewingChanges,historyJump,setHistoryJump,w,r,t,jobs,edit,modal,initialBrief,notify,projects,connect,refresh,loadProject,preview,...session,jump,openDocument,locked,exclusive,running,setRunning,available}
   useAutoMerge(controller)
-  return <Context.Provider value={controller}>
+  return <I18nProvider><Context.Provider value={controller}>
     <AutomaticPlanning/>
-    <main className={chatOnly?'chat-only':undefined} inert={locked} onContextMenu={event=>{
-      if (getComputedStyle(event.target as Element).userSelect==='none') event.preventDefault()
-    }}>
-      <SidebarMenus>
-        <Navigation/>
-        {solo||t?<Chat/>:<section className="chat start-chat">
+    <WorkspaceLayout locked={locked} widths={w.panelWidths}
+      onResize={({panel,width})=>edit(()=>{w.panelWidths={...w.panelWidths,[panel]:width}})}
+      sidebar={<Navigation/>}
+      chat={solo||t?<Chat/>:<section id="workspace-chat" className="chat start-chat">
           <div className="row chatHead"><MessageSquare/>对话</div>
           <div className="workspace-start">
             <p>选择左侧会话，或开始新对话。</p>
             <button className="btn" onClick={newChat}><Plus/>开始对话</button>
           </div>
         </section>}
-        {!chatOnly&&(changesOpen?<TaskChanges request={r} task={t} onClose={()=>showChanges(undefined)}/>:<Editor/>)}
-      </SidebarMenus>
-    </main>
-    {dialog&&(typeof dialog==='object'?<Actions {...dialog}/>:<Dialogs key={dialog} kind={dialog}/>)}
+      work={chatOnly?undefined:changesOpen?<TaskChanges request={r} task={t} onClose={()=>showChanges(undefined)}/>:<Editor editorTheme={editorTheme}/>}/>
+    {dialog&&(typeof dialog==='object'?<Actions {...dialog}/>:<Dialogs key={dialog} kind={dialog} previewEditorTheme={setEditorThemePreview}/>)}
     {selection&&<ProjectDialog key={selection.project?.root??'error'} selection={selection} finish={finish}/>}
     {locked&&<div className="ioLock" role="status">正在核对工作区…</div>}
     {(notice||warning)&&<div className="toast" popover="manual" ref={el=>{if(el&&!el.matches(':popover-open'))el.showPopover()}} role="status">{warning||notice}{warning&&<button onClick={()=>exportSource(JSON.stringify(w))}>导出备份</button>}</div>}
-  </Context.Provider>
+  </Context.Provider></I18nProvider>
 }
 const root=createRoot(document.getElementById('app')!)
 async function start(){

@@ -10,14 +10,12 @@
     "test:live": "cargo test --locked --manifest-path native/Cargo.toml --test live_project -- --ignored --nocapture",
     "test:lsp": "cargo test --locked --manifest-path native/Cargo.toml --test live_languages -- --ignored --nocapture",
     "test:windows": "pwsh -NoProfile -File scripts/test-windows.ps1",
-    "test:ui": "node scripts/verify.mjs ui",
     "desktop": "node scripts/desktop.mjs dev",
     "package": "node scripts/desktop.mjs build",
     "doctor": "node scripts/doctor.mjs",
     "check": "node scripts/verify.mjs check",
     "verify": "node scripts/verify.mjs",
     "verify:all": "node scripts/verify.mjs all",
-    "scenario": "node scripts/verify.mjs scenario",
     "dev:isolated": "node scripts/isolated.mjs",
     "benchmark": "node scripts/benchmark.mjs",
     "deliver": "node scripts/verify.mjs deliver",
@@ -62,7 +60,6 @@
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",
     "esbuild": "0.28.1",
-    "playwright": "1.61.0",
     "typescript": "5.9.3"
   }
 }

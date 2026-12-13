@@ -26,7 +26,7 @@ macOS 14 及以上使用由实例 ID 派生的 WKWebView 数据配置。隔离�
 在 Windows 交互桌面上运行以下命令，以 WebView2、原生目录选择器、Git 和 SQLite 验证项目流程。
 
 ```powershell
-pwsh -NoProfile -File scripts/test-windows.ps1 -ProjectsOnly
+npm run test:windows -- -ProjectsOnly
 ```
 
 项目模式使用独立应用 ID 和临时 Git 项目，验证取消添加、打开与预览 Git 项目、拒绝普通文件夹、重启恢复，以及更改存储目录后的项目恢复。项目模式无需登录模型 CLI，不消耗模型额度。构建使用 `.cache/isolated/smoke-target/`，本次测试的前端产物和可执行文件保存在 `.cache/isolated/app.ply2.smoke*/`。日志的 `Launching isolated` 行包含实例 ID 和临时项目路径。

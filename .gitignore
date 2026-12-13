@@ -12,7 +12,6 @@ target/
 
 # Test output and logs
 /coverage/
-/playwright-report/
 /test-results/
 *.log
 

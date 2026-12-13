@@ -81,16 +81,21 @@ function verifyFiles(dir,report,metadata) {
 }
 
 function readme(evidence,report) {
-  const {request,candidate,workspaceAfter}=evidence
+  const {request,candidate,workspaceAfter,plan}=evidence
   const drift=workspaceAfter.drift.length
   return ['# Ply2 自动交付','','## 需求','',request,'','## 验收结果','',
+    ...evidence.rounds.filter(r=>r.resolution).map(r=>'第 '+r.round+' 轮重新集成。'+r.resolution.description),
     `- 候选提交 \`${candidate.commit}\``,
     `- 独立审查和验收通过，全量交付检查通过 ${report.checks.length} 项。`,
     ...report.bundles.map(bundle=>`- [${bundle.file}](./${encodeURIComponent(bundle.file)})`),
     '- [交付验证报告](./report.json) · [SHA-256 校验清单](./SHA256SUMS)',
     '- [研发、审查和验收记录](./workflow.json) · [源码补丁](./changes.patch)',
     '',drift?`工作区保留 ${drift} 个与候选不同的文件，路径列在研发记录中。安装包对应上述候选提交。`:
-      '已将验收后的源码改动应用到工作区。',''].join('\n')
+      '已将验收后的源码改动应用到工作区。',
+    ...(plan.product?['','## 产品方案','',plan.product,'','## 技术方案','',plan.technical,
+      '','## 开发任务','',...plan.tasks.flatMap(task=>[`- 第 ${task.wave} 批 · ${task.goal}`,
+        ...(task.verification?[`  - 验收标准 ${task.criteria.join('、')} · ${task.verification}`]:[])]),
+      '','## 验收标准','',...plan.criteria.map((criterion,i)=>`${i+1}. ${criterion}`)]:[]),''].join('\n')
 }
 
 export function publish(job,base,candidate,result) {
@@ -98,8 +103,9 @@ export function publish(job,base,candidate,result) {
   const report=validateRelease(candidate.cwd,result.runId,candidate.commit)
   const files=join(candidate.cwd,'artifacts',result.runId)
   const patch=diff(candidate.cwd,base.commit)
-  const out=join(root,'artifacts','auto-'+state.id)
-  const journalPath=join(dir,'publication.json')
+  const resolution=state.resolution?.round
+  const out=join(root,'artifacts','auto-'+state.id+(resolution?'-r'+resolution:''))
+  const journalPath=join(dir,resolution?'publication-r'+resolution+'.json':'publication.json')
   const identity={base:base.commit,commit:candidate.commit,runId:result.runId,patch:sha256(patch)}
   const journal=existsSync(journalPath)?JSON.parse(readFileSync(journalPath,'utf8')):undefined
   if (journal && !isDeepStrictEqual(journal.identity,identity)) throw Error('发布断点属于不同的候选版本')
@@ -108,14 +114,31 @@ export function publish(job,base,candidate,result) {
     renameSync(journalPath+'.tmp',journalPath)
   }
 
-  const before=tree(candidate.cwd,base.commit)
+  // The release always includes the full baseline diff. After a manual merge
+  // only integrate subsequent changes (including a restored independent test).
+  const read=workspace(root,git(candidate.cwd,'rev-parse','--show-object-format').trim())
+  // Persist the preimage before applying the delta. After a crash, even a
+  // file reverted to its baseline bytes must stay in the conflict set.
+  let parent=journal?.parent??state.resolution?.integrationBase??(resolution?state.done['r'+resolution+'-develop'].commit:base.commit)
+  if(!journal?.parent && state.resolution?.recheck){
+    const previous=state.resolution.previousPublication
+    const file=join(dir,previous?'publication-r'+previous+'.json':'publication.json')
+    const prior=state.done['r'+state.resolution.sourceRound+'-candidate'].commit
+    const saved=existsSync(file)&&JSON.parse(readFileSync(file,'utf8')).identity
+    if(saved?.base===base.commit && saved.commit===prior){
+      const applied=tree(candidate.cwd,prior)
+      const pathsToCheck=paths(git(candidate.cwd,'diff','--name-only','--no-renames','-z',base.commit,prior,'--'))
+      if(pathsToCheck.every(path=>matches(read(path),applied.get(path))))parent=prior
+    }
+  }
+  const before=tree(candidate.cwd,parent)
   const after=tree(candidate.cwd,candidate.commit)
-  const changed=paths(git(candidate.cwd,'diff','--name-only','--no-renames','-z',base.commit,candidate.commit,'--'))
+  const changedSince=ref=>paths(git(candidate.cwd,'diff','--name-only','--no-renames','-z',ref,candidate.commit,'--'))
+  const changed=[...new Set([...changedSince(base.commit),...(resolution?changedSince(parent):[])])]
   if (process.platform==='win32' && changed.some(path=>{
     const prior=before.get(path)?.mode,next=after.get(path)?.mode
     return regular(after.get(path)) && prior!==next && (prior==='100755' || next==='100755')
   })) throw Error('当前 Windows 工作区无法应用 Git 可执行位的变更')
-  const read=workspace(root,git(candidate.cwd,'rev-parse','--show-object-format').trim())
   const firstMismatch=target=>changed.find(path=>!matches(read(path),target.get(path)))
   const reportBytes=readFileSync(join(files,'report.json'))
   if (!isDeepStrictEqual(JSON.parse(reportBytes),report)) throw Error('准备发布期间交付报告发生变化')
@@ -132,10 +155,15 @@ export function publish(job,base,candidate,result) {
     return out
   }
 
-  const needsIntegration=Boolean(firstMismatch(after))
+  // Keep a recoverable patch even when the original file has moved on.
+  const patchFile=join(dir,'changes.patch')
+  writeFileSync(patchFile,patch)
+  const pending=firstMismatch(after)
+  const needsIntegration=Boolean(pending)
   if (needsIntegration) {
-    const conflict=firstMismatch(before)
-    if (conflict) throw Error('工作区文件已更改，未应用补丁 '+conflict)
+    const conflict=journal?.applied||journal?.metadata?pending:
+      changed.find(path=>!matches(read(path),before.get(path))&&!matches(read(path),after.get(path)))??firstMismatch(before)
+    if (conflict) throw Error('工作区文件已更改，未应用补丁 '+conflict+'。已保存候选补丁 '+patchFile)
   }
 
   const tmp=job.temp('verified')
@@ -143,13 +171,13 @@ export function publish(job,base,candidate,result) {
   for (const {file} of report.bundles) copyFileSync(join(files,file),join(tmp,file))
   verifyFiles(tmp,report,metadata)
   mkdirSync(dirname(out),{recursive:true})
-  writeFileSync(join(dir,'changes.patch'),patch)
   const workspaceBefore=journal?.workspaceBefore??workspaceRecord(root,read,before)
-  saveJournal({identity,workspaceBefore})
+  saveJournal({identity,parent,workspaceBefore})
 
-  if (needsIntegration) integrate(root,patch)
+  if (needsIntegration) integrate(root,resolution?diff(candidate.cwd,parent):patch)
   const conflict=firstMismatch(after)
   if (conflict) throw Error('合入后的内容或文件类型与已验收版本不一致 '+conflict)
+  saveJournal({identity,parent,workspaceBefore,applied:true})
 
   const evidence={id:state.id,request:state.request,started:state.started,base:base.original,
     plan:state.done.plan.result,rounds:state.rounds,candidate,delivery:result.runId,
@@ -159,7 +187,7 @@ export function publish(job,base,candidate,result) {
     metadata[name]=sha256(bytes)
   }
   verifyFiles(tmp,report,metadata)
-  saveJournal({identity,workspaceBefore,metadata})
+  saveJournal({identity,parent,workspaceBefore,applied:true,metadata})
   renameSync(tmp,out)
   return out
 }

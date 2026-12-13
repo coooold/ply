@@ -47,7 +47,7 @@ function fileStat(path) {
   }
 }
 
-export function snapshot(root, dest) {
+export function snapshot(root, dest, base) {
   dest = resolve(dest)
   const files = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
     .toString().split('\0').filter(Boolean)
@@ -74,7 +74,12 @@ export function snapshot(root, dest) {
   prepare(dest)
   // The source's index and ignore rules already decided which files to include.
   git(dest, ['add', '--force', '--all'])
-  return commitStaged(dest, 'Autopilot baseline')
+  if (base) {
+    // Only the new, isolated repository gets this parent. Keep its staged tree intact.
+    git(dest, ['fetch','--quiet','--no-tags','--',base.cwd,base.commit])
+    git(dest, ['update-ref','HEAD',base.commit])
+  }
+  return commitStaged(dest, base ? 'Integrate resolved workspace' : 'Autopilot baseline')
 }
 
 export function fork(source, dest) {

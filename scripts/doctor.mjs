@@ -1,8 +1,6 @@
-import {existsSync,readFileSync} from 'node:fs'
+import {readFileSync} from 'node:fs'
 import {spawnSync} from 'node:child_process'
-import {createRequire} from 'node:module'
 
-const require = createRequire(import.meta.url)
 const results = []
 function check(name, probe, fix) {
   try {
@@ -29,12 +27,6 @@ check('npm 依赖',()=>{
   }
   return '与 package.json 一致'
 },'npm ci')
-check('Chromium',()=>{
-  const file = require('playwright').chromium.executablePath()
-  command(process.execPath,'--input-type=module','-e',
-    "import {chromium} from 'playwright'; const browser=await chromium.launch(); await browser.close()")
-  return existsSync(file) ? file : 'headless shell'
-},'npx playwright install chromium')
 for (const name of ['rustc','cargo']) check(name,()=>command(name,'--version'),'安装 Rust stable 和平台编译工具链')
 if (process.platform === 'win32') {
   check('PowerShell',()=>command('pwsh','-NoProfile','-Command','$PSVersionTable.PSVersion.ToString()'),'安装 PowerShell 7')
@@ -43,6 +35,11 @@ if (process.platform === 'win32') {
   check('MSVC',()=>command(process.env['ProgramFiles(x86)']+'\\Microsoft Visual Studio\\Installer\\vswhere.exe','-latest','-products','*','-requires','Microsoft.VisualStudio.Component.VC.Tools.x86.x64','-property','installationPath'),'安装 Visual Studio C++ 桌面开发工具')
 } else if (process.platform === 'darwin') {
   check('Xcode',()=>command('xcode-select','-p'),'xcode-select --install')
+}
+if(process.argv.includes('--agent')){
+  const {probeAgent}=await import('./autopilot/probe.mjs')
+  try{results.push({name:'Codex',ok:true,detail:await probeAgent(process.cwd())})}
+  catch(error){results.push({name:'Codex',ok:false,detail:error.message})}
 }
 for (const r of results) console.log(r.ok?'PASS':'FAIL',r.name,r.detail,r.fix??'')
 if (results.some(r=>!r.ok)) process.exitCode=1

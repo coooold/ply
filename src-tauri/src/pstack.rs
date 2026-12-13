@@ -52,7 +52,7 @@ impl Stage {
                 &[ARCHITECT, FOUNDATION],
             ),
             Self::Plan => (
-                "开发计划 · 按可单独验证的成果拆分任务，标出真实依赖、可并行部分和共享写入冲突。",
+                "开发计划 · 按可单独验证的成果拆分任务，标出真实依赖、可并行部分和共享写入冲突。使用 create_tasks 时，把交付范围写入 description，把可操作的验收步骤和预期结果写入 acceptanceCriteria。移交前逐项核对产品方案中的验收条件由哪些任务覆盖。",
                 &[UNITS, ISOLATION],
             ),
             Self::Develop => (
@@ -60,7 +60,7 @@ impl Stage {
                 &[DOMAIN, DEBUG, TDD, PROOF],
             ),
             Self::Review => (
-                "审查 · 对照方案和实际变更构造反例，检查下游影响，按文件位置、触发条件和证据说明结论。",
+                "审查 · 对照任务验收条件、方案和实际变更构造反例，检查下游影响，按文件位置、触发条件和证据说明结论。整体评审时可通过 read_task 核对当前版本的变更文件与验证记录，指出未实测的条件。",
                 &[REVIEW, IMPACT, GOAL, UNSLOP],
             ),
             Self::Test => (
@@ -127,7 +127,12 @@ mod tests {
 
     #[test]
     fn routes_only_the_selected_skills_and_keeps_the_protocol_intact() {
+        let cli: serde_json::Value = serde_json::from_str(include_str!(
+            "../../scripts/autopilot/pstack-stages.json"
+        )).unwrap();
         let input = "只返回 JSON\n{\"input\":\"评审与测试\"}";
+        assert_eq!(with_guidance(None, input.into()), input);
+        assert_eq!(with_guidance(Some(Stage::Test), " ".into()), " ");
         for (id, expected) in [
             ("initial", vec![GOAL, EXPERIENCE, ARCHITECT, TEST]),
             ("product", vec![GOAL, EXPERIENCE]),
@@ -140,6 +145,10 @@ mod tests {
             ("archive", vec![PROOF]),
         ] {
             let stage = serde_json::from_value(serde_json::json!(id)).unwrap();
+            let names: Vec<_> = expected.iter().map(|skill| {
+                skill.lines().find_map(|line| line.strip_prefix("name: ")).unwrap()
+            }).collect();
+            assert_eq!(cli[id], serde_json::json!(names), "{id}");
             let message = with_guidance(Some(stage), input.into());
             assert!(message.ends_with(input));
             assert_eq!(message.matches("\nname: ").count(), expected.len(), "{id}");
@@ -147,12 +156,5 @@ mod tests {
                 assert!(message.contains(skill), "{id}");
             }
         }
-    }
-
-    #[test]
-    fn ordinary_chat_and_empty_input_are_unchanged() {
-        let text = "请评审技术方案并归档";
-        assert_eq!(with_guidance(None, text.into()), text);
-        assert_eq!(with_guidance(Some(Stage::Test), " ".into()), " ");
     }
 }

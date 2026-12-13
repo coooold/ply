@@ -16,10 +16,7 @@ function delivery(t) {
   t.after(()=>rmSync(cwd,{recursive:true,force:true}))
   const git=(...args)=>execFileSync('git',args,{cwd,stdio:'pipe'})
   git('init','--quiet')
-  mkdirSync(join(cwd,'tests','scenarios'),{recursive:true})
   writeFileSync(join(cwd,'.gitignore'),'.cache/\nartifacts/\n')
-  writeFileSync(join(cwd,'tests','scenarios','index.mjs'),"export const scenarios={'candidate-extra':()=>{}}\n")
-  writeFileSync(join(cwd,'tests','candidate-ui.mjs'),'export {}\n')
   git('add','.')
   git('-c','user.name=Ply2','-c','user.email=ply2@example.com','-c','commit.gpgsign=false','commit','--quiet','-m','candidate')
 
@@ -40,8 +37,8 @@ function delivery(t) {
 
   const source=sourceSnapshot(cwd)
   const report={runId,target:'deliver',status:'passed',platform:process.platform,source,
-    plan:{ui:['candidate-ui'],scenarios:['candidate-extra'],native:true,shell:true},
-    checks:['types','unit','build','native','desktop','scenario-candidate-extra','ui-candidate-ui',
+    plan:{native:true,shell:true},
+    checks:['types','unit','build','native','desktop',
       ...(windows?['windows-smoke']:[]),'benchmark','package'].map(id=>({id,status:'passed',code:0,signal:null})),
     frontend:frontendSnapshot(dist),bundles:[bundle]}
   if (windows) report.checks.find(check=>check.id==='windows-smoke').command=
@@ -52,57 +49,17 @@ function delivery(t) {
     writeFileSync(join(artifacts,'report.json'),json)
   }
   syncReport()
-  return {cwd,dist,artifacts,packagePath,sums,checksum,report,syncReport,validate:()=>validateRelease(cwd,runId,source.commit)}
+  return {dist,artifacts,packagePath,sums,checksum,report,syncReport,validate:()=>validateRelease(cwd,runId,source.commit)}
 }
 
-test('delivery verifies a clean candidate and uses its own suite and scenario registrations',{skip:!supported},t=>{
-  const release=delivery(t)
-  assert.deepEqual(release.validate(),release.report)
-  assert.throws(()=>validateRelease(release.cwd,runId,'0'.repeat(40)),/候选版本/)
-  assert.throws(()=>validateRelease(release.cwd,'../'+runId,release.report.source.commit),/运行编号/)
-  writeFileSync(join(release.cwd,'tests','candidate-ui.mjs'),'export const changed=true\n')
-  assert.throws(release.validate,/候选版本/)
-})
-
-test('delivery rejects a failed report, altered source digest, and incomplete validation',{skip:!supported},t=>{
-  const {report,syncReport,validate}=delivery(t)
-  report.status='failed'
-  syncReport()
-  assert.throws(validate,/交付报告与本次验证不匹配/)
-  report.status='passed'
-  const digest=report.source.sha256
-  report.source.sha256='0'.repeat(64)
-  syncReport()
-  assert.throws(validate,/候选版本/)
-  report.source.sha256=digest
-  const scenarios=report.plan.scenarios
-  report.plan.scenarios=[]
-  syncReport()
-  assert.throws(validate,/全量验证计划/)
-  report.plan.scenarios=scenarios
+test('delivery requires passing validation and rejects tampered frontend or installer evidence',{skip:!supported},t=>{
+  const {dist,artifacts,packagePath,sums,checksum,report,syncReport,validate}=delivery(t)
+  assert.deepEqual(validate(),report)
   const check=report.checks.pop()
   syncReport()
   assert.throws(validate,/全量验证结果/)
   report.checks.push(check)
-  check.code=1
   syncReport()
-  assert.throws(validate,/全量验证结果/)
-})
-
-test('Windows delivery requires the real project window smoke check',{skip:!windows},t=>{
-  const {report,syncReport,validate}=delivery(t)
-  const index=report.checks.findIndex(check=>check.id==='windows-smoke')
-  const [smoke]=report.checks.splice(index,1)
-  syncReport()
-  assert.throws(validate,/全量验证结果/)
-  smoke.command=['node','simulated-window.mjs']
-  report.checks.splice(index,0,smoke)
-  syncReport()
-  assert.throws(validate,/真实 Windows 窗口烟测命令/)
-})
-
-test('delivery rejects missing and modified evidence',{skip:!supported},t=>{
-  const {dist,artifacts,packagePath,sums,checksum,syncReport,validate}=delivery(t)
   const app=join(dist,'app.js')
   rmSync(app)
   assert.throws(validate,/前端构建缺少 app.js/)

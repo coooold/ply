@@ -1,0 +1,32 @@
+.workspace-layout {
+  position: relative;
+  display: grid;
+  min-height: 0;
+  grid-template-columns: var(--sidebar-width) var(--chat-width) minmax(0, 1fr);
+}
+
+.workspace-layout.chat-only { grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
+
+.workspace-splitter {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(var(--splitter-position) - 3px);
+  width: 6px;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar-splitter { --splitter-position: var(--sidebar-width); }
+.chat-splitter { --splitter-position: calc(var(--sidebar-width) + var(--chat-width)); }
+
+.workspace-splitter::after {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 2px;
+  width: 2px;
+  content: '';
+}
+
+.workspace-splitter:is(:hover, :focus-visible, [data-resizing])::after { background: var(--blue); }
+.workspace-layout:has(.workspace-splitter[data-resizing]) { cursor: col-resize; }

@@ -66,6 +66,11 @@
   padding: 0 3px;
 }
 
+.markdown-editor[data-editor-theme='light'] .markdown-toolbar select {
+  background: var(--bg);
+  border-color: var(--md-control-line);
+}
+
 .markdown-toolbar button:disabled {
   color: var(--dim);
   opacity: .55;
@@ -73,7 +78,7 @@
 
 .markdown-toolbar button:is([aria-pressed='true'], [aria-expanded='true']) {
   background: var(--select);
-  color: #c5dbff;
+  color: var(--md-selected-text,#c5dbff);
 }
 
 .markdown-tool-popover {
@@ -87,7 +92,7 @@
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--panel);
-  box-shadow: 0 5px 16px #0005;
+  box-shadow: 0 5px 16px var(--md-popup-shadow,#0005);
 }
 
 .markdown-overflow-tools {
@@ -171,7 +176,7 @@
 .markdown-body .selectedCell::after {
   position: absolute;
   inset: 0;
-  background: #86afff33;
+  background: var(--md-table-selection,#86afff33);
   pointer-events: none;
   content: '';
 }

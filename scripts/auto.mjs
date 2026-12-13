@@ -14,7 +14,8 @@ async function supervise(root,options){
   }else readJob(root,id)
   for(let attempt=0;attempt<3;attempt++){
     options.signal.throwIfAborted()
-    const child=fork(process.argv[1],['--resume',id,'--max-rounds',String(options.maxRounds)],{
+    const child=fork(process.argv[1],['--resume',id,'--max-rounds',String(options.maxRounds),
+      ...(options.fromWorkspace && !attempt?['--from-workspace',options.fromWorkspace]:[])],{
       env:{...process.env,PLY2_AUTO_PROCESS:'worker'},windowsHide:true,stdio:'inherit'
     })
     const cancel=()=>child.connected&&child.send('stop')
@@ -32,13 +33,13 @@ async function supervise(root,options){
 }
 
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
-  resume:{type:'string'},status:{type:'string'},'max-rounds':{type:'string',default:'5'},help:{type:'boolean'}
+  resume:{type:'string'},status:{type:'string'},'from-workspace':{type:'string'},'max-rounds':{type:'string',default:'5'},help:{type:'boolean'}
 }})
 const root=process.cwd()
 const request=positionals.join(' ').trim()
 const maxRounds=Number(values['max-rounds'])
 if(values.help){
-  console.log('npm run auto -- "需求" [--max-rounds 5]\nnpm run auto -- --status 编号\nnpm run auto -- --resume 编号')
+  console.log('npm run auto -- "需求" [--max-rounds 5]\nnpm run auto -- --status 编号\nnpm run auto -- --resume 编号 [--from-workspace "合入说明"]')
 }else if(values.status){
   console.log(JSON.stringify(jobStatus(root,values.status),null,2))
 }else{
@@ -46,7 +47,9 @@ if(values.help){
   if(!Number.isSafeInteger(maxRounds)||maxRounds<1) throw Error('--max-rounds 应为正整数')
   const abort=new AbortController()
   for(const name of ['SIGINT','SIGTERM']) process.once(name,()=>abort.abort(Error('收到 '+name)))
-  const options={id:values.resume,request,maxRounds,signal:abort.signal}
+  const fromWorkspace=values['from-workspace']?.trim()
+  if(values['from-workspace']!==undefined&&(!values.resume||!fromWorkspace)) throw Error('用 --resume 指定已有任务，并填写合入说明')
+  const options={id:values.resume,request,maxRounds,signal:abort.signal,fromWorkspace}
   try {
     if(process.env.PLY2_AUTO_PROCESS==='worker' && process.send){
       delete process.env.PLY2_AUTO_PROCESS

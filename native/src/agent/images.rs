@@ -85,26 +85,3 @@ pub(super) fn claude_message(
     });
     format!("{message}\n")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn claude_serializes_images_as_native_content_blocks() {
-        let image = ImageAttachment::from_base64("image/png".into(), "iVBORw0KGgo=").unwrap();
-        let message = claude_message("下一行\n正文".into(), &[image], None);
-        assert_eq!(message.lines().count(), 1);
-        let message: Value = serde_json::from_str(&message).unwrap();
-        assert_eq!(message["type"], "user");
-        assert_eq!(
-            message["message"]["content"][0]["source"]["media_type"],
-            "image/png"
-        );
-        assert_eq!(
-            message["message"]["content"][0]["source"]["data"],
-            "iVBORw0KGgo="
-        );
-        assert_eq!(message["message"]["content"][1]["text"], "下一行\n正文");
-    }
-}

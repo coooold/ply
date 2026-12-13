@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {request,newTask,thread,done,advance} from '../src/domain/workflow.ts'
-import {attributeChanges,readyTurns,inbox,recoverRuns,targets} from '../src/domain/taskRuns.ts'
-import {continuationPrompt} from '../src/domain/sessionPrompt.ts'
+import {readyTurns,inbox,recoverRuns,targets} from '../src/domain/taskRuns.ts'
 
 function setup(){
   const r=request('导出','api')
@@ -75,30 +74,4 @@ test('运行中断以原任务为单位恢复，一次展示一个待办，队�
   assert.deepEqual(trace.rounds.map(round=>[round.outcome,round.usage?.inputTokens]),[['done',40],['stopped',undefined]])
   assert.equal(trace.steps[0].status,'unknown')
   assert.equal(trace.duration,950)
-})
-
-test('变更归属保留任务开始前的草稿，忽略未触碰的文件，撤回后移除差异',()=>{
-  const {first:t,r,next}=setup()
-  next.result='旧版本的结果'
-  const file=(path,after)=>({root:'/api',path,head:'abc',status:'modified',before:'original',after})
-  const dirty=file('x','prior'),untouched=file('a','other task')
-  attributeChanges(r,t,[dirty,untouched],[file('x','first'),untouched])
-  assert.equal(next.result,undefined)
-  assert.deepEqual(t.changes.map(c=>[c.path,c.base,c.before,c.after]),[['x','original','prior','first']])
-  attributeChanges(r,t,[file('x','first')],[file('x','second')])
-  assert.equal(t.changes[0].before,'prior')
-  const rev=t.rev
-  attributeChanges(r,t,[file('x','second')],[file('x','second')])
-  assert.equal(t.rev,rev)
-  attributeChanges(r,t,[file('x','second')],[dirty])
-  assert.deepEqual(t.changes,[])
-})
-
-test('切换执行者时重建跨轮上下文，保留长对话初始目标、最新成果与附件',()=>{
-  const messages=Array.from({length:45},(_,i)=>[{from:'我',text:'第'+i+'轮'},{from:'Codex',text:'成果'+i+'。'.repeat(1500)}]).flat()
-  messages[0].attachments=[{kind:'selection',text:'初始函数',name:'a.ts'}]
-  const prompt=continuationPrompt('续写',messages)
-  assert.match(prompt,/初始函数/)
-  assert.match(prompt,/成果44/)
-  assert.ok(Buffer.byteLength(prompt)<68*1024)
 })

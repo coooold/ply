@@ -10,17 +10,7 @@
 .delivery textarea.input{display:block;width:100%;height:auto;min-height:64px;resize:vertical;font-family:inherit}
 .delivery .dialogBody{min-height:185px;line-height:1.55;padding:3px}
 .delivery footer{border-top:1px solid var(--line);justify-content:flex-end;padding-top:12px;margin-top:12px;gap:8px}
-.delivery pre{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font:inherit}
 .delivery-links{display:flex;flex-wrap:wrap;gap:8px}
 .delivery-links button{color:var(--blue);padding:3px 0}
 .delivery-impact{padding:4px 0;border-bottom:1px solid var(--line)}
 .delivery-impact small{display:block;color:var(--dim)}
-
-.delivery-report{overflow-wrap:anywhere;user-select:text}
-.delivery-report>.row{justify-content:space-between;margin-bottom:8px}
-.delivery-task{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto auto;gap:2px 12px;padding:8px 0;border-bottom:1px solid var(--line)}
-.delivery-task button{text-align:left;justify-content:flex-start;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.delivery-task button:hover,.delivery-report summary:hover{color:var(--blue)}
-.delivery-task small{grid-column:1/-1;color:var(--dim);max-height:3.1em;overflow:auto}
-.delivery-task small:empty{display:none}
-.delivery-report summary{cursor:pointer;padding:8px 0}

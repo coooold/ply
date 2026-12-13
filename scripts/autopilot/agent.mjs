@@ -1,37 +1,51 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { access, mkdir, open, readFile, writeFile } from 'node:fs/promises'
+import { createInterface } from 'node:readline'
+import { readFileSync, writeSync } from 'node:fs'
+import { stat, mkdir, open, readFile, writeFile } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 
 const defaultModel = 'gpt-6.2-sol'
 const defaultTimeoutMs = 30 * 60 * 1000
 const windows = process.platform === 'win32'
 
-async function exists(file) {
+async function candidateFile(file) {
   try {
-    await access(file)
-    return true
+    const info=await stat(file)
+    return info.isFile() && (windows || (info.mode & 0o111)!==0)
   } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false
+    if (['ENOENT','ENOTDIR','EACCES','EPERM'].includes(error.code)) return false
     throw error
   }
 }
 
-async function codexCommand() {
-  if (!windows) return ['codex']
-
-  for (const entry of (process.env.PATH ?? '').split(delimiter)) {
-    const directory = entry.replace(/^"(.*)"$/, '$1')
-    if (!isAbsolute(directory)) continue
-
+export async function codexCommand(search=process.env.PATH) {
+  const directories=absoluteSearchPath(search)
+  for (const directory of directories) {
+    if(!windows){
+      const file=join(directory,'codex')
+      if(await candidateFile(file))return [file]
+      continue
+    }
     const executable = join(directory, 'codex.exe')
-    if (await exists(executable)) return [executable]
+    if (await candidateFile(executable)) return [executable]
 
-    // The official npm shim delegates to this script. Launch it directly so
-    // Windows does not reparse the worktree and output paths through cmd.exe.
-    const npmEntry = join(directory, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
-    if (await exists(join(directory, 'codex.cmd')) && await exists(npmEntry)) {
-      return [process.execPath, npmEntry]
+    if (!await candidateFile(join(directory, 'codex.cmd'))) continue
+    // Match the desktop resolver's nested, hoisted and legacy npm layouts.
+    const modules=join(directory,'node_modules')
+    const pkg=join(modules,'@openai','codex')
+    const target={x64:'x86_64',arm64:'aarch64'}[process.arch]
+    const platform=join('@openai','codex-win32-'+process.arch)
+    if(target) for(const base of [join(pkg,'node_modules',platform),join(modules,platform),pkg]){
+      const binary=join(base,'vendor',target+'-pc-windows-msvc','bin','codex.exe')
+      if(await candidateFile(binary))return [binary]
+    }
+    const npmEntry=join(pkg,'bin','codex.js')
+    if(await candidateFile(npmEntry)){
+      for(const base of [directory,...directories]){
+        const node=join(base,'node.exe')
+        if(await candidateFile(node))return [node,npmEntry]
+      }
     }
   }
   throw new Error('找不到本机 Codex CLI，请检查安装及 PATH。')
@@ -54,10 +68,45 @@ export async function stopProcessTree(child) {
   }
 }
 
-async function run(command, args, { cwd, prompt, stdout, stderr, signal, timeoutMs }) {
+// Desktop's registered core belongs to its parent process. A standalone CLI
+// has no connection to its provisioning service. Preserve the CLI's own policy.
+const runtime=JSON.parse(readFileSync(new URL('../../native/src/agent/runtime.json',import.meta.url),'utf8'))
+function absoluteSearchPath(search=''){
+  if(!windows)return search.split(delimiter).filter(isAbsolute)
+  // Match std::env::split_paths for quoted Windows entries containing ';'.
+  const paths=[]
+  let current='',quoted=false
+  for(const ch of search){
+    if(ch==='"')quoted=!quoted
+    else if(ch===';'&&!quoted){paths.push(current);current=''}
+    else current+=ch
+  }
+  return [...paths,current].filter(isAbsolute)
+}
+export function agentEnvironment(source=process.env) {
+  const env={...source}
+  for(const key of Object.keys(env)) if(runtime.processLocal.includes(key.toUpperCase())) delete env[key]
+  for(const key of Object.keys(env)) if(key.toUpperCase()==='PATH')
+    env[key]=absoluteSearchPath(env[key]).map(p=>windows&&p.includes(';')?'"'+p+'"':p).join(delimiter)
+  if(windows) env.NoDefaultCurrentDirectoryInExePath='1'
+  return env
+}
+
+async function run(command, args, { cwd, prompt, stdout, stderr, signal, timeoutMs, onAction }) {
   signal?.throwIfAborted()
   const child = spawn(command, args, {
-    cwd, windowsHide: true, detached: !windows, stdio: ['pipe', stdout.fd, stderr.fd],
+    cwd, env:agentEnvironment(), windowsHide: true, detached: !windows, stdio: ['pipe', 'pipe', stderr.fd],
+  })
+  let logError
+  const lines=createInterface({input:child.stdout,crlfDelay:Infinity})
+  lines.on('line',line=>{
+    try {
+      writeSync(stdout.fd,line+'\n')
+      if (!onAction) return
+      let event
+      try {event=JSON.parse(line)} catch {return}
+      if(event.item && event.item.type!=='reasoning') onAction(event)
+    } catch(error){logError??=error}
   })
   const closed = once(child, 'close')
   let interrupted
@@ -77,6 +126,7 @@ async function run(command, args, { cwd, prompt, stdout, stderr, signal, timeout
 
   try {
     const [code, exitSignal] = await closed
+    if(logError) throw logError
     if (stopping) throw interrupted
     if (code !== 0) throw new Error(`Codex CLI 已退出（${exitSignal ?? code}）。`)
   } finally {
@@ -86,7 +136,7 @@ async function run(command, args, { cwd, prompt, stdout, stderr, signal, timeout
   }
 }
 
-export async function ask({ cwd, dir, role, prompt, schema, signal, model = defaultModel, timeoutMs = defaultTimeoutMs }) {
+export async function ask({ cwd, dir, role, prompt, schema, signal, onAction, model = defaultModel, timeoutMs = defaultTimeoutMs }) {
   signal?.throwIfAborted()
   if (!isAbsolute(dir)) throw new Error('Codex 调用记录需要绝对目录路径。')
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2 ** 31 - 1) {
@@ -106,9 +156,9 @@ export async function ask({ cwd, dir, role, prompt, schema, signal, model = defa
       const stderr = await open(stderrPath, 'wx')
       try {
         await run(command, [
-          ...prefix, 'exec', '-C', cwd, '-m', model, '-c', 'model_reasoning_effort="medium"',
+          ...prefix, 'exec', '-C', cwd, '--sandbox', runtime.codexSandbox, '-m', model, '-c', 'model_reasoning_effort="medium"',
           '--output-schema', schemaPath, '--output-last-message', replyPath, '--json', '-',
-        ], { cwd, prompt, stdout, stderr, signal, timeoutMs })
+        ], { cwd, prompt, stdout, stderr, signal, timeoutMs, onAction })
       } finally {
         await stderr.close()
       }

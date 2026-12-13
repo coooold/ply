@@ -1,4 +1,3 @@
-import {BookOpen,ChevronDown} from 'lucide-react'
 import {useSyncExternalStore} from 'react'
 import {attachmentLabel} from '../domain/chatAttachments.ts'
 import type {Agent,ChatContextReference,ChatRound,ChatUsage,Thread} from '../domain/workflow.ts'
@@ -59,36 +58,33 @@ export function ChatInsights({channel,run,references}:{channel:Thread,run?:ChatR
   if(run&&!run.question.trace)usage.set(run.agent,[...usage.get(run.agent)??[],...run.rounds])
   const attachments=(run?run.question.attachments:channel.attachments)??[]
   const context=run?.question.context??references
-  return <details className="chat-insights">
-    <summary><BookOpen aria-hidden="true"/>会话详情<ChevronDown aria-hidden="true"/></summary>
-    <div className="chat-insights-body">
-      <section aria-label="当前上下文">
-        <b>当前上下文</b>
-        {attachments.length>0&&<ul className="chat-reference-list">{attachments.map(item=><li key={item.id}>
-          <small>{item.kind==='image'?'图片':item.kind==='selection'?'选区':'文件'}</small> {attachmentLabel(item)}
-        </li>)}</ul>}
-        {context.length>0&&<References items={context}/>}
-        {!attachments.length&&!context.length&&<p className="dim">暂无会话引用。</p>}
-      </section>
-      <section aria-label="会话资源用量">
-        <b>会话资源用量</b>
-        {usage.size?[...usage].map(([agent,rounds])=><div key={agent} className="chat-agent-usage">
-          <small>{agent}</small><Usage rounds={rounds}/>
-        </div>):<p className="dim">暂无 CLI 用量记录</p>}
-      </section>
-      <section aria-label="执行时间线">
-        <b>执行时间线</b>
-        {!executions.length&&!run&&<p className="dim">暂无执行记录</p>}
-        {run&&!run.question.trace&&<button className="chat-execution" type="button"
-          onClick={()=>setHistoryJump({channel,message:channel.messages.indexOf(run.question)})}>
-          <span>{run.question.text||'附加上下文'}</span><small>{run.agent} · 运行中</small>
-        </button>}
-        {executions.reverse().map(({message,index,trace})=><button className="chat-execution" type="button" key={index}
-          onClick={()=>setHistoryJump({channel,message:index})}>
-          <span>{message.text||'附加上下文'}</span>
-          <small>{[trace.startedAt&&dateTime.format(trace.startedAt),trace.agent,status[trace.outcome],elapsed(trace.duration)].filter(Boolean).join(' · ')}</small>
-        </button>)}
-      </section>
-    </div>
-  </details>
+  return <div className="chat-insights-body">
+    <section aria-label="当前上下文">
+      <b>当前上下文</b>
+      {attachments.length>0&&<ul className="chat-reference-list">{attachments.map(item=><li key={item.id}>
+        <small>{item.kind==='image'?'图片':item.kind==='selection'?'选区':'文件'}</small> {attachmentLabel(item)}
+      </li>)}</ul>}
+      {context.length>0&&<References items={context}/>}
+      {!attachments.length&&!context.length&&<p className="dim">暂无会话引用。</p>}
+    </section>
+    <section aria-label="会话资源用量">
+      <b>会话资源用量</b>
+      {usage.size?[...usage].map(([agent,rounds])=><div key={agent} className="chat-agent-usage">
+        <small>{agent}</small><Usage rounds={rounds}/>
+      </div>):<p className="dim">暂无 CLI 用量记录</p>}
+    </section>
+    <section aria-label="执行时间线">
+      <b>执行时间线</b>
+      {!executions.length&&!run&&<p className="dim">暂无执行记录</p>}
+      {run&&!run.question.trace&&<button className="chat-execution" type="button"
+        onClick={()=>setHistoryJump({channel,message:channel.messages.indexOf(run.question)})}>
+        <span>{run.question.text||'附加上下文'}</span><small>{run.agent} · 运行中</small>
+      </button>}
+      {executions.reverse().map(({message,index,trace})=><button className="chat-execution" type="button" key={index}
+        onClick={()=>setHistoryJump({channel,message:index})}>
+        <span>{message.text||'附加上下文'}</span>
+        <small>{[trace.startedAt&&dateTime.format(trace.startedAt),trace.agent,status[trace.outcome],elapsed(trace.duration)].filter(Boolean).join(' · ')}</small>
+      </button>)}
+    </section>
+  </div>
 }

@@ -1,0 +1,8 @@
+{
+  "chat.messageInput": "Enter a message",
+  "chat.sendMessage": "Send message",
+  "chat.requests": {
+    "one": "{count} request",
+    "other": "{count} requests"
+  }
+}

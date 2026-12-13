@@ -10,7 +10,7 @@ import {discussProjects} from '../domain/soloProjects.ts'
 import {prepareContext} from '../domain/chatAttachments.ts'
 import {executionContext,soloContext} from '../domain/chatContext.ts'
 import {nodeStage,taskStage} from '../domain/pstack.ts'
-import {invalidate,label,openTask,type ChatMessage,type QueuedTurn,type Request,type Thread,type Checkpoint} from '../domain/workflow.ts'
+import {invalidate,openTask,waiting,type ChatMessage,type QueuedTurn,type Request,type Thread,type Checkpoint} from '../domain/workflow.ts'
 import {attributeChanges,planCandidates,readyTurns,runScope,type Target} from '../domain/taskRuns.ts'
 import {ChatRun} from './ChatRun'
 import {ask,flush} from '../platform/persistence'
@@ -18,7 +18,8 @@ import {verifyGitFlow} from '../platform/gitFlow'
 import {snapshot} from '../platform/taskChanges.ts'
 import {listProject} from '../platform/projects.ts'
 import {saveNodePlans,syncPlans} from '../application/planActions.ts'
-import {withRequestPlanPaths} from '../domain/planFiles.ts'
+import {loadAgentHandoff,persistAgentHandoff} from '../application/agentHandoff.ts'
+import {isRequestHandoffFile,requestHandoffPath,withRequestPlanPaths} from '../domain/planFiles.ts'
 import type {Controller} from './context'
 
 export const defaultsFor=(channel:Thread,agent:Agent)=>
@@ -63,7 +64,8 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
 
   async function retry(channel:Thread,index:number){
     const question=channel.messages[index]
-    if(question?.quality&&channel.interrupted?.index===index){resume(channel);return}
+    const saved=channel.interrupted
+    if(saved?.index===index&&(saved.turn.publishOnly||question?.quality)){resume(channel);return}
     if(question?.from==='我')await send(channel,question.text,question.retryOf??index)
   }
   function resume(channel:Thread){
@@ -138,8 +140,9 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
     const previous=saved&&channel.messages[saved.index]?.trace
     const continuation=saved?'上次执行中断。请先核对已完成的步骤和当前文件，从剩余工作继续。\n'+
       (previous?.steps.map(s=>s.title+' · '+s.status).join('\n')??'')+'\n'+(previous?.partial?.slice(-2000)??'')+'\n原指令\n':''
-    const prompt=continuation+context.prompt
-    const inputWithHistory=reviewing&&task?reviewPrompt(task):continuing?prompt:continuationPrompt(prompt,history)
+    const projectHandoff=request&&requestHandoffPath(request)
+    const prompt=continuation+(projectHandoff&&stage?.kind==='修复'?context.prompt.split('\n')[0]:context.prompt)
+    const inputWithHistory=continuing?prompt:continuationPrompt(prompt,history)
     const invoke=(message:string)=>run.ask(live=>ask(agent,message,tuning.model,directories,{
       effort:tuning.effort,fast:tuning.fast&&supportsFast(tuning),...(pstack?{pstack}:{}),
       ...(context.images.length?{images:context.images}:{}),sessionId:separate?'':channel.nativeSession?.id??''
@@ -169,8 +172,8 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
       if(timer===undefined)timer=setTimeout(saveProgress,1200)
     })
     window.addEventListener('pagehide',saveProgress)
-    const capture=async()=> (await Promise.all(roots.map(root=>snapshot(root,true)))).flat()
-    let finished=false
+    const capture=async()=> (await Promise.all(roots.map(root=>snapshot(root,true)))).flat().filter(f=>!isRequestHandoffFile(f.path))
+    let finished=false,handoffChanged=false
     async function collect(interrupted=false){
       if(!task||!request||!checkpoint.baseline||finished)return false
       finished=true
@@ -181,7 +184,10 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
           const plain=(files:typeof after)=>files.map(({afterBytes,...file})=>file)
           const resumeRepair=interrupted&&stage?.kind==='修复'&&currentStep(task,stage)
           changed=attributeChanges(request,task,plain(checkpoint.baseline!),plain(after))
-          if(changed)recordCheckpoint(task,checkpoint.baseline!,after,input)
+          if(changed){
+            handoffChanged=true
+            recordCheckpoint(task,checkpoint.baseline!,after,input)
+          }
           // Keep the same repair attempt when its partial edits advance the version.
           if(changed&&resumeRepair)checkpoint.turn={...checkpoint.turn,quality:{...stage,rev:task.rev}}
           delete task.changesError
@@ -191,11 +197,21 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
     }
     try{
       if(saved&&saved.scope!==scope)throw Error('工作目录已变化。请恢复原项目后继续，或重新发送指令。')
+      if(turn.publishOnly&&request){
+        await run.perform('写入需求交接',()=>persistAgentHandoff(request))
+        run.finish('done')
+        return
+      }
       if(request){
         if(request.gitFlow)await run.perform('核对工作区分支',()=>verifyGitFlow(request))
-        if((id||task?.kind==='设计')&&(request.primaryRoot||request.projectRoots?.[0])&&!request.needsPlan)
+        if(projectHandoff&&!request.needsPlan)
           await run.perform('同步方案文档',()=>syncPlans(request,edit))
       }
+      const loadHandoff=()=>projectHandoff?run.perform('读取项目交接文件',()=>loadAgentHandoff(request!)):undefined
+      let handoff=await loadHandoff()
+      if(task&&request&&((stage&&!currentStep(task,stage))||waiting(request,task).length))
+        throw Error('方案或前置任务版本已变化。请核对任务状态后继续。')
+      run.check()
       if(task&&task.kind!=='设计'&&roots.length){
         try{checkpoint.baseline=saved?.baseline??await capture();edit(()=>{})}
         catch(error){edit(()=>{task.changesError=String(error)})}
@@ -213,7 +229,10 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
         if(stage.kind==='验收'){
           edit(()=>{
             run.finish('done')
-            if(acceptVerifiedTask(request,task))channel.messages.push({from:'系统',text:'已自动验收 · v'+stage.rev})
+            if(acceptVerifiedTask(request,task)){
+              handoffChanged=true
+              channel.messages.push({from:'系统',text:'已自动验收 · v'+stage.rev})
+            }
             else deferAcceptance(request,task,stage)
           })
           return
@@ -230,6 +249,7 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
             }else{
               const summary=applyTests(request,task,stage,result)
               const accepted=acceptVerifiedTask(request,task)
+              handoffChanged=true
               channel.messages.push({from:'系统',text:accepted?summary.replace('测试通过，待验收','测试通过，已自动验收'):summary})
             }
           })
@@ -240,17 +260,24 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
         if(solo)question.context=soloContext(w,solo)
         let message=(solo?soloGuidance(w,solo):'')+inputWithHistory
         if(task&&request){
-          const dependencies=task.deps.map(dep=>request.tasks.find(t=>t.id===dep)!).map(t=>({
-            task:label(t),version:t.rev,result:t.result?.slice(-1500),evidence:t.evidence
+          const current=handoff?.workflow.tasks.find(t=>t.id===task.id)
+          if(handoff&&(!current||current.rev!==task.rev))throw Error('任务版本已变化，请重新读取项目交接文件。')
+          const source=current??task
+          const dependencies=source.deps.map(dep=>(handoff?.workflow.tasks??request.tasks).find(t=>t.id===dep)!).map(t=>({
+            task:'T'+t.id+' '+t.name,version:t.rev,result:t.result?.slice(-1500),evidence:t.evidence
           }))
-          const needsPlanText=task.scopedProject&&request.primaryRoot!==roots[0]
-          const plans=needsPlanText?request.tasks.filter(t=>t.kind==='设计').flatMap(t=>t.files.map(f=>f.text)):undefined
-          question.context=executionContext(w,request,task,needsPlanText)
-          const details={需求:request.title,任务:label(task),项目:runScope(target).map(p=>p.name),版本:task.rev,前置成果:dependencies,方案:plans}
-          message=JSON.stringify(details)+'\n'+guidance(w,request,task)+message
+          question.context=executionContext(w,request,task,!handoff)
+          if(handoff)question.context.push({kind:'上游成果',label:'需求交接',path:handoff.path})
+          const plans=handoff?.plans??request.tasks.filter(t=>t.kind==='设计').flatMap(t=>t.files.map(f=>f.text))
+          const details={需求:handoff?.workflow.requirement.title??request.title,任务:'T'+source.id+' '+source.name,
+            任务说明:source.description,验收条件:source.acceptanceCriteria,项目:runScope(target).map(p=>p.name),
+            版本:source.rev,前置成果:dependencies,方案:plans,项目交接:handoff?.path,
+            ...(current&&stage?.kind==='修复'?{修复反馈:current.reason,验证记录:current.verification}:{})}
+          message=JSON.stringify(details)+'\n'+guidance(w,request,task,handoff?.workflow.contracts)+
+            (reviewing?reviewPrompt(task,current?.reviewContext):message)
           if(request.autoDeliver&&!reviewing)
             message+='\n请在工作区保留本轮文件改动，交由 Ply2 按需求的开发方式统一处理提交。说明实现与实测结果，最终验收由 Ply2 在独立审查和测试后判定。'
-          if(!needsPlanText)message=withRequestPlanPaths(request,message)
+          message=withRequestPlanPaths(request,message)
         }
         const reply=solo?await discussProjects(w,solo,message,invoke,fn=>run.perform('查询已有项目',fn)):{text:await invoke(message)}
         const answer=reply.text
@@ -261,13 +288,19 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
             if(changed||task.changesError){
               task.phase='审查'
               channel.messages.push({from:'系统',text:'审查期间变更已更新，需要重新核对当前版本。'})
-            }else channel.messages.push({from:agent,text:applyReview(request,task,stage,agent,answer)})
+            }else{
+              handoffChanged=true
+              channel.messages.push({from:agent,text:applyReview(request,task,stage,agent,answer)})
+            }
             return
           }
           channel.messages.push({from:agent,...reply})
+          if(request&&task)handoffChanged=true
           if(request&&task&&stage?.kind==='修复'){
+            handoffChanged=true
             repaired(request,task,stage,answer,changed||!!turn.resume)
           }else if(request&&task&&task.kind!=='设计'&&(turn.execute||changed)){
+            handoffChanged=true
             task.result=answer
             task.phase='审查'
             if(request.autoDeliver&&!task.changes?.length&&!task.changesError)
@@ -287,11 +320,13 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
       for(;;){
         if(request.paused&&request.autoDeliver){deferNode(deferred);return}
         if(request.paused)throw Error('需求已暂停')
-        const capability=nodeCapability(request,id)
+        const capability=nodeCapability(request,id,undefined,handoff)
         question.context=[...new Map([...(question.context??[]),...executionContext(w,request,id)]
           .map(reference=>[JSON.stringify(reference),reference])).values()]
+        if(handoff&&!question.context.some(reference=>reference.path===handoff?.path))
+          question.context.push({kind:'上游成果',label:'需求交接',path:handoff.path})
         const answer=deferred?.snapshot===capability.snapshot?deferred.answer:
-          await invoke(capability.prompt(guidance(w,request)+inputWithHistory,outputs))
+          await invoke(capability.prompt(guidance(w,request,undefined,handoff?.workflow.contracts)+inputWithHistory,outputs))
         deferred=undefined
         if(request.paused&&request.autoDeliver){deferNode({snapshot:capability.snapshot,answer});return}
         const {message,calls}=parseFlowReply(answer)
@@ -306,6 +341,7 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
           if(stale){
             edit(()=>{
               invalidate(request,stale.task)
+              handoffChanged=true
               stale.task.changesError=stale.path+' 在验收后已变化，请重新关联并审查。'
               channel.messages.push({from:'系统',text:stale.task.changesError})
               run.finish('done')
@@ -321,6 +357,7 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
           receipts.push(error instanceof Error?error.message:String(error))
         }
         const publishReply=(results:ReturnType<typeof execute>)=>{
+          if(results.some(result=>!result.query))handoffChanged=true
           try{
             if(message)channel.messages.push({from:agent,text:message})
             for(const [i,result] of results.entries()){
@@ -344,8 +381,9 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
           }catch(error){failReply(error)}
           for(const text of receipts)channel.messages.push({from:'系统',text})
         }
-        if((request.primaryRoot||request.projectRoots?.[0])&&calls.some(call=>call.name==='write_plan')){
-          await run.perform('保存方案文档',()=>saveNodePlans(request,()=>{
+        const writingPlan=calls.some(call=>call.name==='write_plan')
+        if(projectHandoff&&calls.some(call=>call.name!=='get_workflow'&&call.name!=='read_task')){
+          await run.perform(writingPlan?'保存方案文档':'写入需求交接',()=>saveNodePlans(request,()=>{
             run.check()
             return capability.preview(calls)
           },()=>{
@@ -365,6 +403,8 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
           if(!question.trace)run.finish('done')
           return
         }
+        handoff=await loadHandoff()
+        run.check()
       }
     }catch(error){
       if(!testing)await collect(true)
@@ -377,6 +417,17 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
         }
       })
     }finally{
+      if(projectHandoff&&handoffChanged&&!run.stopping){
+        try{await run.perform('写入需求交接',()=>persistAgentHandoff(request!))}
+        catch(error){
+          if(question.trace?.outcome==='done'){
+            checkpoint.turn={...turn,quality:undefined,publishOnly:true,text:'重试写入需求交接'}
+          }
+          run.finish('failed')
+          edit(()=>channel.messages.push({from:'系统',text:'需求交接写入失败。'+String(error)}))
+        }
+        run.finish(question.trace?.outcome??'done')
+      }
       unsubscribe()
       window.removeEventListener('pagehide',saveProgress)
       clearTimeout(timer)

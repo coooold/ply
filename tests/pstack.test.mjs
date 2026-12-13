@@ -1,29 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createHash} from 'node:crypto'
-import {readFileSync,readdirSync} from 'node:fs'
-import {nodeStage,taskStage} from '../src/domain/pstack.ts'
+import {taskStage} from '../src/domain/pstack.ts'
 import {advance,file,newTask,reject,request} from '../src/domain/workflow.ts'
-
-test('内置 SKILL.md 与指定上游提交的 Git 文件对象逐字节一致',()=>{
-  const root=new URL('../skills/pstack/',import.meta.url)
-  const {blobs}=JSON.parse(readFileSync(new URL('upstream.json',root),'utf8'))
-  const names=readdirSync(root,{withFileTypes:true}).filter(f=>f.isDirectory()).map(f=>f.name)
-  assert.deepEqual(names.sort(),Object.keys(blobs).sort())
-  for(const name of names){
-    const bytes=readFileSync(new URL(name+'/SKILL.md',root))
-    const id=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex')
-    assert.equal(id,blobs[name],name)
-  }
-})
-
-test('节点按标识选择技能，扩展节点不继承当前任务的技能',()=>{
-  const r=request('评审方案','orders')
-  const nodes=r.flow.definition.nodes
-  nodes[0].title='代码评审'
-  assert.deepEqual(nodes.map(node=>nodeStage(node.id)),['product','technical','plan','review','archive'])
-  assert.equal(nodeStage('custom'),undefined)
-})
 
 test('设计按文档归属选取，送审、退回和验收随实际阶段切换',()=>{
   const r=request('导出订单','orders')

@@ -153,7 +153,7 @@ export function ChatLog({channel,run,node,insert}:LogProps){
   }
   const lastQuestion=messages.map(m=>m.from).lastIndexOf('我')
   const outcome=messages[lastQuestion]?.trace?.outcome
-  const tryAgain=outcome==='failed'||outcome==='stopped'
+  const tryAgain=!messages[lastQuestion]?.planning&&(outcome==='failed'||outcome==='stopped')
   return <div className="transcript">
     <div className="chat-scroll" ref={log} onScroll={scroll}>
       <div key={session} className="messages" ref={body} role="log" aria-label="会话消息">

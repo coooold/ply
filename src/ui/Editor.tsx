@@ -5,7 +5,7 @@ import {diffLines} from 'diff'
 import {useApp} from './context'
 import {attributeChanges} from '../domain/taskRuns.ts'
 import {snapshot,type FileChange} from '../platform/taskChanges.ts'
-import {affected,done,label,invalidate,type DocumentPath,type EditorTab,type Source} from '../domain/workflow.ts'
+import {affected,done,label,invalidate,type DocumentPath,type EditorTab,type EditorTheme,type Source} from '../domain/workflow.ts'
 import {requestPlanPath} from '../domain/planFiles.ts'
 import {savePlanDraft} from '../application/planActions.ts'
 import {closeDocument} from '../domain/sessionEditor.ts'
@@ -157,7 +157,7 @@ type Place=DocumentPath&Position
 const jumps=new WeakMap<object,{back:Place[],forward:Place[]}>()
 const sourceTabs=new WeakSet<EditorTab>()
 
-function FileContent({tab}:{tab:EditorTab}){
+function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
   const {w,r,t,projects,files,running,edit,notify,exclusive,jump,loadProject,editor,openDocument,scope}=useApp()
   const code=useRef<CodeActions>(null)
   const [,redraw]=useState(0)
@@ -330,15 +330,15 @@ function FileContent({tab}:{tab:EditorTab}){
     <div className="content">
       {!source?<p className="muted" role="status">{disk?.error||'正在读取文件…'}</p>:
         comparing?<Changes f={source} before={dirty?source.text:source.base} after={text}/>:
-        visual?<MarkdownEditor scope={tab} path={tab.path} text={text!} writable={!planning} onChange={change} focusEmpty/>:
+        visual?<MarkdownEditor scope={tab} path={tab.path} text={text!} writable={!planning} onChange={change} focusEmpty editorTheme={editorTheme}/>:
         <CodeEditor ref={code} root={tab.root} path={tab.path} scope={tab} notify={notify} onBack={back} onForward={forward}
           canBack={canBack} canForward={canForward}
-          onDefinition={navigate} settings={w.settings} text={text!} writable={!planning} onChange={change}/>}
+          onDefinition={navigate} settings={{...w.settings,editorTheme}} text={text!} writable={!planning} onChange={change}/>}
     </div>
   </section>
 }
 
-export function Editor(){
+export function Editor({editorTheme}:{editorTheme:EditorTheme}){
   const {w,r,editor,documentPath,openDocument,edit,scope,connect,modal}=useApp()
   const [reveal,locate]=useState(0)
   const [batch,confirm]=useState<EditorTab[]>([])
@@ -356,7 +356,7 @@ export function Editor(){
   return <section className="work" aria-label="工作区">
     <FileTree close={close} reveal={reveal} key={w.chat>=0?'chat'+w.chat:'request'+w.active}/>
     {documentPath?<><EditorTabs close={close} reveal={tab=>{openDocument(tab);locate(n=>n+1)}}/>
-      {documentPath.diff?<GitDiff doc={documentPath} key={JSON.stringify([documentPath.root,documentPath.path])}/>:<FileContent tab={documentPath}/>}</>:
+      {documentPath.diff?<GitDiff doc={documentPath} key={JSON.stringify([documentPath.root,documentPath.path])}/>:<FileContent tab={documentPath} editorTheme={editorTheme}/>}</>:
     <div className="workspace-start">
       <FolderOpen aria-hidden="true"/>
       <h1>{scope[0]?.name??(home?w.settings.workspace:'尚未打开文件')}</h1>

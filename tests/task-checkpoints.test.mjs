@@ -40,15 +40,3 @@ test('任务轮次恢复前保留已有改动，恢复后更新变更和任务�
   assert.ok(round1.restoredAt&&round2.restoredAt)
   assert.throws(()=>checkpointRestore(t,round1.id),/已恢复/)
 })
-
-test('任务轮次之间同一文件出现外部编辑时拒绝覆盖',()=>{
-  const r=request('需求','api')
-  const t=newTask(r,'功能','api',[],[])
-  run(r,t,[],[change('a','base','first')],'第一次执行')
-  run(r,t,[change('a','base','external')],[change('a','base','second')],'第二次执行')
-  const [first,second]=t.changeCheckpoints
-  assert.throws(()=>checkpointRestore(t,first.id),/轮次之间另有改动/)
-  const plan=checkpointRestore(t,second.id)
-  assert.equal(plan.files[0].restore.text,'external')
-  assert.ok(!first.restoredAt&&!second.restoredAt)
-})

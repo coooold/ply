@@ -32,7 +32,7 @@ type Props=Navigation&{
   scope:object
   text:string
   writable:boolean
-  settings:Pick<Settings,'font'|'tabs'|'wrap'|'numbers'>
+  settings:Pick<Settings,'font'|'tabs'|'wrap'|'numbers'>&Partial<Pick<Settings,'editorTheme'>>
   onChange:(text:string)=>void
 }
 
@@ -69,17 +69,20 @@ function language(path:string):Extension{
 }
 
 const highlighting=syntaxHighlighting(HighlightStyle.define([
-  {tag:[tags.keyword,tags.modifier,tags.operatorKeyword],color:'#be9bf6'},
-  {tag:[tags.string,tags.regexp,tags.inserted],color:'#8cd9ad'},
-  {tag:[tags.number,tags.bool,tags.atom,tags.deleted],color:'#efb969'},
-  {tag:[tags.typeName,tags.className,tags.heading,tags.tagName],color:'#86afff'},
-  {tag:[tags.comment,tags.quote,tags.meta],color:'#969da9'},
-  {tag:tags.function(tags.variableName),color:'#accbff'},
+  {tag:[tags.keyword,tags.modifier,tags.operatorKeyword],color:'var(--code-token-keyword,#be9bf6)'},
+  {tag:[tags.string,tags.regexp,tags.inserted],color:'var(--code-token-string,#8cd9ad)'},
+  {tag:[tags.number,tags.bool,tags.atom,tags.deleted],color:'var(--code-token-number,#efb969)'},
+  {tag:[tags.typeName,tags.className,tags.heading,tags.tagName],color:'var(--code-token-type,#86afff)'},
+  {tag:[tags.comment,tags.quote,tags.meta],color:'var(--code-token-comment,#969da9)'},
+  {tag:tags.function(tags.variableName),color:'var(--code-token-function,#accbff)'},
   {tag:tags.strong,fontWeight:'bold'},
   {tag:tags.emphasis,fontStyle:'italic'},
   {tag:[tags.link,tags.url],textDecoration:'underline'}
 ]))
-const editorAppearance=EditorView.theme({}, {dark:true})
+const editorAppearances={
+  dark:[EditorView.theme({}, {dark:true}),highlighting],
+  light:[EditorView.theme({}),highlighting]
+} satisfies Record<Settings['editorTheme'],Extension>
 const phrases=EditorState.phrases.of({
   Find:'查找',Replace:'替换',next:'下一处',previous:'上一处',all:'选择全部',
   'match case':'区分大小写',regexp:'正则', 'by word':'全字匹配',
@@ -125,6 +128,8 @@ export function CodeEditor(input:Props){
   const current=useRef(input)
   const context=useRef({channel,add,documentPath})
   const options=useRef(new Compartment())
+  const theme=useRef(new Compartment())
+  const editorTheme=settings.editorTheme??'dark'
   useLayoutEffect(()=>{current.current=input;context.current={channel,add,documentPath}})
   useLayoutEffect(()=>{
     const props=current.current
@@ -146,7 +151,19 @@ export function CodeEditor(input:Props){
     let applied=props.text
     const config=(source:string,selection?:EditorState['selection'])=>EditorState.create({doc:source,selection,extensions:[
       preserveLineEndings(source),options.current.of(configure(current.current)),language(path),tools.extension,
-      editorAppearance,highlighting,phrases,history(),drawSelection(),highlightActiveLine(),highlightActiveLineGutter(),
+      theme.current.of(editorAppearances[current.current.settings.editorTheme??'dark']),
+      // Returning from a modal can put the browser caret at the start of the
+      // contenteditable. Restore CodeMirror's selection before the next input.
+      EditorView.domEventHandlers({focus(_event,view){
+        if(!view.state.selection.main.empty)queueMicrotask(()=>{
+          const selection=view.contentDOM.ownerDocument.getSelection()
+          if(!view.hasFocus||!selection?.isCollapsed)return
+          const {anchor,head}=view.state.selection.main
+          const start=view.domAtPos(anchor),end=view.domAtPos(head)
+          selection.setBaseAndExtent(start.node,start.offset,end.node,end.offset)
+        })
+      }}),
+      phrases,history(),drawSelection(),highlightActiveLine(),highlightActiveLineGutter(),
       foldGutter(),status,EditorState.allowMultipleSelections.of(true),EditorView.clickAddsSelectionRange.of(e=>e.altKey),
       restore&&selection?[historyField.init(()=>restore.history),foldState.init(()=>restore.folds)]:[],
       bracketMatching(),indentOnInput(),search({top:true}),highlightSelectionMatches(),
@@ -195,7 +212,14 @@ export function CodeEditor(input:Props){
   useLayoutEffect(()=>{
     editor.current?.view.dispatch({effects:options.current.reconfigure(configure(current.current))})
   },[settings.tabs,settings.wrap,settings.numbers])
-  return <div className="ply-code-editor" style={{fontSize:settings.font}} ref={host} onInput={event=>{
+  useLayoutEffect(()=>{
+    const view=editor.current?.view
+    const appearance=editorAppearances[editorTheme]
+    if(view&&theme.current.get(view.state)!==appearance){
+      view.dispatch({effects:theme.current.reconfigure(appearance)})
+    }
+  },[editorTheme])
+  return <div className="ply-code-editor" data-editor-theme={editorTheme} style={{fontSize:settings.font}} ref={host} onInput={event=>{
     // The search panel normally commits on keyup or blur. Commit pasted and IME text immediately.
     if(event.target instanceof HTMLInputElement&&event.target.matches('.cm-search .cm-textfield')){
       event.target.dispatchEvent(new Event('change'))
