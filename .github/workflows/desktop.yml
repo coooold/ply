@@ -72,6 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.ref }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -115,7 +116,8 @@ jobs:
               exit 1
             fi
           else
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Ply2 $tag" --notes-from-tag
+            git for-each-ref --format='%(contents)' "refs/tags/$tag" |
+              gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Ply2 $tag" --notes-file -
           fi
           gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
