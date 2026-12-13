@@ -1,9 +1,11 @@
+import {ChatInsights} from './ChatInsights'
+import {useComposerPopover} from './useComposerPopover'
 import {conversationOptions} from '../domain/agents.ts'
 import {nodeTitle} from '../domain/flowDefinition.ts'
 import {ChatDirectory} from './ChatDirectory'
 import {ChatLog,StopButton} from './ChatLog'
 import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react'
-import {ArrowUp,MessageSquare} from 'lucide-react'
+import {ArrowUp,Info,MessageSquare} from 'lucide-react'
 import {label,type Thread} from '../domain/workflow.ts'
 import {executionContext,soloContext} from '../domain/chatContext.ts'
 import {runScope} from '../domain/taskRuns.ts'
@@ -23,6 +25,8 @@ export function Chat(){
   const node=flow?.definition.nodes.find(n=>n.id===r.activeNode)
   const current=flow?.definition.nodes.find(n=>n.id===flow.current)
   const channel=chatChannel(app)!
+  const details=useComposerPopover(channel)
+  const detailsId=useId()
   const box=useRef<HTMLTextAreaElement>(null)
   const upload=useRef<HTMLInputElement>(null)
   const pickerChannel=useRef<Thread>(undefined)
@@ -86,11 +90,24 @@ export function Chat(){
         {node&&<small className="node-context" title={r.title}>{r.title}</small>}
         {currentLabel&&<small className="blue node-current" title={currentLabel}>{currentLabel}</small>}
         {node&&!current&&<small className="green">{translate('chat.flowDone')}</small>}
+        <div className="chat-insights-anchor" {...details.containerProps}>
+          <button type="button" className="chat-insights-toggle" {...details.triggerProps}
+            aria-label={translate('chat.details')} aria-controls={detailsId} title={translate('chat.details')}
+            onClick={event=>{
+              event.currentTarget.focus({preventScroll:true})
+              details.triggerProps.onClick()
+            }}>
+            <Info aria-hidden="true"/>
+          </button>
+          <section className="chat-insights" id={detailsId} aria-label={translate('chat.details')} hidden={!details.open}>
+            {details.open&&<ChatInsights channel={channel} run={active?.run} references={references}/>}
+          </section>
+        </div>
       </div>
       <ChatDirectory/>
     </header>
     <RunControls channel={channel}/>
-    <ChatLog channel={channel} run={active?.run} node={!!node} references={references}/>
+    <ChatLog channel={channel} run={active?.run} node={!!node}/>
     <div className="compose" aria-busy={reading}>
       <Attachments items={channel.attachments} remove={id=>{
         edit(()=>{channel.attachments=channel.attachments?.filter(item=>item.id!==id)})

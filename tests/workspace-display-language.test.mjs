@@ -142,12 +142,15 @@ test('Chat labels send and queue separately while preserving input and history',
     assert.ok(html.includes(locale==='en-US'?'Save requirement handoff':'写入需求交接'))
     assert.ok(html.includes(locale==='en-US'?'<code>Product plan</code>':'<code>产品方案</code>'))
     assert.ok(html.includes('读取任务'))
-    assert.equal([...html.matchAll(/<button\b/g)].length,1)
+    assert.equal([...html.matchAll(/<button\b/g)].length,2)
+    const details=locale==='en-US'?/^Conversation details$/:/^会话详情$/
+    buttonLabel(html,details)
     buttonLabel(html,send)
     const busy=render(workspace,h(Chat),true)
+    buttonLabel(busy,details)
     buttonLabel(busy,queue)
     buttonLabel(busy,locale==='en-US'?/^Stop generating$/:/^停止生成$/)
-    assert.equal([...busy.matchAll(/<button\b/g)].length,2)
+    assert.equal([...busy.matchAll(/<button\b/g)].length,3)
   }
 })
 

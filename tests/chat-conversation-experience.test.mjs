@@ -78,7 +78,12 @@ test('三类 Chat 的双语输入和发送入口，保留消息、项目名和�
     const buttons=[...html.matchAll(/<button\b([^>]*)>/g)]
       .filter(([,attrs])=>!/\shidden(?:\s|=|$)/.test(attrs))
       .map(([,attrs])=>attrs.match(/\baria-label="([^"]+)"/)?.[1]??'未命名按钮')
-    assert.deepEqual(buttons,[send],'空闲 Chat 仅显示发送操作')
+    const details=locale==='en-US'?'Conversation details':'会话详情'
+    assert.deepEqual(buttons,[details,send],'空闲 Chat 仅显示会话详情和发送操作')
+    const header=html.match(/<header>([\s\S]*?)<\/header>/)?.[1]??''
+    const trigger=header.match(/<button\b[^>]*>/)?.[0]??''
+    assert.ok(trigger.includes(`aria-label="${details}"`))
+    assert.ok(trigger.includes('aria-expanded="false"'))
     assert.match(box[1],/aria-keyshortcuts="[^"]*(?:Control|Meta)\+O\b/i,
       '原生文件选择快捷键应在输入框上可发现')
   })

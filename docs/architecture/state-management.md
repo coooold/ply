@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 当前需求、任务、节点、独立会话及编辑器 | [workflow](../../src/domain/workflow.ts) 定义 `Workspace`、`Request`、`Thread`。[sessionEditor](../../src/domain/sessionEditor.ts) 和 [requestFlow](../../src/domain/requestFlow.ts) 解析当前选择 | [节点推进](../../tests/request-flow.test.mjs)、[隔离桌面](../isolated.md) |
 | 会话队列、并发和恢复 | [taskRuns](../../src/domain/taskRuns.ts) 的 `readyTurns` 检查阻塞和项目占用。[sessionActions](../../src/ui/sessionActions.ts) 先领取运行名额再执行。阻塞期间发送的消息可由 Agent 处理该会话的队列或待确认事项，正常执行仍按项目占用和依赖规则等待。`recoverRuns` 将重启前的未完成执行整理为中断记录 | [任务调度与恢复](../../tests/task-runs.test.mjs) |
-| 会话详情 | [ChatLog](../../src/ui/ChatLog.tsx) 在原提问后展示可展开的执行证据。[ChatInsights](../../src/ui/ChatInsights.tsx) 从会话与当前轮次汇总引用和用量，由消息列表中的原生 `details` 展示 | [隔离桌面](../isolated.md) |
+| 会话详情 | [ChatLog](../../src/ui/ChatLog.tsx) 在原提问后展示可展开的执行证据。[ChatInsights](../../src/ui/ChatInsights.tsx) 在会话标题栏右侧的信息浮层展示当前上下文、用量和执行时间线，选择记录通过 `historyJump` 定位原提问 | [隔离桌面](../isolated.md) |
 | 会话配置与附件 | [agents](../../src/domain/agents.ts) 从 `Thread.composer` 或默认值派生会话配置，会话工具更新配置后在新轮次开始时读取。[Chat](../../src/ui/Chat.tsx) 将文件选择和异步读取绑定到发起操作的 `Thread`，读取完成后向原会话追加附件 | [双语会话](../../tests/workspace-display-language.test.mjs) |
 | 会话中的流程操作 | [conversationTools](../../src/ui/conversationTools.ts) 提供当前会话可用工具、已有项目编号和任务阶段。应用从 Agent 的 `calls` 读取工具请求，校验原会话、项目或任务版本后记录执行轨迹和回执 | [编辑确认](../../tests/conversation.test.mjs)、[项目关联](../../tests/solo-projects.test.mjs) |
 | 独立会话删除 | [DeleteChat](../../src/ui/DeleteChat.tsx) 等待当前执行结束，再删除记录和草稿 | [隔离桌面](../isolated.md) |

@@ -1,7 +1,9 @@
-import {useState,useSyncExternalStore} from 'react'
+import {useSyncExternalStore} from 'react'
 import type {Agent,ChatContextReference,ChatRound,ChatUsage,Thread} from '../domain/workflow.ts'
 import {useI18n,type I18n} from '../i18n/index.ts'
 import type {ChatRun} from './ChatRun'
+import {useApp} from './context'
+import {attachmentDisplayName,attachmentLabel} from '../domain/chatAttachments.ts'
 
 const idle=()=>()=>{}
 const zero=()=>0
@@ -49,37 +51,52 @@ export function References({items}:{items:readonly ChatContextReference[]}){
   </li>)}</ul>
 }
 
-function ConversationUsage({channel,run}:{channel:Thread,run?:ChatRun}){
-  const {t}=useI18n()
+export function ChatInsights({channel,run,references}:{channel:Thread,run?:ChatRun,references:ChatContextReference[]}){
+  const {t,formatDate}=useI18n()
+  const {setHistoryJump}=useApp()
   useRun(run)
+  const executions=channel.messages.flatMap((message,index)=>message.trace?[{message,index,trace:message.trace}]:[])
   const usage=new Map<Agent,ChatRound[]>()
-  for(const {trace} of channel.messages){
-    if(!trace?.rounds?.length)continue
+  for(const {trace} of executions){
     const rounds=usage.get(trace.agent)??[]
-    rounds.push(...trace.rounds)
+    rounds.push(...trace.rounds??[])
     usage.set(trace.agent,rounds)
   }
-  if(run&&!run.question.trace&&run.rounds.length)
-    usage.set(run.agent,[...usage.get(run.agent)??[],...run.rounds])
-  if(!usage.size)return null
-  return <section aria-label={t('chat.sessionUsage')}>
-    <small>{t('chat.sessionUsage')}</small>
-    {[...usage].map(([agent,rounds])=><div key={agent} className="chat-agent-usage">
-      <small>{agent}</small><Usage rounds={rounds}/>
-    </div>)}
-  </section>
-}
-
-export function ChatInsights({channel,run,references,onInspect}:{channel:Thread,run?:ChatRun,references:ChatContextReference[],onInspect:()=>void}){
-  const {t}=useI18n()
-  const [open,setOpen]=useState(false)
-  if(!run&&!references.length&&!channel.messages.some(message=>message.trace?.rounds?.length))return null
-  return <details className="chat-insights" onToggle={event=>setOpen(event.currentTarget.open)}>
-    <summary onClick={onInspect}>{t('chat.details')}</summary>
-    {references.length>0&&<section aria-label={t('chat.currentContext')}>
-      <small>{t('chat.currentContext')}</small>
-      <References items={references}/>
-    </section>}
-    {open&&<ConversationUsage channel={channel} run={run}/>}
-  </details>
+  const live=run&&!run.question.trace?run:undefined
+  if(live)usage.set(live.agent,[...usage.get(live.agent)??[],...live.rounds])
+  const liveIndex=live?channel.messages.indexOf(live.question):-1
+  const attachments=(run?run.question.attachments:channel.attachments)??[]
+  const context=run?.question.context??references
+  return <div className="chat-insights-body">
+    <section aria-label={t('chat.currentContext')}>
+      <b>{t('chat.currentContext')}</b>
+      {attachments.length>0&&<ul className="chat-reference-list">{attachments.map(item=><li key={item.id}>
+        <small>{t(`chat.attachmentKind.${item.kind}`)}</small>{' '}
+        {item.kind==='image'?attachmentDisplayName(item,()=>t('chat.clipboardImage')):
+          attachmentLabel(item,(location,lines)=>t('chat.attachmentLines',{location,lines}))}
+      </li>)}</ul>}
+      {context.length>0&&<References items={context}/>}
+      {!attachments.length&&!context.length&&<p className="dim">{t('chat.noContext')}</p>}
+    </section>
+    <section aria-label={t('chat.sessionUsage')}>
+      <b>{t('chat.sessionUsage')}</b>
+      {usage.size?[...usage].map(([agent,rounds])=><div key={agent} className="chat-agent-usage">
+        <small>{agent}</small><Usage rounds={rounds}/>
+      </div>):<p className="dim">{t('chat.noUsage')}</p>}
+    </section>
+    <section aria-label={t('chat.timeline')}>
+      <b>{t('chat.timeline')}</b>
+      {!executions.length&&liveIndex<0&&<p className="dim">{t('chat.noExecutions')}</p>}
+      {live&&liveIndex>=0&&<button className="chat-execution" type="button"
+        onClick={()=>setHistoryJump({channel,message:liveIndex})}>
+        <span>{live.question.text||t('chat.contextOnly')}</span><small>{live.agent} · {t('sidebar.state.running')}</small>
+      </button>}
+      {executions.reverse().map(({message,index,trace})=><button className="chat-execution" type="button" key={index}
+        onClick={()=>setHistoryJump({channel,message:index})}>
+        <span>{message.text||t('chat.contextOnly')}</span>
+        <small>{[trace.startedAt&&formatDate(trace.startedAt,{dateStyle:'short',timeStyle:'short'}),trace.agent,
+          t(`chat.step.${trace.outcome}`),elapsed(trace.duration,t)].filter(Boolean).join(' · ')}</small>
+      </button>)}
+    </section>
+  </div>
 }

@@ -1,6 +1,8 @@
 .chat.session-chat {
   --chat-gutter: 12px;
   --chat-head-height: 35px;
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(0, 1fr) auto;
   border-inline: 0;
   caret-color: var(--blue);
@@ -20,15 +22,52 @@ main.chat-only .compose {
   margin-inline: var(--chat-gutter);
 }
 
-.chat-insights {margin-bottom: 8px; color: var(--dim)}
-.chat-insights summary {cursor: pointer}
-.chat-insights > section {padding: 7px 0}
-.chat-insights > section + section {border-top: 1px solid var(--line)}
+.chat-insights-anchor {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.chat-insights-toggle {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--dim);
+}
+
+.chat-insights-toggle[aria-expanded=true] {
+  background: var(--select);
+  color: var(--blue);
+}
+
+.chat-insights {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: calc(var(--chat-head-height) + 4px);
+  inset-inline-end: var(--chat-gutter);
+  width: min(360px, calc(100% - var(--chat-gutter) - var(--chat-gutter)));
+  max-height: min(420px, calc(100% - var(--chat-head-height) - 16px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-inline: 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  box-shadow: 0 8px 20px #0006;
+  overflow-wrap: anywhere;
+}
+
+.chat-insights-body > section {padding: 7px 0}
+.chat-insights-body > section + section {border-top: 1px solid var(--line)}
+.chat-insights-body p {margin: 4px 0 0}
 .chat-agent-usage {margin-top: 3px}
 .chat-usage {display: flex; flex-wrap: wrap; gap: 3px 10px; font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums}
 .chat-reference-list {list-style: none; margin: 3px 0; padding: 0; overflow-wrap: anywhere}
 .chat-reference-list small {color: var(--dim)}
 .chat-reference-list code {display: block; color: var(--dim); font-size: 11px}
+.chat-execution {display: grid; width: 100%; text-align: left; justify-content: stretch; padding: 3px 4px; margin-top: 2px}
+.chat-execution span {overflow: hidden; white-space: nowrap; text-overflow: ellipsis}
+.chat-execution small {color: var(--dim); font-variant-numeric: tabular-nums}
+
 .session-chat .chatHead {
   min-height: var(--chat-head-height);
   padding-inline: var(--chat-gutter);

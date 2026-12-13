@@ -170,6 +170,10 @@ function Invoke-Element($Element) {
     if ($Element.TryGetCurrentPattern($invokePattern, [ref]$pattern)) { $pattern.Invoke(); return }
     if ($Element.TryGetCurrentPattern($togglePattern, [ref]$pattern)) { $pattern.Toggle(); return }
     if ($Element.TryGetCurrentPattern($selectionPattern, [ref]$pattern)) { $pattern.Select(); return }
+    if ($Element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)){
+        if($pattern.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) { $pattern.Collapse() } else { $pattern.Expand() }
+        return
+    }
     throw "No supported action for $($Element.Current.Name)"
 }
 
@@ -531,6 +535,18 @@ try {
             throw 'Ply2 did not switch to the configured storage directory'
         }
         Write-Host 'PASS native cancellation, Git root authorization, ordinary folder rejection, restart and storage migration'
+        Click-Web '新建会话'
+        Enter-WebText '输入消息' '原生窗口验证草稿'
+        if (Find-WebItem '执行时间线') { throw 'Details should start closed' }
+        Click-Web '会话详情'
+        foreach ($title in @('当前上下文','会话资源用量','执行时间线')) {
+            Wait-For $title { Find-WebItem $title } | Out-Null
+        }
+        Click-Web '会话详情'
+        Wait-For 'closed details' { !(Find-WebItem '执行时间线') } | Out-Null
+        $field=Find-WebItem '输入消息' $editType
+        if($field.GetCurrentPattern($valuePattern).Current.Value.Trim() -ne '原生窗口验证草稿'){throw 'Draft lost on dismiss'}
+        Write-Host 'PASS conversation details toggle and draft preservation'
         return
     }
     if ($AutoDelivery) {

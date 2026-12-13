@@ -3,7 +3,7 @@ import {Fragment,useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNod
 import type {ChatContextReference,ChatStep,ChatTrace,SavedProject,SoloChat,Thread} from '../domain/workflow.ts'
 import {Attachments} from './ChatAttachments'
 import {ChatMarkdown} from './ChatMarkdown'
-import {ChatInsights,elapsed,References,Usage,useRun} from './ChatInsights'
+import {elapsed,References,Usage,useRun} from './ChatInsights'
 import {chatStepDetail,chatStepTitle,type ChatRun} from './ChatRun'
 import {useI18n} from '../i18n/index.ts'
 import {useApp} from './context'
@@ -91,8 +91,8 @@ function SuggestedProject({chat,project}:{chat:SoloChat,project:SavedProject}){
   </div>
 }
 
-type LogProps={channel:Thread,run?:ChatRun,node:boolean,references:ChatContextReference[]}
-export function ChatLog({channel,run,node,references}:LogProps){
+type LogProps={channel:Thread,run?:ChatRun,node:boolean}
+export function ChatLog({channel,run,node}:LogProps){
   const {w,historyJump,setHistoryJump}=useApp()
   const {t}=useI18n()
   const solo=w.chats[w.chat]
@@ -135,7 +135,6 @@ export function ChatLog({channel,run,node,references}:LogProps){
   return <div className="transcript">
     <div className="chat-scroll" ref={log} onScroll={scroll}>
       <div key={session} className="messages" ref={body} role="log" aria-label={t('chat.history')}>
-        <ChatInsights channel={channel} run={run} references={references} onInspect={inspect}/>
         {node&&!messages.length&&<p className="dim">{t('chat.nodeHint')}</p>}
         {messages.map((message,i)=>{
           const {from,text,trace}=message
