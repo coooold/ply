@@ -1,19 +1,12 @@
-use crate::runner;
-use serde::{Deserialize, Serialize};
+pub use crate::runner::Report;
+use crate::runner::{self, Diagnostic};
+use serde::Deserialize;
 use std::{
     collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
     process::Command,
 };
-
-#[derive(Debug, Serialize)]
-pub struct Report {
-    pub runner: String,
-    pub passed: bool,
-    pub output: String,
-    pub unavailable: bool,
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,14 +69,22 @@ impl Suite {
     }
 }
 
-fn package_suite(root: &Path) -> Result<Option<Suite>, String> {
+fn package_suite(root: &Path) -> Result<Option<Suite>, Diagnostic> {
     let source = match fs::read(root.join("package.json")) {
         Ok(source) => source,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("无法读取 package.json。{error}")),
+        Err(error) => {
+            return Err(Diagnostic::PackageRead {
+                heading: root.display().to_string(),
+                detail: error.to_string(),
+            })
+        }
     };
-    let package: Package = serde_json::from_slice(&source)
-        .map_err(|error| format!("package.json 无法解析。{error}"))?;
+    let package: Package =
+        serde_json::from_slice(&source).map_err(|error| Diagnostic::PackageParse {
+            heading: root.display().to_string(),
+            detail: error.to_string(),
+        })?;
     let Some(test) = package
         .scripts
         .as_ref()
@@ -131,8 +132,12 @@ pub fn run(roots: &[PathBuf]) -> Report {
     let mut seen = HashSet::new();
     let mut runners = Vec::new();
     let mut results = Vec::new();
+    let mut diagnostics = Vec::new();
     let mut failed = false;
     let mut incomplete = roots.is_empty();
+    if incomplete {
+        diagnostics.push(Diagnostic::NoProjects);
+    }
 
     for root in roots.iter().filter(|root| seen.insert(*root)) {
         let mut suites = Vec::new();
@@ -141,7 +146,7 @@ pub fn run(roots: &[PathBuf]) -> Report {
             Ok(None) => {}
             Err(error) => {
                 failed = true;
-                results.push(format!("{}\n{error}", root.display()));
+                diagnostics.push(error);
             }
         }
         if root.join("Cargo.toml").is_file() {
@@ -149,7 +154,9 @@ pub fn run(roots: &[PathBuf]) -> Report {
         }
         if suites.is_empty() {
             incomplete = true;
-            results.push(format!("{}\n未找到可运行的项目测试。", root.display()));
+            diagnostics.push(Diagnostic::MissingSuite {
+                heading: root.display().to_string(),
+            });
         }
         for suite in suites {
             let label = suite.label();
@@ -159,36 +166,28 @@ pub fn run(roots: &[PathBuf]) -> Report {
             }
             match runner::execute(root, &mut suite.command()) {
                 Ok(execution) => {
-                    let output = execution.output();
+                    let no_passing_cases = suite.reports_no_passing_cases(&execution.stdout);
                     if !execution.status.success() {
                         failed = true;
-                    } else if suite.reports_no_passing_cases(&execution.stdout) {
+                    } else if no_passing_cases {
                         incomplete = true;
-                        results.push(format!("{heading}\n未检测到实际通过的测试用例。\n{output}"));
-                        continue;
                     }
-                    results.push(format!("{heading}\n{output}"));
+                    diagnostics.extend(execution.diagnostics(&heading, no_passing_cases));
+                    results.push(format!("{heading}\n{}", execution.command_output()));
                 }
                 Err(error) => {
                     failed = true;
-                    results.push(format!("{heading}\n{error}"));
+                    diagnostics.push(Diagnostic::Runner { heading, error });
                 }
             }
         }
     }
     Report {
-        runner: if runners.is_empty() {
-            "项目测试".into()
-        } else {
-            runners.join("、")
-        },
+        runner: runners.join(", "),
         passed: !failed && !incomplete,
-        output: if results.is_empty() {
-            "没有关联的项目目录。".into()
-        } else {
-            results.join("\n\n")
-        },
+        output: results.join("\n\n"),
         unavailable: !failed && incomplete,
+        diagnostics,
     }
 }
 
@@ -238,5 +237,20 @@ mod tests {
         assert!(!report.passed && !report.unavailable, "{report:?}");
         assert!(report.output.contains("first-suite"), "{report:?}");
         assert!(report.output.contains("second-error"), "{report:?}");
+
+        let empty = tempfile::tempdir().unwrap();
+        let mixed = run(&[first.path().to_owned(), empty.path().to_owned()]);
+        assert!(!mixed.passed && mixed.unavailable, "{mixed:?}");
+        assert!(mixed.output.contains("first-suite"), "{mixed:?}");
+        assert!(
+            !mixed.output.contains(empty.path().to_str().unwrap()),
+            "{mixed:?}"
+        );
+        let json = serde_json::to_value(mixed).unwrap();
+        assert_eq!(json["diagnostics"][0]["kind"], "missingSuite");
+        assert_eq!(
+            json["diagnostics"][0]["heading"],
+            empty.path().to_str().unwrap()
+        );
     }
 }

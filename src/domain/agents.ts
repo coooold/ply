@@ -20,13 +20,60 @@ export const efforts={
   Codex:['low','medium','high','xhigh','max'],
   Claude:['low','medium','high','xhigh','max','ultracode']
 } as const
-export type Effort=(typeof efforts)[Agent][number]
-export type AgentOptions={agent:Agent,model:string,effort:Effort,fast:boolean}
+export type Effort=(typeof efforts)[Agent][number] | 'none' | 'minimal' | 'ultra'
+export type AgentOptions={agent:Agent,model:string,effort?:Effort,fast:boolean}
 
 export function defaultAgentOptions(agent:Agent,model=agent==='Codex'?defaultCodexModel:''):AgentOptions{
   return {agent,model,effort:'medium',fast:false}
 }
 
 export function supportsFast({agent,model}:AgentOptions){
-  return agent==='Codex'||['opus','claude-opus-5-5','claude-opus-5'].includes(model)
+  return agent==='Codex'||claudeFastModels.includes(model)
+}
+
+const claudeFastModels=['opus','claude-opus-5-5','claude-opus-5']
+const legacyCodexEfforts=['none','minimal','ultra'] as const
+type ConversationDefaults={agent:Agent,model?:string,composer?:AgentOptions}
+
+export function defaultsFor(channel:ConversationDefaults,agent:Agent){
+  return defaultAgentOptions(agent,agent===channel.agent?channel.model||undefined:undefined)
+}
+
+export function conversationOptions(channel:ConversationDefaults):AgentOptions{
+  const options=channel.composer??defaultsFor(channel,channel.agent)
+  return {...options,fast:options.fast===true&&supportsFast(options)}
+}
+
+export function conversationOptionChoices(channel:ConversationDefaults){
+  const current=conversationOptions(channel)
+  function choicesFor(agent:Agent){
+    const fallback=defaultsFor(channel,agent)
+    const modelIds=new Set(['',...models[agent].map(model=>model.id),fallback.model])
+    if(agent==='Claude')claudeFastModels.forEach(model=>modelIds.add(model))
+    if(current.agent===agent)modelIds.add(current.model)
+    const effortIds=agent==='Codex'?[...efforts.Codex,...legacyCodexEfforts]:[...efforts.Claude]
+    return {models:[...modelIds],efforts:effortIds,defaults:fallback}
+  }
+  return {Codex:choicesFor('Codex'),Claude:choicesFor('Claude')}
+}
+
+export function updateConversationOptions(channel:ConversationDefaults,patch:Record<string,unknown>):
+  {options:AgentOptions}|{error:'fields'|'agent'|'model'|'effort'}{
+  const keys=Object.keys(patch)
+  if(!keys.length||keys.some(key=>key!=='agent'&&key!=='model'&&key!=='effort'))return {error:'fields'}
+  const current=conversationOptions(channel)
+  if(Object.hasOwn(patch,'agent')&&patch.agent!=='Codex'&&patch.agent!=='Claude')return {error:'agent'}
+  const agent=patch.agent==='Codex'||patch.agent==='Claude'?patch.agent:current.agent
+  const choices=conversationOptionChoices(channel)[agent]
+  const options=agent===current.agent?current:choices.defaults
+  if(Object.hasOwn(patch,'model')){
+    if(typeof patch.model!=='string'||!choices.models.includes(patch.model))return {error:'model'}
+    options.model=patch.model
+  }
+  if(Object.hasOwn(patch,'effort')){
+    const effort=choices.efforts.find(value=>value===patch.effort)
+    if(!effort&&patch.effort!=='')return {error:'effort'}
+    options.effort=effort
+  }
+  return {options:{...options,fast:options.fast&&supportsFast(options)}}
 }

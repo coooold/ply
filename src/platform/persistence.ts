@@ -1,4 +1,4 @@
-import type {ChatUsage, Workspace, Source} from '../domain/workflow.ts'
+import type {ChatUsage, Settings, Workspace, Source, Thread} from '../domain/workflow.ts'
 import type {Agent,AgentOptions} from '../domain/agents.ts'
 import type {ImageAttachment} from '../domain/chatAttachments.ts'
 import type {PstackStage} from '../domain/pstack.ts'
@@ -74,9 +74,12 @@ export type PstackGuide={title:string,focus:string,skills:string[]}
 export const loadPstack=()=>invoke<PstackGuide[]>('pstack_catalog')
 export const saveExtensions=(expected:number,config:Extensions)=>invoke<number>('save_extensions',{expected,config})
 const name='local'
-let revision=0
+type SavedSnapshot={revision:number,data:string}
+let savedSnapshot:SavedSnapshot|null=null
 let queue=Promise.resolve()
 let failed=false
+const committedPreferences=new WeakMap<Workspace,Pick<Workspace,'settings'|'limit'>>()
+const pendingOptions=new Set<{workspace:Workspace,channel:Thread}>()
 export async function flush(){
   await queue
   if(failed)throw Error('保存失败，请先导出当前内容')
@@ -84,24 +87,89 @@ export async function flush(){
 
 export async function load():Promise<Workspace>{
   await flush()
-  const row=await invoke<{revision:number,data:string}|null>('load',{name})
-  revision=row?.revision||0
-  const raw=row?.data
+  savedSnapshot=await invoke<SavedSnapshot|null>('load',{name})
+  const raw=savedSnapshot?.data
   const w=raw?JSON.parse(raw):seed()
   if(w.schema!==1||w.mode!==name||!Array.isArray(w.requests))throw Error('工作区数据无法读取，已停止写入')
   const workspace=upgrade(w)
   const plansChanged=await importLegacyPlans(workspace,(root,path)=>invoke<Source|null>('read_plan_file',{root,path}))
   if(migrateRequestEditors(workspace)||plansChanged){
-    revision=await invoke<number>('save',{name,expected:revision,data:JSON.stringify(workspace)})
+    await writeSnapshot(JSON.stringify(workspace))
   }
   return workspace
 }
+async function writeSnapshot(data:string){
+  const revision=await invoke<number>('save',{name,expected:savedSnapshot?.revision??0,data})
+  savedSnapshot={revision,data}
+  return savedSnapshot
+}
+function captureSnapshot(w:Workspace){
+  const pending=Array.from(pendingOptions).filter(entry=>entry.workspace===w).map(entry=>entry.channel)
+  // A single clone preserves the identity of each thread inside the snapshot.
+  const [snapshot,threads]=structuredClone([w,pending] as const)
+  const previous=committedPreferences.get(w)
+  return ()=>{
+    // Earlier option writes have now either committed or been cancelled.
+    // Keep the original drafts and messages captured at enqueue time.
+    pending.forEach((channel,index)=>{threads[index].composer=channel.composer})
+    // Only a successful settings write ahead of this snapshot can change its preferences.
+    const committed=committedPreferences.get(w)
+    return committed&&committed!==previous?{...snapshot,...committed}:snapshot
+  }
+}
 export function persist(w:Workspace,report:(error:string)=>void){
-  const data=JSON.stringify(w)
+  if(failed)return
+  const snapshot=captureSnapshot(w)
   queue=queue.then(async()=>{
-    if(failed)return
-    revision=await invoke<number>('save',{name,expected:revision,data})
+    if(!failed)await writeSnapshot(JSON.stringify(snapshot()))
   }).catch(e=>{failed=true;report(String(e))})
+}
+
+export function saveWorkspaceSettings(w:Workspace,prefs:Partial<Settings>,limit:number){
+  const snapshot=captureSnapshot(w)
+  const saved=queue.then(async()=>{
+    if(failed)throw Error('保存失败，请先导出当前内容')
+    const workspace=snapshot()
+    const committed={settings:{...workspace.settings,...prefs},limit}
+    await writeSnapshot(JSON.stringify({...workspace,...committed}))
+    committedPreferences.set(w,committed)
+    Object.assign(w,committed)
+  })
+  // A rejected settings draft was never applied, so the next submission can retry.
+  queue=saved.catch(()=>{})
+  return saved
+}
+
+export class ConversationOptionsSaveError extends Error {}
+export function saveConversationOptions(w:Workspace,channel:Thread,prepare:()=>AgentOptions){
+  const entry={workspace:w,channel}
+  pendingOptions.add(entry)
+  const saved=queue.then(async()=>{
+    let options=prepare()
+    // Only a snapshot acknowledged by storage is a valid rollback target.
+    async function writeOptionsSnapshot(data:string){
+      try{return await writeSnapshot(data)}
+      catch(error){throw new ConversationOptionsSaveError(error instanceof Error?error.message:String(error))}
+    }
+    if(failed)throw new ConversationOptionsSaveError('保存失败，请先导出当前内容')
+    let rollback=savedSnapshot
+    if(!rollback){
+      rollback=await writeOptionsSnapshot(JSON.stringify(w))
+      options=prepare()
+    }
+    // Serialize the proposed change without making it visible to other turns.
+    await writeOptionsSnapshot(JSON.stringify(w,(_key,value)=>value===channel?{...channel,composer:options}:value))
+    try{prepare()}
+    catch(error){
+      // Restore the pre-proposal snapshot before releasing queued workspace edits.
+      await writeSnapshot(rollback.data)
+      throw error
+    }
+    channel.composer=options
+  })
+  // Like settings, a rejected proposal never entered live state. Later saves can proceed.
+  queue=saved.then(()=>{pendingOptions.delete(entry)},()=>{pendingOptions.delete(entry)})
+  return saved
 }
 export async function importSource():Promise<Source|null>{
   return invoke<Source|null>('import_file')

@@ -54,7 +54,7 @@
   color: #b9c1cc;
 }
 .sidebar-status .row { gap: var(--tree-gap); }
-.sidebar-status button { padding: 4px; }
+.sidebar-status button { padding: 4px; flex: none; }
 .sidebar-status svg { width: var(--tree-icon); height: var(--tree-icon); }
 .sidebar-context { flex: 1; padding: 4px; }
 #workspace-inbox-toggle {
@@ -75,7 +75,7 @@
   font-size: 12px;
   color: #d7dbe3;
 }
-.sidebar-inbox .todo .row small { flex: none; margin-left: auto; }
+.sidebar-inbox .todo .row small { flex: none; margin-left: auto; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-inbox .todo > small { display: block; overflow: hidden; text-overflow: ellipsis; }
 
 .sidebar-tree-scroll {
@@ -168,7 +168,7 @@
 }
 .sidebar-task small { flex: none; white-space: nowrap; }
 .sidebar-task small:first-child { min-width: 19px; text-align: left; }
-.sidebar-thread-state { flex: none; white-space: nowrap; }
+.sidebar-thread-state { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-task.active small:not(.amber,.green,.blue) { color: #b8c9e2; }
 
 .project-links {

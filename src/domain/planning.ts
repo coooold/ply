@@ -1,4 +1,4 @@
-import {waiting, type Task, type Workspace} from './workflow.ts'
+import {taskReasonText, waiting, type Task, type Workspace} from './workflow.ts'
 
 export type PlanningEvent = {
   rev: number
@@ -14,7 +14,7 @@ function knownOutcomes(task: Pick<Task, 'rev' | 'phase' | 'review' | 'test' | 'a
   if (task.review === task.rev) events.push({kind: '审查通过', rev: task.rev})
   if (task.test === task.rev) events.push({kind: '测试通过', rev: task.rev, detail: task.evidence})
   if (task.accepted === task.rev) events.push({kind: '已验收', rev: task.rev})
-  if (task.reason) events.push({kind: '已退回', rev: task.rev, detail: task.reason})
+  if (task.reason) events.push({kind: '已退回', rev: task.rev, detail: taskReasonText(task.reason)})
   return events
 }
 
@@ -51,7 +51,7 @@ export function trackPlanning(workspace: Workspace, edit: () => void) {
 
       if (task.rev !== before.rev) add('版本失效', '当前版本为 v' + task.rev, before.rev)
       if (draft !== before.manual) add(draft ? '人工接管' : '交还编辑')
-      if (task.reason && (before.reason !== task.reason || before.rev !== task.rev)) add('已退回', task.reason)
+      if (task.reason && (before.reason !== task.reason || before.rev !== task.rev)) add('已退回', taskReasonText(task.reason))
       if (task.review === task.rev && before.review !== task.review) add('审查通过')
       if (task.test === task.rev && before.test !== task.test) add('测试通过', task.evidence)
       if (task.accepted === task.rev && before.accepted !== task.accepted) add('已验收')

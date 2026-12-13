@@ -1,7 +1,7 @@
 import {decodeHtmlEntities} from '@tiptap/core'
-import {Check, Copy} from 'lucide-react'
 import {Marked, type MarkedToken, type Token, type Tokens} from 'marked'
-import {Fragment, memo, useEffect, useRef, useState, type ReactNode} from 'react'
+import {Fragment, memo, type ReactNode} from 'react'
+import {useI18n} from '../i18n/index.ts'
 import './chat-markdown.css'
 
 const markdown = new Marked({gfm: true, breaks: true})
@@ -17,32 +17,20 @@ function externalHref(href: string) {
 }
 
 function CodeBlock({text, lang}: {text: string; lang?: string}) {
-  const [status, setStatus] = useState('')
-  const reset = useRef<number>(undefined)
-  const language = lang?.trim().split(/\s+/, 1)[0] || '纯文本'
-  useEffect(() => () => window.clearTimeout(reset.current), [])
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text)
-      setStatus('已复制')
-    } catch {
-      setStatus('复制失败')
-    }
-    window.clearTimeout(reset.current)
-    reset.current = window.setTimeout(() => setStatus(''), 1600)
-  }
+  const {t}=useI18n()
+  const language = lang?.trim().split(/\s+/, 1)[0] || t('chat.plainText')
 
   return <div className="chat-code">
     <div className="chat-code-head">
       <span className="chat-code-language" title={language}>{language}</span>
-      <button type="button" onClick={() => void copy()} title="复制代码" aria-label="复制代码">
-        {status === '已复制' ? <Check aria-hidden="true"/> : <Copy aria-hidden="true"/>}
-        <span aria-live="polite">{status || '复制'}</span>
-      </button>
     </div>
-    <pre tabIndex={0} aria-label={language + ' 代码'}><code>{text}</code></pre>
+    <pre tabIndex={0} aria-label={t('chat.code',{language})}><code>{text}</code></pre>
   </div>
+}
+
+function TaskMark({checked}:{checked:boolean}){
+  const {t}=useI18n()
+  return <span className="chat-task-mark" role="img" aria-label={t(checked?'chat.step.done':'chat.incomplete')}>{checked?'☑':'☐'}</span>
 }
 
 function renderTokens(tokens: Token[]): ReactNode {
@@ -57,8 +45,9 @@ function renderList(token: Tokens.List) {
   return token.ordered ? <ol start={typeof token.start === 'number' ? token.start : undefined}>{items}</ol> : <ul>{items}</ul>
 }
 
-function renderTable(token: Tokens.Table) {
-  return <div className="chat-markdown-table" tabIndex={0} role="region" aria-label="表格">
+function MarkdownTable({token}:{token:Tokens.Table}) {
+  const {t}=useI18n()
+  return <div className="chat-markdown-table" tabIndex={0} role="region" aria-label={t('chat.table')}>
     <table>
       <thead><tr>{token.header.map((cell, index) => <th key={index} scope="col" style={{textAlign: cell.align ?? undefined}}>
         {renderTokens(cell.tokens)}
@@ -79,10 +68,10 @@ function renderToken(token: MarkedToken): ReactNode {
     }
     case 'blockquote': return <blockquote>{renderTokens(token.tokens)}</blockquote>
     case 'list': return renderList(token)
-    case 'table': return renderTable(token)
+    case 'table': return <MarkdownTable token={token}/>
     case 'code': return <CodeBlock text={token.text} lang={token.lang}/>
     case 'codespan': return <code>{token.text}</code>
-    case 'checkbox': return <input type="checkbox" checked={token.checked} disabled aria-label={token.checked ? '已完成' : '未完成'}/>
+    case 'checkbox': return <TaskMark checked={token.checked}/>
     case 'strong': return <strong>{renderTokens(token.tokens)}</strong>
     case 'em': return <em>{renderTokens(token.tokens)}</em>
     case 'del': return <del>{renderTokens(token.tokens)}</del>

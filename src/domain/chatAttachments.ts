@@ -1,36 +1,57 @@
+import {basePack} from '../i18n/registry.ts'
+
 export const imageTypes=['image/png','image/jpeg','image/webp','image/gif'] as const
 export type ImageType=(typeof imageTypes)[number]
 type Attachment={id:string,name:string}
-export type ImageAttachment=Attachment & {kind:'image',mediaType:ImageType,size:number}
+export const clipboardImageName='剪贴板图片'
+export type ImageAttachment=Attachment & {kind:'image',mediaType:ImageType,size:number,unnamed?:boolean}
+export function isUnnamedImage(image:ImageAttachment){
+  // Legacy snapshots stored the same name for unnamed images and files with that name.
+  return image.unnamed===true
+}
 export type TextAttachment=Attachment & {
   kind:'file'|'selection',text:string,path?:string,project?:string,lines?:[number,number]
 }
 export type ChatAttachment=TextAttachment|ImageAttachment
+
+export function attachmentDisplayName(attachment:ChatAttachment,clipboardLabel:()=>string){
+  return attachment.kind==='image'&&isUnnamedImage(attachment)?clipboardLabel():attachment.name
+}
 
 export const maxTextBytes=24*1024
 export const maxImageBytes=4*1024*1024
 const maxImagesBytes=6*1024*1024
 const textBytes=(text:string)=>new TextEncoder().encode(text).length
 
-export function attachmentLabel(attachment:ChatAttachment){
+export function attachmentRange([first,last]:[number,number]){
+  return first===last?String(first):first+'–'+last
+}
+
+export function attachmentLabel(attachment:ChatAttachment,
+  describeRange=(location:string,lines:string)=>location+' · '+lines+' 行'){
   if(attachment.kind==='image')return attachment.name
   const {project,path,name,lines}=attachment
   const location=[project,path??name].filter(Boolean).join(' / ')
-  return lines?location+' · '+lines[0]+(lines[0]===lines[1]?'':'–'+lines[1])+' 行':location
+  return lines?describeRange(location,attachmentRange(lines)):location
 }
 
-export function attachmentError(attachments:readonly ChatAttachment[]){
+export function attachmentIssue(attachments:readonly ChatAttachment[]){
   let text=0,images=0,count=0
   for(const attachment of attachments){
     if(attachment.kind==='image'){
-      if(attachment.size>maxImageBytes)return '单张图片不能超过 4 MiB。'
+      if(attachment.size>maxImageBytes)return 'chat.attachmentSingleImageLimit'
       images+=attachment.size
       count++
     }else text+=textBytes(attachmentLabel(attachment))+textBytes(attachment.text)
   }
-  if(text>maxTextBytes)return '每条消息的文件和选区总计不能超过 24 KiB，请添加较小的文件或选区。'
-  if(images>maxImagesBytes)return '每条消息的图片总计不能超过 6 MiB。'
-  if(count>12)return '每条消息最多添加 12 张图片。'
+  if(text>maxTextBytes)return 'chat.attachmentTotalTextLimit'
+  if(images>maxImagesBytes)return 'chat.attachmentTotalImageLimit'
+  if(count>12)return 'chat.attachmentImageCountLimit'
+}
+
+export function attachmentError(attachments:readonly ChatAttachment[]){
+  const issue=attachmentIssue(attachments)
+  if(issue)return basePack.messages[issue]
 }
 
 export function prepareContext(prompt:string,attachments:readonly ChatAttachment[]=[]){

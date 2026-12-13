@@ -1,30 +1,31 @@
-import {FileCode2,FileText,Image,X} from 'lucide-react'
+import {FileCode2,FileText,Image} from 'lucide-react'
 import {useEffect,useState} from 'react'
-import {attachmentLabel,imageTypes,maxImageBytes,maxTextBytes,type ChatAttachment,type ImageAttachment,type ImageType} from '../domain/chatAttachments.ts'
+import {attachmentDisplayName,attachmentLabel,attachmentRange,clipboardImageName,imageTypes,maxImageBytes,maxTextBytes,type ChatAttachment,type ImageAttachment,type ImageType} from '../domain/chatAttachments.ts'
+import {useI18n,type I18n} from '../i18n/index.ts'
 import {invoke} from '../platform/persistence'
 import './chat-attachments.css'
 
 const imageExtensions:Record<string,ImageType>={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif'}
 
-export async function readAttachment(file:File):Promise<ChatAttachment>{
+export async function readAttachment(file:File,t:I18n['t']):Promise<ChatAttachment>{
   const id=crypto.randomUUID()
-  const name=file.name||'剪贴板图片'
+  const name=file.name||clipboardImageName
   const type=imageTypes.find(type=>type===file.type)||imageExtensions[name.split('.').at(-1)!.toLowerCase()]
   if(type){
-    if(!file.size||file.size>maxImageBytes)throw Error('图片必须大于 0 字节且不超过 4 MiB。')
+    if(!file.size||file.size>maxImageBytes)throw Error(t('chat.attachmentImageSize'))
     const bytes=new Uint8Array(await file.arrayBuffer())
     const chunks:string[]=[]
     for(let start=0;start<bytes.length;start+=32768)chunks.push(String.fromCharCode(...bytes.subarray(start,start+32768)))
     await invoke('save_chat_image',{id,mediaType:type,data:btoa(chunks.join(''))})
-    return {id,kind:'image',name,mediaType:type,size:bytes.length}
+    return {id,kind:'image',name,mediaType:type,size:bytes.length,unnamed:!file.name}
   }
-  if(file.type.startsWith('image/'))throw Error('请选择 PNG、JPEG、WebP 或 GIF 图片。')
-  if(file.size>maxTextBytes)throw Error('文本文件不能超过 24 KiB。')
+  if(file.type.startsWith('image/'))throw Error(t('chat.attachmentImageType'))
+  if(file.size>maxTextBytes)throw Error(t('chat.attachmentTextSize'))
   let text:string
   try{
     text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())
     if(text.includes('\0'))throw Error('二进制文件')
-  }catch{throw Error('请选择 UTF-8 文本文件或支持的图片。')}
+  }catch{throw Error(t('chat.attachmentTextType'))}
   return {id,kind:'file',name,text}
 }
 
@@ -41,16 +42,23 @@ function Thumbnail({image}:{image:ImageAttachment}){
 }
 
 export function Attachments({items,remove}:{items?:readonly ChatAttachment[],remove?:(id:string)=>void}){
+  const {t}=useI18n()
   if(!items?.length)return null
-  return <ul className="chat-attachments" aria-label={remove?'待发送的上下文':'消息上下文'}>
+  const describeRange=(location:string,lines:string)=>t('chat.attachmentLines',{location,lines})
+  return <ul className="chat-attachments" aria-label={t(remove?'chat.pendingAttachments':'chat.messageAttachments')}>
     {items.map(item=>{
-      const label=attachmentLabel(item)
       const lines=item.kind==='selection'?item.lines:undefined
-      const range=lines&&(lines[0]===lines[1]?String(lines[0]):lines.join('–'))
-      return <li key={item.id} className="chat-attachment" title={label}>
+      const name=lines?describeRange(item.name,attachmentRange(lines)):attachmentDisplayName(item,()=>t('chat.clipboardImage'))
+      const label=item.kind==='image'?name:attachmentLabel(item,describeRange)
+      const hint=remove?t('chat.removeAttachment',{label}):undefined
+      return <li key={item.id} className="chat-attachment" title={hint??label} tabIndex={remove?0:undefined}
+        aria-label={hint} aria-keyshortcuts={remove?'Delete':undefined} onKeyDown={remove?event=>{
+          if(event.key!=='Delete'||event.nativeEvent.isComposing||event.keyCode===229)return
+          event.preventDefault()
+          if(!event.repeat)remove(item.id)
+        }:undefined}>
         {item.kind==='image'?<Thumbnail image={item}/>:item.kind==='selection'?<FileCode2 aria-hidden="true"/>:<FileText aria-hidden="true"/>}
-        <span>{item.name}{range&&' · '+range+' 行'}</span>
-        {remove&&<button type="button" aria-label={'移除 '+label} title={'移除 '+label} onClick={()=>remove(item.id)}><X aria-hidden="true"/></button>}
+        <span>{name}</span>
       </li>
     })}
   </ul>

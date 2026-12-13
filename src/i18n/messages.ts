@@ -64,3 +64,21 @@ export function createI18n(value:unknown, packs:readonly LanguagePack[]=language
   }
   return {locale,t,formatDate,formatNumber}
 }
+
+const defaultTranslation=createI18n(basePack.locale).t
+
+export class LocalizedError extends Error {
+  readonly key:MessageKey
+  readonly params?:MessageParams
+
+  constructor(key:MessageKey,params?:MessageParams){
+    super(defaultTranslation(key,params))
+    this.key=key
+    this.params=params
+  }
+}
+
+export function errorText(error:unknown,translate:ReturnType<typeof createI18n>['t']){
+  return error instanceof LocalizedError?translate(error.key,error.params):
+    error instanceof Error?error.message:String(error)
+}

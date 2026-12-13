@@ -17,7 +17,16 @@ fn cargo_requires_a_successful_test_in_the_current_project() {
         fs::write(dir.join("lib.rs"), test).unwrap();
         let result = runner::run(dir, "cargo").unwrap();
         assert_eq!(result.passed, expected, "{}", result.output);
-        if !test.is_empty() {
+        if test.is_empty() {
+            let report = serde_json::to_value(&result).unwrap();
+            assert_eq!(report["diagnostics"][0]["kind"], "noPassingCases");
+            assert!(
+                result.output.contains("running 0 tests"),
+                "{}",
+                result.output
+            );
+            assert!(!result.output.contains("未检测到实际通过的测试用例。"));
+        } else {
             assert!(
                 result.output.contains("test check ..."),
                 "{}",

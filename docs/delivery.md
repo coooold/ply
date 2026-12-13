@@ -39,20 +39,22 @@ npm run check
 | --- | --- | --- |
 | 快速反馈 | `npm run check` | TypeScript 类型、领域与脚本单测 |
 | 改动选测 | `npm run verify -- changed` | 包含暂存、未暂存及未跟踪文件，工作树干净时使用最近提交 |
-| 分支对比 | `npm run verify -- changed --base main` | 从共同祖先到当前工作区，含本地改动 |
+| 指定版本对比 | `npm run verify -- changed --base main` | 将指定提交与当前工作区直接比较，含本地改动 |
 | 专项 | `npm run verify -- editor`、`requirements`、`workspace` | TypeScript 类型检查和对应范围的 Node 单测 |
 | 本地服务 | `npm run verify -- native` | 快速检查、前端构建、Rust 库与桌面壳测试 |
 | 原生窗口 | `npm run test:windows -- -ProjectsOnly` | 真实 Windows 项目选择、预览、重启和迁移 |
 | 全量回归 | `npm run verify:all` | 类型、全量 Node 单测、前端构建、两个 Cargo 测试套件 |
 | 自动交付 | `npm run deliver` | 全量回归、三项缺陷对照、桌面打包、版本和文件校验 |
 
-运行 `npm run verify -- --list` 查看实时列表。脚本可用 `npm run --silent verify -- --list --json` 获取 `targets`。仅改普通文档时，`changed` 运行快速检查。内置 `skills/` 是产品资源，参与选测。
+运行 `npm run verify -- --list` 查看实时列表。脚本可用 `npm run --silent verify -- --list --json` 获取 `targets`。仅改普通文档时，`changed` 运行类型检查。内置 `skills/` 是产品资源，参与选测。
 
-影响范围映射在 [suites.mjs](../scripts/validation/suites.mjs)。`changed` 遇到源码、配置或内置技能改动时也运行原生验证。顶层 `tests/*.test.mjs` 由 Node 自动发现，新增用例沿用[黄金单测](../AGENTS.md#黄金单测)的筛选标准。
+`changed` 始终检查类型，并通过测试的源码依赖选测。前端改动会构建前端，原生改动会运行 Cargo 验证，无法确定影响范围的改动会执行全量回归。顶层 `tests/*.test.mjs` 自动纳入全量回归。范围映射见 [suites.mjs](../scripts/validation/suites.mjs)，新增用例沿用[黄金单测](../AGENTS.md#黄金单测)的筛选标准。
 
 ## 根据证据修复
 
 每次执行输出独立的 `.cache/runs/<运行编号>/report.json`。报告记录源码提交、工作区摘要、验证选择、命令、退出码、耗时和重跑入口。每项有独立日志，某套测试失败后继续执行其他可运行项，最终退出码仍为非零。构建失败会跳过依赖该构建的验证。
+
+源码、已安装依赖、工具和验证配置一致时，类型检查、Node 单测和前端构建复用通过结果。新报告通过 `cache.hit` 和分项日志记录复用情况。自动交付的隔离快照使用同一验证缓存，最终交付仍执行原生测试、当前平台的打包，以及启用时的 Windows 窗口烟测。
 
 1. 从失败项的 `output.log` 找到首个断言失败或命令错误。
 2. 修复后用报告中的重跑命令复核，再运行受影响的回归。涉及系统窗口时，在隔离实例中记录操作与实际结果。
@@ -79,7 +81,7 @@ npm run test:windows
 
 本地 Windows 的 `npm run deliver` 默认还会打开独立的桌面测试实例，执行无模型的项目烟测。CI 环境没有默认的交互桌面，按需用 `--windows-smoke` 指定。真实 Codex、LSP 及人工产品验收各自记录。macOS 的交付入口在 macOS 上执行。
 
-通过检查后，Tauri 读取本轮已测前端并使用独立 Cargo 目标目录。打包期间源码、Git 提交或前端摘要变化会使交付失败。成功后从 `artifacts/<运行编号>/` 取出 `Ply2.exe` 或 DMG、`report.json` 和 `SHA256SUMS`。在该目录运行 PowerShell `Get-FileHash -Algorithm SHA256 .\Ply2.exe` 对照清单，macOS 使用 `shasum -a 256 -c SHA256SUMS`。交付记录中的 `source.changes` 非空表示构建包含本地改动，复现时需要相同文件内容。
+通过检查后，Tauri 读取本轮已测前端。Cargo 按工具链复用依赖编译产物，刷新项目自身的编译产物后构建桌面包。打包期间源码、Git 提交或前端摘要变化会使交付失败。成功后从 `artifacts/<运行编号>/` 取出 `Ply2.exe` 或 DMG、`report.json` 和 `SHA256SUMS`。在该目录运行 PowerShell `Get-FileHash -Algorithm SHA256 .\Ply2.exe` 对照清单，macOS 使用 `shasum -a 256 -c SHA256SUMS`。交付记录中的 `source.changes` 非空表示构建包含本地改动，复现时需要相同文件内容。
 
 推送到 `main` 后，[GitHub Actions](../.github/workflows/desktop.yml) 自动运行快速验证，通过后在 macOS 和 Windows 并行执行完整验证和打包。手动运行工作流也会打包。普通分支推送和 PR 运行快速验证。
 

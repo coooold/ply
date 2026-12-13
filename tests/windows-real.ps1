@@ -23,6 +23,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 public static class Ply2NativeDialog {
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int command);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out int value, int size);
     public static string Frame(IntPtr h) {
@@ -129,15 +130,16 @@ $togglePattern = [System.Windows.Automation.TogglePattern]::Pattern
 $selectionPattern = [System.Windows.Automation.SelectionItemPattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 
-function Wait-For([string]$Label, [scriptblock]$Read, [int]$Seconds = 12) {
+# Keep the diagnostic label separate from control labels referenced by the callback.
+function Wait-For([string]$WaitLabel, [scriptblock]$Read, [int]$Seconds = 12) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
-        if ($app.HasExited) { throw "Application exited during $Label ($($app.ExitCode))" }
+        if ($app.HasExited) { throw "Application exited during $WaitLabel ($($app.ExitCode))" }
         try { $result = & $Read } catch [System.Windows.Automation.ElementNotAvailableException] { $result = $null }
         if ($result) { return $result }
         Start-Sleep -Milliseconds 200
     } while ($clock.Elapsed.TotalSeconds -lt $Seconds)
-    throw "Timed out waiting for $Label"
+    throw "Timed out waiting for $WaitLabel"
 }
 
 function Get-AppWindow {
@@ -195,6 +197,66 @@ function Assert-EditorTheme([string]$Expected) {
         $combo = Get-EditorTheme
         if ($combo) { $combo.GetCurrentPattern($valuePattern).Current.Value -ceq $Expected }
     } | Out-Null
+}
+
+function Get-DisplayLanguage([string]$Label) {
+    Find-WebItem $Label ([System.Windows.Automation.ControlType]::ComboBox)
+}
+
+function Assert-DisplayLanguage([string]$Label, [string]$Expected) {
+    $observations = [Collections.Generic.HashSet[string]]::new()
+    Wait-For "$Label set to $Expected" {
+        $combo = Get-DisplayLanguage $Label
+        if (!$combo) { return }
+        $binding = $null
+        $value = if ($combo.TryGetCurrentPattern($valuePattern, [ref]$binding)) { $binding.Current.Value }
+        $patterns = $combo.GetSupportedPatterns().ProgrammaticName -join ', '
+        $observation = "$Label value=[$value], patterns=[$patterns]"
+        if ($observations.Add($observation)) { Write-Host $observation }
+        $value -ceq $Expected
+    } | Out-Null
+}
+
+function Select-ComboBoundary([string]$Label, [ValidateSet('HOME','END')][string]$Key, [string]$Expected) {
+    # Chromium can change a closed HTML select with Home/End. SendKeys acts
+    # on the foreground window and can return before WebView commits the value.
+    # Keep the idempotent navigation and UIA readback in the same bounded step.
+    $shell = New-Object -ComObject WScript.Shell
+    $observations = [Collections.Generic.HashSet[string]]::new()
+    $dispatch = @{ Count = 0 }
+    Wait-For "$Label selected $Expected using $Key" {
+        $combo = Find-WebItem $Label ([System.Windows.Automation.ControlType]::ComboBox)
+        if (!$combo) { return }
+        $value = $combo.GetCurrentPattern($valuePattern).Current.Value
+        if ($value -ceq $Expected) {
+            Write-Host "$Label selected [$value] after $($dispatch.Count) key dispatch(es)"
+            return $true
+        }
+        $window = Get-AppWindow
+        if (!$window) { return }
+        $handle = [IntPtr]$window.Current.NativeWindowHandle
+        $foreground = [Ply2NativeDialog]::GetForegroundWindow()
+        $focused = $combo.Current.HasKeyboardFocus
+        $expanded = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState
+        $offscreen = $window.Current.IsOffscreen
+        $observation = "$Label value=[$value], offscreen=[$offscreen], foreground=[$($foreground -eq $handle)], focused=[$focused], state=[$expanded]"
+        if ($observations.Add($observation)) { Write-Host $observation }
+        if ($offscreen) { $null = [Ply2NativeDialog]::ShowWindowAsync($handle,4); return }
+        if ($foreground -ne $handle) { $null = $shell.AppActivate($app.Id); return }
+        if (!$focused) { $combo.SetFocus(); return }
+        if ($expanded -ne [System.Windows.Automation.ExpandCollapseState]::Collapsed) { return }
+        if ([Ply2NativeDialog]::GetForegroundWindow() -ne $handle -or !$combo.Current.HasKeyboardFocus) { return }
+        $dispatch.Count++
+        Write-Host "$Label dispatch $($dispatch.Count): $Key with selected value [$value]"
+        $shell.SendKeys("{$Key}", $true)
+    } | Out-Null
+}
+
+function Select-DisplayLanguage([string]$Label, [ValidateSet('简体中文','English')][string]$Name) {
+    # The language registry lists Simplified Chinese first and English last.
+    $key = if ($Name -ceq '简体中文') { 'HOME' } else { 'END' }
+    Select-ComboBoundary $Label $key $Name
+    Assert-DisplayLanguage $Label $Name
 }
 
 function Find-NativeDialog {
@@ -382,9 +444,7 @@ try {
         Assert-EditorTheme '深色'
         $frame = [Ply2NativeDialog]::Frame((Get-AppHandle))
         Write-Host "Native title before switch $frame"
-        (Get-EditorTheme).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-        $light = Wait-For 'light theme option' { Find-WebItem '浅色' ([System.Windows.Automation.ControlType]::ListItem) }
-        Invoke-Element $light
+        Select-ComboBoundary '编辑器主题' 'END' '浅色'
         Assert-EditorTheme '浅色'
         $previewFrame = [Ply2NativeDialog]::Frame((Get-AppHandle))
         Write-Host "Native title during preview $previewFrame"
@@ -404,8 +464,33 @@ try {
         } | Out-Null
         if (Find-WebItem '添加项目' $buttonType) { throw 'An ordinary folder could be added as a project' }
         Click-Web '取消'
+
+        Click-Web '设置'
+        Assert-DisplayLanguage '界面语言' '简体中文'
+        Select-DisplayLanguage '界面语言' 'English'
+        Click-Web '保存设置'
+        Click-Web 'Settings'
+        Assert-DisplayLanguage 'Display Language' 'English'
+        Write-Host 'PASS saving English updated the workspace and settings'
+
+        Select-DisplayLanguage 'Display Language' '简体中文'
+        Click-Web 'Cancel'
+        Wait-For 'settings closed after canceling the language change' { !(Get-DisplayLanguage 'Display Language') } | Out-Null
+        Click-Web 'Settings'
+        Assert-DisplayLanguage 'Display Language' 'English'
+        Click-Web 'Cancel'
+        Wait-For 'settings closed before restarting' { !(Get-DisplayLanguage 'Display Language') } | Out-Null
+        Write-Host 'PASS canceling the language change preserved English'
+
         Stop-TestApp $app
         $app = Start-TestApp
+        Click-Web 'Settings'
+        Assert-DisplayLanguage 'Display Language' 'English'
+        Write-Host 'PASS English restored after native process restart'
+
+        Select-DisplayLanguage 'Display Language' '简体中文'
+        Click-Web 'Save Settings'
+        Wait-For 'Chinese workspace after saving' { Find-WebItem '设置' $buttonType } | Out-Null
         Click-Web 'value.mjs'
         Wait-For 'restored Git file preview' { Find-WebItem '查看差异' $buttonType } | Out-Null
         $restored = Wait-For 'light editor after restart' {
@@ -413,6 +498,8 @@ try {
             if ($samples -gt ($dark + 100)) { $samples }
         }
         Click-Web '设置'
+        Assert-DisplayLanguage '界面语言' '简体中文'
+        Write-Host 'PASS saving Simplified Chinese updated the workspace and settings'
         Click-Web '编辑器'
         Assert-EditorTheme '浅色'
         Click-Web '取消'

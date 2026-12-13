@@ -1,3 +1,4 @@
+import {LocalizedError} from '../i18n/messages.ts'
 import type {Request,Task} from './workflow.ts'
 
 function orderedPlanTasks(r:Request){
@@ -37,7 +38,7 @@ function setParent(task:Task,parentId?:number){
 }
 
 function requirePlanTask(r:Request,task:Task){
-  if(task.kind!=='开发'||!r.tasks.includes(task))throw Error('找不到当前需求中的开发任务。')
+  if(task.kind!=='开发'||!r.tasks.includes(task))throw new LocalizedError('chat.flow.missingPlanTask')
 }
 
 export function movePlanTask(r:Request,task:Task,target:Task,position:'before'|'after'|'inside'){
@@ -47,7 +48,7 @@ export function movePlanTask(r:Request,task:Task,target:Task,position:'before'|'
 
   const parentId=position==='inside'?target.id:target.parentId
   for(let ancestor=parentId;ancestor!==undefined;){
-    if(ancestor===task.id)throw Error('无法将任务移动到自己的子任务下。')
+    if(ancestor===task.id)throw new LocalizedError('chat.flow.moveBelowDescendant')
     ancestor=r.tasks.find(item=>item.id===ancestor)?.parentId
   }
 

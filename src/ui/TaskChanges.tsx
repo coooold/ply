@@ -7,6 +7,7 @@ import {checkInvalidation,label,type Request,type Task,type TaskChange,type Task
 import {readFile} from '../platform/projects'
 import {commitFiles,restoreCheckpoint,snapshot,type FileChange} from '../platform/taskChanges'
 import {useApp} from './context'
+import {conversationOptions} from '../domain/agents.ts'
 import {lineAnchor,taskDiff,type ChangeSide} from './taskChangesDiff'
 import './task-changes.css'
 
@@ -405,7 +406,7 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
     {(view==='diff'||view==='comments')&&pending.length>0&&<footer className="task-change-feedback">
       <span>{pending.length} 条评论待发送</span>
       <button type="button" className="primary" disabled={sending||locked} onClick={()=>void sendFeedback()}>
-        {sending?'正在发送…':'交给 '+(task.talk.composer?.agent??task.talk.agent)+' 修复'}
+        {sending?'正在发送…':'交给 '+conversationOptions(task.talk).agent+' 修复'}
       </button>
     </footer>}
   </section>

@@ -1,6 +1,7 @@
 # Dependencies and local tooling
 node_modules/
 .cache/
+/.ply2/
 /.offline.cjs
 
 # Build output and packages

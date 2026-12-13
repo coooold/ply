@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {request,newTask,thread,done,advance} from '../src/domain/workflow.ts'
-import {readyTurns,inbox,recoverRuns,targets} from '../src/domain/taskRuns.ts'
+import {readyTurns,inbox,recoverRuns,nextTurn,targets} from '../src/domain/taskRuns.ts'
 
 function setup(){
   const r=request('导出','api')
@@ -53,6 +53,12 @@ test('按项目并行，继承需求的任务独占涉及的工作树，暂停�
   next.draft=[]
   assert.deepEqual(ready(),[])
   assert.equal(inbox(w)[0].reason,'人工接管')
+  const control={at:5,text:'请预览交还影响',id:'control',control:true}
+  next.talk.queue.push(control)
+  const [item]=readyTurns(w,[{channel:peer.talk,roots:['/web']}])
+  assert.equal(item.task,next)
+  assert.equal(nextTurn(item),control)
+  assert.equal(next.talk.queue[0].id,String(next.id))
 })
 
 test('运行中断以原任务为单位恢复，一次展示一个待办，队列不越过断点',()=>{

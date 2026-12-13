@@ -1,5 +1,6 @@
 import {createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode} from 'react'
 import {Copy, type LucideIcon} from 'lucide-react'
+import {useI18n} from '../i18n/index.ts'
 import {useApp} from './context'
 import {openAfterContextMenuRelease} from './contextMenuRelease'
 
@@ -10,13 +11,14 @@ const ShowMenu = createContext<((menu: Menu) => void) | null>(null)
 export function useSidebarMenu() {
   const show = useContext(ShowMenu)!
   const {notify} = useApp()
+  const {t} = useI18n()
   function copy(label: string, value: string): Action {
     return {label, icon: Copy, run: async () => {
       try {
         await navigator.clipboard.writeText(value)
-        notify('已复制到剪贴板')
+        notify(t('sidebar.copied'))
       } catch {
-        notify('复制失败，请检查剪贴板权限。')
+        notify(t('sidebar.copyFailed'))
       }
     }}
   }

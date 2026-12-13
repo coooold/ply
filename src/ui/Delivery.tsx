@@ -1,22 +1,18 @@
 import {useEffect,useRef,useState} from 'react'
 import {createPortal} from 'react-dom'
-import {Settings2,X} from 'lucide-react'
+import {X} from 'lucide-react'
 import {useApp} from './context'
 import {requestScope} from '../domain/directories.ts'
-import {affected,done,label,type Task} from '../domain/workflow.ts'
+import {affected,done,label,type Task,type Request} from '../domain/workflow.ts'
 import {policy,contractImpact,setContract,projectKey,type Contract,type Automation} from '../domain/automation.ts'
 import './delivery.css'
 
 const sections=['执行流程','项目知识','接口与影响'] as const
-export function Delivery(){
-  const [open,setOpen]=useState(false)
-  return <>
-    <button title="需求流程设置" onClick={()=>setOpen(true)}><Settings2/>流程</button>
-    {open&&createPortal(<Panel close={()=>setOpen(false)}/>,document.body)}
-  </>
+export function DeliveryPanel({request,close}:{request:Request,close:()=>void}){
+  return createPortal(<Panel r={request} close={close}/>,document.body)
 }
-function Panel({close}:{close:()=>void}){
-  const {w,r,edit}=useApp()
+function Panel({r,close}:{r:Request,close:()=>void}){
+  const {w,edit}=useApp()
   const dialog=useRef<HTMLDialogElement>(null)
   const [page,select]=useState<typeof sections[number]>('执行流程')
   const [config,configure]=useState({...policy(r)})
@@ -38,7 +34,7 @@ function Panel({close}:{close:()=>void}){
     <nav className="row">{sections.map(name=><button key={name} aria-pressed={page===name} onClick={()=>select(name)}>{name}</button>)}</nav>
     <div className="dialogBody">
       {page==='执行流程'&&<>
-        <p className="dim">{r.autoDeliver?'按依赖自动开发。当前版本通过独立审查和项目测试后自动验收，全部通过后评审并归档。':'从「执行任务」或「按依赖执行」开始。有代码变更时自动审查，测试通过后由你验收。'}</p>
+        <p className="dim">{r.autoDeliver?'按依赖自动开发。当前版本通过独立审查和项目测试后自动验收，全部通过后评审并归档。':'在会话中让 Agent 安排执行。有代码变更时自动审查，测试通过后由你验收。'}</p>
         <label>代码审查<select className="input" value={config.reviewer} onChange={e=>configure({...config,reviewer:e.target.value as Automation['reviewer']})}>
           <option value="自动">开发 Agent 的独立会话</option><option>Codex</option><option>Claude</option><option value="人工">人工审查</option>
         </select></label>
@@ -46,7 +42,7 @@ function Panel({close}:{close:()=>void}){
         <label>每次执行最多自动修复<select className="input" value={config.repairs} onChange={e=>configure({...config,repairs:Number(e.target.value)})}>
           {[0,1,2,3,4,5].map(n=><option value={n} key={n}>{n?n+' 次':'交给我处理'}</option>)}
         </select></label>
-        <p className="dim">修复后重新审查并测试。没有可用测试时，在收件箱登记实际结果。</p>
+        <p className="dim">修复后重新审查并测试。没有可用测试时，在任务会话登记实际结果。</p>
       </>}
       {page==='项目知识'&&<>
         <p className="dim">同一项目的需求和会话共享这些约定。保存后，从下一轮起自动附带。</p>
@@ -55,7 +51,7 @@ function Panel({close}:{close:()=>void}){
           <textarea className="input" rows={4} value={knowledge[key]??''} placeholder="项目约定、常用路径、架构决策" onChange={e=>remember({...knowledge,[key]:e.target.value})}/>
         </label>)}
       </>}
-      <section hidden={page!=='接口与影响'}><Interfaces/></section>
+      <section hidden={page!=='接口与影响'}><Interfaces r={r}/></section>
     </div>
     <footer className="row">
       <button className="btn" onClick={close}>关闭</button>
@@ -63,10 +59,10 @@ function Panel({close}:{close:()=>void}){
     </footer>
   </dialog>
 }
-function Interfaces(){
-  const {r,edit,t}=useApp()
+function Interfaces({r}:{r:Request}){
+  const {edit}=useApp()
   const tasks=r.tasks.filter(x=>x.kind==='开发')
-  const initial=t?.kind==='开发'?t:tasks[0]
+  const initial=tasks.find(task=>task.id===r.selected)??tasks[0]
   const [value,set]=useState<Contract>({name:'',provider:initial?.id??0,consumers:[],text:''})
   const [error,fail]=useState('')
   const [saved,record]=useState(false)

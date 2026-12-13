@@ -1,10 +1,12 @@
 import {defaults, done, needsProjectTests, passedRun, type ChatProject, type SoloChat, type Workspace} from '../domain/workflow.ts'
 import {planningHistory} from '../domain/planning.ts'
 import {createFlow, nodeReached, upgradePlanningDefinition} from '../domain/flowDefinition.ts'
+import {resolveLocale} from '../i18n/registry.ts'
 
 export function upgrade(workspace: Workspace) {
   const defaultSettings = defaults()
   workspace.settings = {...defaultSettings, ...workspace.settings}
+  workspace.settings.locale = resolveLocale(workspace.settings.locale)
   const {editorTheme} = workspace.settings
   if (editorTheme !== 'dark' && editorTheme !== 'light') {
     workspace.settings.editorTheme = defaultSettings.editorTheme

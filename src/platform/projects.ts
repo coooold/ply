@@ -1,6 +1,7 @@
-import {invoke,flush} from './persistence'
+import {invoke,flush} from './persistence.ts'
+import type {TestReport} from './autoTests.ts'
 import {get,type Source,type Workspace,type Task,type Request,type SavedProject,invalidate,affected,label} from '../domain/workflow.ts'
-import {send} from '../domain/conversation.ts'
+import {decideTask} from '../domain/conversation.ts'
 
 export type GitChange={path:string,index:string,worktree:string,originalPath?:string}
 export type Project=SavedProject&{branch:string,head:string,paths:string[],directories?:string[],changes?:GitChange[],truncated:boolean}
@@ -47,15 +48,13 @@ export async function verifyFiles(root:string,files:Source[]){
   }else await invoke('verify_project_files',{root,files:batch(files)})
 }
 
-export function projectOperation(w:Workspace,input:string){
-  const r=w.requests[w.active]
-  if(w.chat>=0||!r)return
-  const t=get(r,r.selected)
+export function taskProjectOperation(w:Workspace,r:Request,t:Task,input:string){
   const root=t.root
   if(!root||!t.files.length)return
   const copy=structuredClone(w)
-  send(copy,input)
-  const next=get(copy.requests[w.active],t.id)
+  const request=copy.requests[w.requests.indexOf(r)]
+  const next=get(request,t.id)
+  decideTask(copy,request,next,input)
   if(next.rev!==t.rev&&t.talk.pending?.type==='release'&&!next.draft){
     const updated=t.files.map((f,i)=>({...f,text:t.draft![i]}))
     return async()=>{
@@ -79,6 +78,6 @@ export function refreshSources(r:Request,t:Task,files:Source[]){
 export type Runner='node'|'cargo'
 export async function runTests(t:Task,runner:Runner){
   await flush()
-  if(t.files.length>1)return invoke<{passed:boolean,output:string}>('run_tests_files',{root:t.root,files:batch(t.files),runner})
-  return invoke<{passed:boolean,output:string}>('run_tests',{...snapshot(t),runner})
+  if(t.files.length>1)return invoke<TestReport>('run_tests_files',{root:t.root,files:batch(t.files),runner})
+  return invoke<TestReport>('run_tests',{...snapshot(t),runner})
 }

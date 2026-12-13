@@ -41,7 +41,8 @@ function runProof(cwd, path) {
   return { ok: result.status === 0, code: result.status, timedOut: false, phase: 'test', output: result.stdout + result.stderr }
 }
 
-function fixture(t, { testCode = () => proofCode, review = () => judgment(), accept = () => judgment() } = {}) {
+function fixture(t, { testCode = () => proofCode, review = () => judgment(), accept = () => judgment(),
+  repair = () => repaired, deliver = () => ({ok:true,runId:'release'}) } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ply2 autopilot pipeline '))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }).trim()
@@ -63,14 +64,14 @@ function fixture(t, { testCode = () => proofCode, review = () => judgment(), acc
       writeFileSync(join(cwd, proof.path), proof.code)
       return runProof(cwd, proof.path)
     },
-    verify(job, candidate) {
-      calls.push({ name: 'verify', commit: candidate.commit })
+    verify(job, candidate, previous) {
+      calls.push({ name: 'verify', commit: candidate.commit, base: previous?.commit })
       const proof = runProof(candidate.cwd, candidate.test)
       return { ok: proof.ok, proof, check: { ok: true } }
     },
     deliver(_job, candidate) {
       calls.push({ name: 'deliver', commit: candidate.commit })
-      return { ok: true, runId: 'release' }
+      return deliver()
     },
   }
 
@@ -92,8 +93,10 @@ function fixture(t, { testCode = () => proofCode, review = () => judgment(), acc
       case 'test':
         return { summary: '执行独立回归', path: proofPath, code: testCode() }
       case 'develop':
+        writeFileSync(join(cwd,source),developed)
+        return {summary:request,edits:[]}
       case 'repair':
-        return { summary: request, edits: [{ path: source, before: contents, after: role === 'develop' ? developed : repaired }] }
+        return { summary: request, edits: [{ path: source, before: contents, after: repair(contents) }] }
       case 'review':
         return review({ contents, commit, prompt })
       case 'accept':
@@ -138,7 +141,7 @@ test('resampling a conflicting workspace uses the last complete candidate and re
   const first=work.calls.length
   const state=await work.execute({id:stored.id,fromWorkspace:'保留并发修改和状态修复'})
   assert.equal(state.status,'delivered')
-  assert.deepEqual(work.names().slice(first),['plan','baseline','verify','review','accept','deliver','finish'])
+  assert.deepEqual(work.names().slice(first),['plan','baseline','verify','deliver','review','accept','finish'])
   assert.deepEqual(state.done.plan.result.tasks[0].criteria,[1])
   assert.match(work.calls.findLast(c=>c.name==='review').prompt,/保留并发修改和状态修复/)
   assert.equal(readFileSync(state.output,'utf8'),repaired)
@@ -152,7 +155,7 @@ test('resampling a conflicting workspace uses the last complete candidate and re
   execFileSync('git',['merge-base','--is-ancestor',base.commit,current.commit],{cwd:current.cwd})
 })
 
-test('acceptance findings trigger repair and re-verification before delivery', async t => {
+test('release evidence reaches both reviewers and acceptance findings block publication', async t => {
   const work = fixture(t, {
     accept: ({ contents }) => judgment(contents === developed ? ['status.mjs 仍显示预览状态'] : []),
   })
@@ -169,15 +172,93 @@ test('acceptance findings trigger repair and re-verification before delivery', a
   assert.equal(state.rounds[0].review.result.verdict, 'pass')
   assert.equal(state.rounds[0].acceptance.result.verdict, 'repair')
   assert.equal(state.rounds[0].failed, true)
-  assert.equal(state.rounds[0].delivery, undefined)
+  assert.equal(state.rounds[0].delivery?.ok, true)
   assert.notEqual(state.rounds[1].commit, state.rounds[0].commit)
+  assert.equal(work.calls.findLast(c=>c.name==='verify').base,state.rounds[0].commit)
+  assert.equal(state.rounds[1].baseline.reusedFrom,1)
+  const folder=join(work.root,'.ply2','auto',state.id)
+  assert.match(readFileSync(join(folder,'verification.md'),'utf8'),/基线复用第 1 轮/)
+  assert.match(readFileSync(join(folder,'review.md'),'utf8'),/仍显示预览状态/)
+  assert.match(readFileSync(join(folder,'chat.jsonl'),'utf8'),/"type":"reuse"/)
   assert.equal(state.rounds[1].acceptance.commit, state.rounds[1].commit)
   assert.equal(readFileSync(state.output, 'utf8'), repaired)
+  assert.match(work.calls.findLast(c=>c.name==='review').prompt,/^-export const status = 'accepted preview'$/m)
+  assert.doesNotMatch(work.calls.findLast(c=>c.name==='review').prompt,/^-export const status = 'baseline'$/m)
+  assert.match(work.calls.findLast(c=>c.name==='accept').prompt,/^-export const status = 'baseline'$/m)
+  for(const role of ['review','accept']){
+    const {prompt,commit}=work.calls.findLast(call=>call.name===role)
+    assert.match(prompt,/"delivery":\s*\{\s*"ok":\s*true,\s*"runId":\s*"release"/)
+    assert.equal(commit,state.rounds[1].commit)
+  }
   assert.match(work.calls.find(call => call.name === 'repair').prompt, /仍显示预览状态/)
   assert.deepEqual(work.names(), [
-    'product', 'technical', 'plan', 'test', 'develop', 'baseline', 'verify', 'review', 'accept',
-    'repair', 'verify', 'review', 'accept', 'deliver', 'finish',
+    'product', 'technical', 'plan', 'test', 'develop', 'baseline', 'verify', 'deliver', 'review', 'accept',
+    'repair', 'verify', 'deliver', 'review', 'accept', 'finish',
   ])
+})
+
+test('scope disputes reach acceptance after an interrupted release or a rejected candidate', async t => {
+  for (const failure of ['release', 'acceptance']) await t.test(failure, async t => {
+    let round = 0
+    const issue = {id:'',status:'open',severity:'high',problem:'版本范围争议',evidence:'status.mjs:1 初始观察'}
+    const scopeEvidence = 'status.mjs:1 对照基线和本轮候选'
+    const work = fixture(t, {
+      repair: contents => contents + '// repair\n',
+      deliver: () => ({ok:++round !== 2 || failure !== 'release',runId:'release'}),
+      review: () => ({...judgment(), rootCause:'核对先前报告的版本范围', issues:round === 1 ? [issue] :
+        round === 2 ? [{...issue,id:'R1-1',status:'out-of-scope',evidence:scopeEvidence}] : []}),
+      accept: ({prompt}) => {
+        const handoff = prompt.match(/"scopeDisputes":\s*\[\s*\{[^}]+\}/u)?.[0]
+        assert.match(handoff ?? '', /"id":\s*"R1-1"/)
+        assert.ok(handoff.includes(scopeEvidence))
+        if (round === 2) return {...judgment(['需要重新验证候选']),scopeDispositions:[
+          {id:'R1-1',status:'out-of-scope',evidence:'status.mjs:1 已核对被退回的候选'}
+        ]}
+        if (failure === 'release') return {...judgment(),scopeDispositions:[
+          {id:'R1-1',status:'out-of-scope',evidence:'status.mjs:1 独立核对原始标准及两版'}
+        ]}
+        return judgment()
+      },
+    })
+    if (failure === 'release') {
+      const state = await work.execute({maxRounds:3})
+      assert.equal(state.status, 'delivered')
+      assert.match(readFileSync(join(work.root,'.ply2','auto',state.id,'review.md'),'utf8'), /独立验收确认范围外/)
+    } else {
+      await assert.rejects(work.execute({maxRounds:3}), /未通过/)
+      assert.match(work.stored().rounds[2].acceptance.result.findings.join('\n'), /R1-1.*独立复核/)
+      assert.equal(work.names().includes('finish'), false)
+    }
+  })
+})
+
+test('resuming a legacy acceptance renews the independent handoff for the same candidate', async t => {
+  let round = 0
+  const issue = {id:'',status:'open',severity:'high',problem:'版本范围争议',evidence:'status.mjs:1'}
+  const work = fixture(t, {
+    deliver: () => ({ok:++round !== 2,runId:'release'}),
+    repair: contents => contents + '// repair\n',
+    review: () => ({...judgment(),rootCause:issue.problem,issues:round===1?[issue]:
+      round===2?[{...issue,id:'R1-1',status:'out-of-scope'}]:[]}),
+    accept: ({prompt}) => {
+      assert.match(prompt,/"scopeDisputes":\s*\[\s*\{\s*"round":\s*2/)
+      return {...judgment(),scopeDispositions:[{id:'R1-1',status:'out-of-scope',evidence:'status.mjs:1 独立复核'}]}
+    },
+  })
+  await assert.rejects(work.execute({maxRounds:3,finish(){throw Error('publish interrupted')}}),/publish interrupted/)
+  const stored=work.stored()
+  const candidate=stored.rounds[2].commit
+  // A legacy worker recorded a pass without sending the historical issue.
+  const legacy={...stored.done['r3-accept'],result:judgment()}
+  delete legacy.scopeHandoff
+  stored.done['r3-accept']=stored.rounds[2].acceptance=legacy
+  writeFileSync(join(jobPath(work.root,stored.id),'state.json'),JSON.stringify(stored))
+  const first=work.calls.length
+  const resumed=await work.execute({id:stored.id,maxRounds:1})
+  assert.deepEqual(work.calls.slice(first).map(({name,commit})=>[name,commit]),[
+    ['accept',candidate],['finish',candidate]
+  ])
+  assert.equal(resumed.rounds[2].acceptance.result.scopeDispositions[0].id,'R1-1')
 })
 
 test('a passing baseline blocks delivery and a manual proof remains visible after independent replacement',async t=>{
@@ -193,6 +274,7 @@ test('a passing baseline blocks delivery and a manual proof remains visible afte
   const {id,rounds:[first]}=work.stored()
   assert.ok(first.baseline.ok && first.verified.proof.ok && first.baselineIssue)
   assert.equal(first.acceptance,undefined)
+  assert.equal(first.delivery,undefined)
   writeFileSync(join(work.root,source),repaired)
   writeFileSync(join(work.root,proofPath),testCode+"\nassert.equal(status,'accepted ready')\n")
   const state=await work.execute({id,fromWorkspace:'补充最终状态断言',maxRounds:2})
@@ -204,6 +286,7 @@ test('a passing baseline blocks delivery and a manual proof remains visible afte
   assert.notEqual(replacement.independentTest.dir,manual.independentTest.dir)
   assert.equal(replacement.originalProof,testCode)
   assert.equal(state.status,'delivered')
+  assert.match(work.calls.filter(call=>call.name==='review')[1].prompt,/^-export const status = 'accepted preview'$/m)
   for(const role of ['review','accept']){
     const {prompt}=work.calls.findLast(call=>call.name===role)
     assert.ok(prompt.includes(JSON.stringify(testCode)))

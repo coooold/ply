@@ -36,9 +36,7 @@
   white-space: nowrap;
 }
 
-.chat-attachment > svg,
-.chat-attachment button svg,
-.session-chat .chat-attach svg {
+.chat-attachment > svg {
   width: 14px;
   height: 14px;
   flex: none;
@@ -52,20 +50,6 @@
   object-fit: cover;
 }
 
-.chat-attachment button,
-.session-chat .chat-attach {
-  display: inline-grid;
-  place-items: center;
-  padding: 3px;
-  color: var(--dim);
-}
-
-.chat-attachment button:hover,
-.session-chat .chat-attach:hover {
+.chat-attachment:focus-visible {
   color: var(--blue);
-}
-
-.session-chat .compose-send {
-  margin-left: auto;
-  gap: 4px;
 }

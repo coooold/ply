@@ -74,18 +74,13 @@
   list-style-type: none;
 }
 
-.chat-markdown-task > input,
-.chat-markdown-task > p > input {
+.chat-markdown-task .chat-task-mark {
   position: absolute;
-  inset-block-start: .35em;
+  inset-block-start: 0;
   inset-inline-start: -17px;
   width: 12px;
   height: 12px;
   margin: 0;
-}
-
-.session-chat .messages .chat-markdown-task > input + p {
-  margin-top: 0;
 }
 
 .chat-markdown a {
@@ -152,18 +147,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.chat-code-head button {
-  padding: 2px 5px;
-  flex: none;
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-.chat-code-head svg {
-  width: 12px;
-  height: 12px;
 }
 
 .chat-code pre {

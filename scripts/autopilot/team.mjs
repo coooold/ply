@@ -1,9 +1,12 @@
 import {join} from 'node:path'
+import {availableParallelism} from 'node:os'
 import {existsSync,writeFileSync,readFileSync,unlinkSync} from 'node:fs'
-import {execFileSync} from 'node:child_process'
+import {execFileSync,spawnSync} from 'node:child_process'
 import {ask} from './agent.mjs'
 import {channel} from './channel.mjs'
 import {withPstack} from './pstack.mjs'
+import {withDependencies} from './runtime.mjs'
+import {completeAcceptance,completeReview} from './review.mjs'
 import {snapshot,fork,commit,diff,integrate} from './git.mjs'
 import {schemas,prompt,files,referencedFiles,context,readSnapshot,applyEdits,validatePlan} from './protocol.mjs'
 import {sourceSnapshot} from '../validation/source.mjs'
@@ -30,13 +33,44 @@ export async function parallel(operations){
   if(failed) throw failed.reason
   return results.map(r=>r.value)
 }
+
+const pathKey=path=>path.normalize('NFC').toLowerCase().replace(/\/+$/u,'')
+const overlaps=(left,right)=>left.some(a=>right.some(b=>a===b||a.startsWith(b+'/')||b.startsWith(a+'/')))
+
+export async function developWave(tasks,limit,work,merge){
+  const waiting=tasks.map(task=>({task,paths:task.files.map(pathKey)}))
+  const active=new Set()
+  try{
+    while(waiting.length||active.size){
+      for(let i=0;i<waiting.length&&active.size<limit;){
+        const entry=waiting[i]
+        const earlier=waiting.slice(0,i)
+        if([...active,...earlier].some(other=>overlaps(entry.paths,other.paths))){
+          i++
+          continue
+        }
+        waiting.splice(i,1)
+        active.add(entry)
+        entry.done=Promise.resolve().then(()=>work(entry.task)).then(
+          item=>({entry,item}),error=>({entry,error,failed:true}))
+      }
+      const outcome=await Promise.race([...active].map(entry=>entry.done))
+      if(outcome.failed)throw outcome.error
+      await merge(outcome.entry.task,outcome.item)
+      active.delete(outcome.entry)
+    }
+  }finally{
+    await Promise.all([...active].map(entry=>entry.done))
+  }
+}
+
 export function team(job,invoke=ask){
   const {state,stage,temp,signal}=job
   const request=state.request
-  async function attempt(source,role,body){
+  async function attempt(source,role,body,finalize){
     const model=role==='plan'?'gpt-6.3-astra':'gpt-6.2-sol'
     const cwd=temp(role)
-    fork(source,cwd)
+    const start=fork(source,cwd)
     let error
     for(let n=0;n<2;n++){
       const dir=temp('log-'+role)
@@ -45,8 +79,16 @@ export function team(job,invoke=ask){
       const input=withPstack(role,prompt(role,request,chat.body))
       try {
         writeFileSync(join(dir,'pstack.json'),JSON.stringify(input.pstack,null,2)+'\n')
-        const result=chat.reply(await invoke({cwd,dir,model,signal,role,prompt:input.prompt,schema:schemas[role],onAction:chat.onAction}))
-        return {result,dir,model,pstack:input.pstack}
+        const run=()=>invoke({cwd,dir,model,signal,role,prompt:input.prompt,schema:schemas[role],onAction:chat.onAction})
+        const answer=invoke===ask
+          ? await withDependencies(job,cwd,run) : await run()
+        if(role==='test'&&!answer.reads?.length&&!answer.code?.trim()&&
+            /^tests\/[a-z0-9][a-z0-9_-]*\.test\.mjs$/.test(answer.path)&&
+            !existsSync(join(source,answer.path))&&existsSync(join(cwd,answer.path))){
+          answer.code=readFileSync(join(cwd,answer.path),'utf8')
+        }
+        const result=chat.reply(finalize&&!answer.reads?.length?finalize(answer):answer)
+        return {result,dir,model,pstack:input.pstack,...(['develop','repair'].includes(role)?{cwd,start}:{})}
       }catch(e){
         chat.error?.(e.message)
         signal?.throwIfAborted()
@@ -56,12 +98,12 @@ export function team(job,invoke=ask){
     }
     throw error
   }
-  async function call(source,role,body,baseline){
+  async function call(source,role,body,{baseline,prior,finalize}={}){
     let extra=''
     for(let turn=0;turn<5;turn++){
-      const answer=await attempt(source,role,body+(extra?'\n已按请求补充源码，请继续完成当前阶段。'+extra:''))
+      const answer=await attempt(source,role,body+(extra?'\n已按请求补充源码，请继续完成当前阶段。'+extra:''),finalize)
       if(!answer.result.reads?.length) return answer
-      const requested=readSnapshot(source,answer.result.reads,baseline)
+      const requested=readSnapshot(source,answer.result.reads,baseline,prior)
       job.event(role,'补充源码 '+answer.result.reads.map(r=>r.path+':'+r.line).join('、'))
       extra=(extra+requested).slice(-85000)
     }
@@ -136,12 +178,17 @@ export function team(job,invoke=ask){
       const body=show({plan,assignment:task.goal,feedback,issue,paths:files(cwd)})+
         context(cwd,[...task.files,...sources(plan),'package.json'])
       const answer=await call(cwd,role,body)
-      const draft=temp('edit')
-      const start=fork(cwd,draft)
       try{
-        applyEdits(draft,answer.result.edits)
+        // Collect native file edits from the exact checkout that was tested.
+        // JSON replacements remain available to older clients and checkpoints.
+        const native=answer.result.edits.length===0
+        const draft=native?answer.cwd:temp('edit')
+        const start=native?answer.start:fork(cwd,draft)
+        if(!native)applyEdits(draft,answer.result.edits)
         commit(draft,task.goal)
-        return {patch:diff(draft,start),dir:answer.dir,summary:answer.result.summary}
+        const patch=diff(draft,start)
+        if(!patch.trim())throw Error('当前开发副本没有源码变化，请在本轮副本落盘或提供 edits。')
+        return {patch,dir:answer.dir,summary:answer.result.summary}
       }catch(error){
         issue=error.message
         job.event(role,issue)
@@ -155,23 +202,27 @@ export function team(job,invoke=ask){
     fork(previous.cwd,cwd)
     const tasks=feedback?[{wave:1,goal:'修复上轮未通过的全部项目',files:feedback.files}]:plan.tasks
     const changes=[]
+    const limit=Math.min(10,availableParallelism())
     for(const wave of [...new Set(tasks.map(t=>t.wave))].sort((a,b)=>a-b)){
       const group=tasks.filter(t=>t.wave===wave)
-      for(let i=0;i<group.length;i+=3){
-        const batch=group.slice(i,i+3)
-        const patches=await parallel(batch.map(task=>implementation(cwd,plan,task,feedback)))
-        for(const [index,item] of patches.entries()){
-          let applied=item
-          try { integrate(cwd,item.patch) }
-          catch(error){
-            job.event('conflict',error.message)
-            applied=await implementation(cwd,plan,batch[index],feedback)
-            integrate(cwd,applied.patch)
-          }
-          commit(cwd,batch[index].goal)
-          changes.push({dir:applied.dir,summary:applied.summary})
+      await developWave(group,limit,task=>{
+        signal?.throwIfAborted()
+        if(group.length===1)return implementation(cwd,plan,task,feedback)
+        const start=temp('task')
+        fork(cwd,start)
+        return implementation(start,plan,task,feedback)
+      },async(task,item)=>{
+        signal?.throwIfAborted()
+        let applied=item
+        try { integrate(cwd,item.patch) }
+        catch(error){
+          job.event('conflict',error.message)
+          applied=await implementation(cwd,plan,task,feedback)
+          integrate(cwd,applied.patch)
         }
-      }
+        commit(cwd,task.goal)
+        changes.push({dir:applied.dir,summary:applied.summary})
+      })
     }
     return {cwd,...sourceSnapshot(cwd),changesByAgent:changes}
   }
@@ -186,14 +237,38 @@ export function team(job,invoke=ask){
   }
   async function evaluate(role,base,candidate,plan,record){
     clean(candidate)
-    const patch=diff(candidate.cwd,base.commit)
-    const overview=execFileSync('git',['diff','--stat',base.commit,'HEAD'],{cwd:candidate.cwd,encoding:'utf8'})
+    let review=role==='review'?record.review:undefined
+    const previous=review?.priorRound&&state.done['r'+review.priorRound+'-candidate']
+    if(review?.previousCommit&&previous?.commit!==review.previousCommit){
+      review={...review,mode:review.mode==='root-cause'?review.mode:'full',previousCommit:undefined}
+    }
+    let source=candidate.cwd
+    if(review?.previousCommit&&spawnSync('git',['cat-file','-e',review.previousCommit+'^{commit}'],{cwd:source}).status!==0){
+      clean(previous)
+      // A manually resolved snapshot need not descend from the reviewed candidate.
+      source=temp('review-source')
+      fork(candidate.cwd,source)
+      execFileSync('git',['fetch','--quiet','--no-tags','--',previous.cwd,
+        previous.commit+':refs/heads/ply2-autopilot-prior'],{cwd:source})
+    }
+    const from=review?.previousCommit??base.commit
+    const patch=diff(source,from)
+    const gitDiff=(start,...formats)=>execFileSync('git',['diff',...formats,start,'HEAD','--'],{cwd:source,encoding:'utf8'})
+    const overview=gitDiff(base.commit,'--stat')
+    const changed=gitDiff(from,'--name-only','-z').split('\0').filter(Boolean)
     const truncated=patch.length>180000
-    const body=show({plan,commit:candidate.commit,record})+'\n变动清单\n'+overview+'\n候选差异\n'+
+    const details={...record,review}
+    const riskFiles=plan.risks?.flatMap(risk=>risk.files)??[]
+    const openIssues=review?.previousCommit?JSON.stringify([...(review.issues??[]),...(review.otherIssues??[])]):''
+    const relevant=openIssues?files(source).filter(path=>openIssues.includes(path)):sources(plan)
+    const body=show({plan,commit:candidate.commit,diffFrom:from,record:details})+'\n全量变动清单\n'+overview+
+      (review?.previousCommit?'\n上轮到本轮候选差异\n':'\n基线到本轮候选差异\n')+
       patch.slice(0,180000)+(truncated?'\n[差异有截断，请按需取回原版与候选文件]\n独立用例\n'+
         readFileSync(join(candidate.cwd,candidate.test),'utf8'):'')+
-      context(candidate.cwd,[...uiContext(plan),...sources(plan)],Math.max(15000,Math.min(65000,175000-patch.length)))
-    const answer=await call(candidate.cwd,role,body,base.cwd)
+      context(source,[...changed,...riskFiles,...relevant,...uiContext(plan)],Math.max(15000,Math.min(65000,175000-patch.length)))
+    const finalize=role==='review'?result=>completeReview(result,review):
+      result=>completeAcceptance(result,record.scopeDisputes)
+    const answer=await call(source,role,body,{baseline:base.cwd,prior:previous?.cwd,finalize})
     return {...answer,commit:candidate.commit,sha256:candidate.sha256}
   }
   return {plan,test,develop,candidate,evaluate}

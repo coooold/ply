@@ -3,7 +3,7 @@ export const tasks = {
     title: '需求节点顺序',
     request: '需求只允许当前流程节点执行写入和推进。未来节点试图提前推进时，保留当前节点和已有产物。正常节点仍应能按顺序推进。',
     file: 'src/domain/requestFlow.ts',
-    original: "        if(!query&&flow.current!==selectedNode)throw Error('只能推进当前流程节点')\n",
+    original: "        if(!query&&flow.current!==selectedNode)throw new LocalizedError('chat.flow.currentOnly')\n",
     broken: '',
     check: ['--experimental-strip-types', '--test', 'tests/request-flow.test.mjs'],
     failure: /Missing expected exception/u

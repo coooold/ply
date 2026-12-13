@@ -1,3 +1,4 @@
+import {LocalizedError} from '../i18n/messages.ts'
 import {sameDocument} from './documents.ts'
 import {requestThreads} from './directories.ts'
 import {requestFiles} from './explorer.ts'
@@ -8,10 +9,10 @@ import {movePlanTask,revealPlanTask} from './planTree.ts'
 import {affected,done,get,label,newTask,nextTaskId,requestProjects,type Request} from './workflow.ts'
 
 function writePlan(r:Request,{document,markdown}:Record<string,unknown>){
-  if(document!=='product'&&document!=='technical')throw Error('请选择产品方案或技术方案。')
-  if(typeof markdown!=='string'||!markdown.trim())throw Error('请输入方案内容。')
+  if(document!=='product'&&document!=='technical')throw new LocalizedError('chat.flow.planDocument')
+  if(typeof markdown!=='string'||!markdown.trim())throw new LocalizedError('chat.flow.planContent')
   const file=requestPlanFile(r,document)
-  if(!file)throw Error('找不到需求方案文档 '+planFiles[document]+'。')
+  if(!file)throw new LocalizedError('chat.flow.missingPlan',{path:planFiles[document]})
   const {task,source}=file
   const project=requestPlanPath(r,source.path)
   const path=project?.path??source.path
@@ -20,16 +21,16 @@ function writePlan(r:Request,{document,markdown}:Record<string,unknown>){
 
   const scope=affected(r,task)
   const lock=scope.find(t=>t.draft||t.talk.pending)
-  if(lock)throw Error('请先处理 '+label(lock)+' 的人工编辑或待确认事项。')
-  if(scope.some(done))throw Error('请先在任务中确认已验收方案的修订影响。')
+  if(lock)throw new LocalizedError('chat.flow.planLocked',{task:label(lock)})
+  if(scope.some(done))throw new LocalizedError('chat.flow.acceptedPlan')
 
   const files=requestFiles(r).filter(f=>f.task&&scope.includes(f.task))
   const tabs=[...r.editor?.tabs??[],...requestThreads(r).flatMap(t=>t.editor?.tabs??[])]
   const matches=planDocumentMatch(r,task,source)
   if(tabs.some(tab=>tab.draft!==undefined&&(matches(tab)||files.some(f=>sameDocument(f,tab)))))
-    throw Error('请先保存或关闭方案相关的人工草稿。')
+    throw new LocalizedError('chat.flow.planDraft')
   const copies=(r.documents??[]).filter(matches)
-  if(copies.some(copy=>copy.source.text!==source.text))throw Error('方案文档已有其他修改，请先核对当前版本。')
+  if(copies.some(copy=>copy.source.text!==source.text))throw new LocalizedError('chat.flow.planChanged')
 
   updatePlanDocument(r,task,source,markdown)
   return saved()
@@ -39,21 +40,21 @@ type TaskSpec={name:string,project:string,deps:number[],parentId?:number|null,de
 const taskId=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0
 
 function createTasks(r:Request,{tasks}:Record<string,unknown>){
-  if(!Array.isArray(tasks)||!tasks.length)throw Error('请提供至少一个开发任务。')
+  if(!Array.isArray(tasks)||!tasks.length)throw new LocalizedError('chat.flow.tasksRequired')
   const projects=requestProjects(r)
   const names=projects.length?projects:['']
   const specs=tasks.map((raw:unknown):TaskSpec=>{
-    if(!raw||typeof raw!=='object')throw Error('请补全任务名称、项目和前置任务。')
+    if(!raw||typeof raw!=='object')throw new LocalizedError('chat.flow.taskFields')
     const {name,project,deps,parentId,description,acceptanceCriteria}=raw as Record<string,unknown>
-    if(typeof name!=='string'||!name.trim())throw Error('请填写任务名称。')
-    if(typeof project!=='string'||!names.includes(project))throw Error('请选择需求关联的项目。')
-    if(!Array.isArray(deps)||!deps.every(taskId))throw Error('前置任务须使用任务编号。')
+    if(typeof name!=='string'||!name.trim())throw new LocalizedError('chat.flow.taskName')
+    if(typeof project!=='string'||!names.includes(project))throw new LocalizedError('chat.flow.taskProject')
+    if(!Array.isArray(deps)||!deps.every(taskId))throw new LocalizedError('chat.flow.dependencyIds')
     if(r.autoDeliver&&deps.some(id=>r.tasks.some(t=>t.id===id&&t.kind==='设计')))
-      throw Error('方案已随任务提供，deps 只填写有执行依赖的开发任务编号。')
-    if(parentId!==undefined&&parentId!==null&&!taskId(parentId))throw Error('上级任务须使用任务编号。')
-    if(description!==undefined&&(typeof description!=='string'||!description.trim()))throw Error('请填写具体的任务说明。')
+      throw new LocalizedError('chat.flow.designDependencies')
+    if(parentId!==undefined&&parentId!==null&&!taskId(parentId))throw new LocalizedError('chat.flow.parentId')
+    if(description!==undefined&&(typeof description!=='string'||!description.trim()))throw new LocalizedError('chat.flow.taskDescription')
     if(acceptanceCriteria!==undefined&&(!Array.isArray(acceptanceCriteria)||!acceptanceCriteria.length||
-      !acceptanceCriteria.every(line=>typeof line==='string'&&line.trim())))throw Error('请填写可验证的任务验收条件。')
+      !acceptanceCriteria.every(line=>typeof line==='string'&&line.trim())))throw new LocalizedError('chat.flow.taskCriteria')
     return {name:name.trim(),project,deps:[...new Set<number>(deps)],parentId,
       description:description?.trim(),acceptanceCriteria:acceptanceCriteria?.map(line=>line.trim())}
   })
@@ -62,7 +63,7 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
   const seen=new Set<string>()
   const entries=specs.map(spec=>{
     const key=JSON.stringify([spec.project,spec.name])
-    if(seen.has(key))throw Error('请为同一项目的任务使用不同名称。')
+    if(seen.has(key))throw new LocalizedError('chat.flow.duplicateTasks')
     seen.add(key)
     const matches=r.tasks.filter(t=>t.name===spec.name&&t.project===spec.project)
     if(matches.length){
@@ -73,7 +74,7 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
         spec.description!==undefined&&task.description!==spec.description||
         spec.acceptanceCriteria!==undefined&&(task.acceptanceCriteria?.length!==spec.acceptanceCriteria.length||
           spec.acceptanceCriteria.some((line,index)=>line!==task.acceptanceCriteria?.[index])))
-        throw Error('同名任务与本次开发计划不一致 '+label(task)+'。')
+        throw new LocalizedError('chat.flow.differentTask',{task:label(task)})
       return {spec,id:task.id,existing:true}
     }
     return {spec,id:nextId++,existing:false}
@@ -81,7 +82,7 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
   const ids=new Set([...r.tasks.map(t=>t.id),...entries.map(entry=>entry.id)])
   for(const {spec} of entries){
     const missing=spec.deps.find(id=>!ids.has(id))
-    if(missing!==undefined)throw Error('找不到前置任务 T'+missing+'。')
+    if(missing!==undefined)throw new LocalizedError('chat.flow.missingDependency',{id:String(missing)})
   }
 
   const additions=entries.filter(entry=>!entry.existing)
@@ -91,8 +92,8 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
     const path=new Set([id])
     let parent=spec.parentId??undefined
     while(parent!==undefined){
-      if(!parents.has(parent))throw Error('找不到上级开发任务 T'+parent+'。')
-      if(path.has(parent))throw Error('开发任务的上下级关系存在循环。')
+      if(!parents.has(parent))throw new LocalizedError('chat.flow.missingParent',{id:String(parent)})
+      if(path.has(parent))throw new LocalizedError('chat.flow.parentCycle')
       path.add(parent)
       parent=parents.get(parent)
     }
@@ -106,7 +107,7 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
       ready.add(entry.id)
       return false
     })
-    if(waiting.length===remaining.length)throw Error('开发任务存在循环依赖。')
+    if(waiting.length===remaining.length)throw new LocalizedError('chat.flow.dependencyCycle')
     remaining=waiting
   }
 
@@ -126,14 +127,14 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
 
 const planPositions=['before','after','inside'] as const
 
-function arrangeTasks(r:Request,{moves}:Record<string,unknown>){
-  if(!Array.isArray(moves)||!moves.length)throw Error('请提供至少一项任务编排操作。')
+const arrangeTasks:FlowTool['run']=(r,{moves},_node,translate)=>{
+  if(!Array.isArray(moves)||!moves.length)throw new LocalizedError('chat.flow.movesRequired')
   const plan={...r,tasks:r.tasks.map(task=>({...task})),planOrder:r.planOrder?.slice()}
   const updated=moves.map((raw:unknown)=>{
-    if(!raw||typeof raw!=='object')throw Error('请提供要移动的任务、目标任务和放置位置。')
+    if(!raw||typeof raw!=='object')throw new LocalizedError('chat.flow.moveFields')
     const {taskId:id,targetId,position}=raw as Record<string,unknown>
-    if(!taskId(id)||!taskId(targetId))throw Error('请提供要移动的任务和目标任务的编号。')
-    if(position!=='before'&&position!=='after'&&position!=='inside')throw Error('请选择目标任务之前、之后或下级。')
+    if(!taskId(id)||!taskId(targetId))throw new LocalizedError('chat.flow.moveIds')
+    if(position!=='before'&&position!=='after'&&position!=='inside')throw new LocalizedError('chat.flow.movePosition')
     const task=get(plan,id),target=get(plan,targetId)
     movePlanTask(plan,task,target,position)
     return task
@@ -145,7 +146,7 @@ function arrangeTasks(r:Request,{moves}:Record<string,unknown>){
   }
   if(plan.planOrder)r.planOrder=plan.planOrder
   if(plan.collapsedBranches)r.collapsedBranches=plan.collapsedBranches
-  return ['已调整任务树',...Array.from(new Set(updated),label)].join('\n')
+  return [translate('chat.flow.tasksReordered'),...Array.from(new Set(updated),label)].join('\n')
 }
 
 export const deliverableTools:FlowTool[]=[
@@ -157,7 +158,7 @@ export const deliverableTools:FlowTool[]=[
       markdown:{type:'string',minLength:1,description:'完整方案文档的 Markdown 内容。'}
     }},
     run:(r,args,node)=>{
-      if(node?.document&&args.document!==planDocument(node.document))throw Error('方案与当前流程节点不一致')
+      if(node?.document&&args.document!==planDocument(node.document))throw new LocalizedError('chat.flow.wrongPlan')
       return writePlan(r,args)
     }
   },{

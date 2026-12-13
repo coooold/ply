@@ -48,6 +48,19 @@ pub async fn snapshot_task_changes(
 }
 
 #[tauri::command]
+pub async fn verify_committed_task_paths(
+    state: State<'_, Repositories>,
+    root: String,
+    files: Vec<task_changes::CommittedPath>,
+) -> Result<Vec<bool>, String> {
+    with_projects(&state, move |projects| {
+        let directory = projects.authorized_root(&root)?;
+        task_changes::verify_committed_paths(&directory, &files)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn commit_task_changes(
     state: State<'_, Repositories>,
     root: String,

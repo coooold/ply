@@ -2,7 +2,7 @@
 
 ## 独立会话和项目
 
-- 点击左侧「新建会话」即可直接对话。需要项目时，在会话行打开「管理关联项目」，选择已有项目或添加本地 Git 项目。讨论中 Agent 也可查询已有项目，点击回复中的候选项目即可关联。随后原会话显示文件树和编辑器，下一轮使用新的项目目录并带上会话历史。
+- 点击左侧「新建会话」即可直接对话。需要已有项目时，在会话中告诉 Agent 要关联的项目名称或路径。Agent 核对已登记的项目后调用工具完成关联，会话显示关联结果。下一轮使用新的项目目录并带上会话历史。在会话行打开「管理关联项目」也可以管理项目和添加本地 Git 项目。
 - 工作区首页的项目文件树可添加本地 Git 项目。目录选择后核对项目路径、当前分支、提交和显示名称，再确认添加。关联多个项目时，主项目是 Agent 的工作目录，其他项目作为关联目录。
 - 在会话行右键可重命名或删除会话。删除运行中的会话时，应用先停止该次运行并等待结束，再清除会话、标签、草稿和队列。项目及其文件保留在磁盘上。
 
@@ -31,7 +31,7 @@
 | 用户行为 | 入口 | 状态权威 |
 | --- | --- | --- |
 | 开始或删除独立会话 | [Navigation](../../src/ui/Navigation.tsx)、[DeleteChat](../../src/ui/DeleteChat.tsx) | `Workspace.chats` 保存独立会话及其项目范围、标签和草稿 |
-| 讨论中关联项目 | [soloProjects](../../src/domain/soloProjects.ts)、[ChatLog](../../src/ui/ChatLog.tsx) | 助手消息保存候选项目，用户点击后更新原会话的项目范围 |
+| 讨论中关联项目 | [conversationTools](../../src/ui/conversationTools.ts)、[sessionActions](../../src/ui/sessionActions.ts) | 工具用本轮项目编号更新原会话的项目范围，并在会话中记录结果 |
 | 添加项目、确认或取消 | [ProjectDialog](../../src/ui/ProjectDialog.tsx)、[main](../../src/main.tsx) | [Projects](../../native/src/repository.rs) 管理目录授权。`Workspace.projects` 保存前端目录及显示名，`useProjects` 加载 Git 路径、分支及 HEAD |
 | 关联主项目、切会话或文件 | [ProjectLinks](../../src/ui/ProjectLinks.tsx)、[Navigation](../../src/ui/Navigation.tsx) | [directories](../../src/domain/directories.ts) 解析请求范围，`requestScope` 提供需求项目，[taskRuns](../../src/domain/taskRuns.ts) 计算任务执行范围。`sessionEditor` 负责可见标签和草稿归属 |
 | 使用工作树、合并或保留 | [NewRequest](../../src/ui/NewRequest.tsx)、[GitCompletion](../../src/ui/GitCompletion.tsx) → [gitFlow](../../src/platform/gitFlow.ts) | `Request.gitFlow` 记录工作树、分支和完成状态，[Rust Git 流程](../../native/src/git_flow.rs) 执行实际 Git 操作 |

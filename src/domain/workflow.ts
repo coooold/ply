@@ -1,21 +1,26 @@
+import {createI18n,LocalizedError,type MessageParams} from '../i18n/messages.ts'
 import type {Automation,QualityStep,QualityRecord,Contract} from './automation.ts'
 import type {ChatAttachment} from './chatAttachments.ts'
 import type {FileChange} from '../platform/taskChanges.ts'
+import type {AutoTestResult} from '../platform/autoTests.ts'
+import {testReportOutput,type TestReportReceipt} from './testReports.ts'
 import type {PlanningEvent} from './planning.ts'
 import {createFlow,type FlowDefinition,type RequestFlow} from './flowDefinition.ts'
 import {defaultCodexModel,type Agent,type AgentOptions} from './agents.ts'
 import {planFiles} from './planFiles.ts'
 import {revealPlanTask} from './planTree.ts'
+import {basePack,type Locale,type MessageKey} from '../i18n/registry.ts'
 export type {Agent} from './agents.ts'
 export type Mode = 'local'
 export type EditorTheme = 'dark' | 'light'
 export type Settings = {
-  workspace:string, compact:boolean, stage:boolean, planner:Agent, plannerModel:string,
+  workspace:string, locale:Locale, compact:boolean, stage:boolean, planner:Agent, plannerModel:string,
   chat:Agent, font:number, tabs:number, wrap:boolean,
   numbers:boolean, editorTheme:EditorTheme, send:'enter'|'mod', text:number
 }
+export const defaultWorkspaceName='本地工作区'
 export const defaults=():Settings=>({
-  workspace:'本地工作区',compact:false,stage:true,
+  workspace:defaultWorkspaceName,locale:basePack.locale,compact:false,stage:true,
   planner:'Codex',plannerModel:defaultCodexModel,chat:'Codex',
   font:13,tabs:4,wrap:false,numbers:true,editorTheme:'dark',send:'enter',text:14
 })
@@ -26,28 +31,38 @@ export type Source = {provisional?:boolean,path:string, text:string, base:string
 export type EditorTarget = DocumentPath & {diff?:'git'}
 export type EditorTab = EditorTarget & {draft?:string, original?:Source}
 export type EditorState = {tabs:EditorTab[], active:number}
-export type ChatStep = {id:string,title:string,detail?:string,status:'running'|'done'|'failed'|'stopped'|'unknown',startedAt?:number,finishedAt?:number}
+export type ChatActionKey=Extract<MessageKey,`chat.action.${string}`>
+export type ChatStep = {id:string,title:string,titleKey?:ChatActionKey,detail?:string,status:'running'|'done'|'failed'|'stopped'|'unknown',startedAt?:number,finishedAt?:number}
 export type ChatUsage = {inputTokens?:number,outputTokens?:number,cacheReadTokens?:number,cacheWriteTokens?:number,reasoningTokens?:number,costUsd?:number}
 export type ChatRound = {startedAt:number,finishedAt?:number,outcome?:'done'|'failed'|'stopped',usage?:ChatUsage}
 export type ChatTrace = {agent:Agent,model?:string,steps:ChatStep[],rounds?:ChatRound[],startedAt?:number,duration:number,outcome:'done'|'failed'|'stopped',partial?:string}
 export type ChatContextReference = {kind:'方案'|'上游成果'|'项目知识'|'接口约定',label:string,path?:string,version?:number}
+export type TaskDecision={rev:number,phase:Phase}&(
+  {action:'pass_review'|'accept'|'reject'}|{action:'record_test',evidence:string}
+)
 export type QueuedTurn = {
+  control?:boolean
+  editConfirmationId?:string
+  acceptanceVersion?:number
+  taskDecision?:TaskDecision
   publishOnly?:boolean
-  deferredNode?:{snapshot:string,answer:string}
+  deferredNode?:{snapshot:string,answer:string}|null // null denotes a deferred run without a saved answer
   id:string, at:number, text:string, options:AgentOptions, attachments?:ChatAttachment[],
   retryOf?:number, automatic?:boolean, execute?:boolean, resume?:boolean, quality?:QualityStep
 }
-export type Checkpoint = {turn:QueuedTurn,index:number,started:number,scope:string,baseline?:FileChange[],steps?:ChatStep[],rounds?:ChatRound[],partial?:string}
+export type Checkpoint = {turn:QueuedTurn,index:number,started:number,scope:string,baseline?:FileChange[],steps?:ChatStep[],rounds?:ChatRound[],partial?:string,continueQueue?:true}
 export type TaskChange=FileChange & {base:string,baseVersion?:string,commit?:string}
 export type TaskChangeComment={id:string,version:number,root:string,path:string,side:'old'|'new',line:number,code:string,text:string,sentAt?:string,resolved?:boolean}
 export type TaskChangeCommit={root:string,hash:string,paths:string[],message:string,at:string}
-export type ChatMessage = {planning?:boolean,quality?:QualityStep['kind'],attachments?:ChatAttachment[],context?:ChatContextReference[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number,suggestedProjects?:SavedProject[]}
+export type ChatMessage = {planning?:boolean,quality?:QualityStep['kind'],testReceipt?:TestReportReceipt,attachments?:ChatAttachment[],context?:ChatContextReference[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number,suggestedProjects?:SavedProject[]}
 export type Thread = {
   deliveryScheduled?:boolean
   awaitingReply?:string, queue?:QueuedTurn[], active?:Checkpoint, interrupted?:Checkpoint, hold?:'失败'|'中断'|'已停止',
   nativeSession?:{id:string,agent:Agent,scope:string}, attachments?:ChatAttachment[],
-  editor?:EditorState,pending?:{id:number,rev:number,type:'discard'|'release',draft?:string,scope?:string},agent:Agent, model?:string, composer?:AgentOptions, draft:string, messages:ChatMessage[]}
-export type TestRun = {rev:number,at:string,runner:string,passed:boolean,output:string}
+  editor?:EditorState,pending?:{id:number,rev:number,type:'discard'|'release',draft?:string,scope?:string,confirmationId?:string},agent:Agent, model?:string, composer?:AgentOptions, draft:string, messages:ChatMessage[]}
+export type TestRun = Pick<AutoTestResult,'runner'|'passed'|'output'|'diagnostics'> & {rev:number,at:string}
+type QualityReasonKey=Extract<MessageKey,'chat.quality.unclearReview'|'chat.quality.noChanges'|'chat.quality.unchangedRepair'|'chat.quality.missingTestCommand'>
+export type TaskReason=string|{key:QualityReasonKey,params?:MessageParams,detail?:TaskReason}|{testReport:AutoTestResult}
 export type Task = {
   qualityLog?:QualityRecord[]
   changeCheckpoints?:import('./checkpoints.ts').TaskCheckpoint[]
@@ -60,7 +75,20 @@ export type Task = {
   id:number, name:string, project:string, deps:number[], kind:'设计'|'开发'|'测试',
   phase:Phase, rev:number, files:Source[], view:number|'diff'|'test', tabs:number[],
   draft?:string[], talk:Thread, review?:number, test?:number, accepted?:number,
-  evidence?:string, reason?:string, checks?:string[]
+  evidence?:string, reason?:TaskReason, checks?:string[]
+}
+const defaultTranslation=createI18n(undefined).t
+export function taskReasonText(reason:TaskReason|undefined,translate=defaultTranslation):string|undefined{
+  if(!reason||typeof reason==='string')return reason
+  if('testReport' in reason)return testReportOutput(reason.testReport,translate)
+  return translate(reason.key,reason.params)+(taskReasonText(reason.detail,translate)??'')
+}
+export const testEvidence=(run:TestRun,translate=defaultTranslation)=>
+  translate('chat.quality.testEvidence',{runner:run.runner,at:run.at})
+export function taskEvidenceText(task:Task,translate=defaultTranslation){
+  const run=task.run
+  return run?.rev===task.rev&&run.passed&&task.evidence===testEvidence(run)?
+    testEvidence(run,translate):task.evidence
 }
 export type GitMode='default'|'branch'|'worktree'
 export type GitWorkspace={
@@ -92,7 +120,7 @@ export type Request = {
 }
 export type SavedProject = {name:string,root:string,folder?:boolean}
 export type ChatProject = {name:string,root?:string}
-export type SoloChat = Thread & {title:string, projects?:ChatProject[]}
+export type SoloChat = Thread & {title:string, untitled?:boolean, projects?:ChatProject[]}
 export type Workspace = {
   panelWidths?:{sidebar?:number,chat?:number}
   knowledge?:Record<string,string>
@@ -142,7 +170,7 @@ export function incomplete(t:Task,content=t.files.map(f=>f.text)){
 export const checks=(t:Task)=>t.acceptanceCriteria??t.checks??['文件内容完整','符合需求预期','回归验证通过']
 export function get(r:Request,id:number){
   const t=r.tasks.find(x=>x.id===id)
-  if(!t)throw Error('找不到任务 T'+id)
+  if(!t)throw new LocalizedError('chat.flow.missingTask',{id:String(id)})
   return t
 }
 export const done=(t:Task)=>t.phase==='已验收'&&t.accepted===t.rev&&t.review===t.rev&&t.test===t.rev
@@ -176,8 +204,8 @@ export function affected(r:Request,t:Task){
   return r.tasks.filter(x=>ids.has(x.id))
 }
 export function take(r:Request,t:Task){
-  if(r.paused||waiting(r,t).length||t.talk.pending||t.draft)throw Error('当前任务无法接管')
-  if(!t.files.length)throw Error('请先从项目文件中打开要修改的文件')
+  if(r.paused||waiting(r,t).length||t.talk.pending||t.draft)throw new LocalizedError('chat.tool.takeUnavailable')
+  if(!t.files.length)throw new LocalizedError('chat.tool.openFileToEdit')
   checkLocalVersion(r,t)
   t.draft=t.files.map(f=>f.text)
   if(typeof t.view!=='number')t.view=0
@@ -193,7 +221,7 @@ function invalidateVersion(t:Task){
 export function checkInvalidation(r:Request,t:Task){
   const scope=affected(r,t)
   const locked=scope.find(x=>x!==t&&x.draft)
-  if(locked)throw Error('请先交还 '+label(locked)+' 的草稿')
+  if(locked)throw new LocalizedError('chat.tool.locked', {task:label(locked)})
   return scope
 }
 function reopenDelivery(r:Request){
@@ -218,7 +246,7 @@ export function localSources(r:Request,t:Task){
   return t.files.map(f=>r.documents?.find(d=>d.name===t.project&&d.root===t.copyFrom&&d.path===f.path)?.source??f)
 }
 function checkLocalVersion(r:Request,t:Task){
-  if(!t.root&&localSources(r,t).some((f,i)=>f.text!==t.files[i].text))throw Error('项目文件已更新，请先同步工作区版本。')
+  if(!t.root&&localSources(r,t).some((f,i)=>f.text!==t.files[i].text))throw new LocalizedError('chat.tool.localVersion')
 }
 export function storeDocument(r:Request,doc:WorkspaceDocument){
   r.documents??=[]
@@ -236,12 +264,12 @@ export function discardDraft(t:Task){
   if(active)t.view=kept.includes(active)?kept.indexOf(active):kept.length?0:'diff'
 }
 export function release(r:Request,t:Task,confirmed=false){
-  if(!t.draft)throw Error('尚未接管')
+  if(!t.draft)throw new LocalizedError('chat.tool.editNotTaken')
   checkLocalVersion(r,t)
   if(!changed(t)){discardDraft(t);return}
-  if(incomplete(t,t.draft))throw Error('请先补齐方案中的待补充内容，再交还送审。')
-  if(t.draft.some((s,i)=>s!==t.files[i].text&&!s.trim()))throw Error('修改后的文件不能为空')
-  if(done(t)&&!confirmed)throw Error('请先确认修订影响')
+  if(incomplete(t,t.draft))throw new LocalizedError('chat.tool.completePlanBeforeRelease')
+  if(t.draft.some((s,i)=>s!==t.files[i].text&&!s.trim()))throw new LocalizedError('chat.tool.emptyEditedFile')
+  if(done(t)&&!confirmed)throw new LocalizedError('chat.tool.confirmRevision')
   invalidate(r,t)
   t.files.forEach((f,i)=>{
     if(f.text===t.draft![i])return
@@ -255,41 +283,45 @@ export function release(r:Request,t:Task,confirmed=false){
 }
 export const needsProjectTests=(t:Task)=>!!t.root&&t.kind!=='设计'
 export const passedRun=(t:Task)=>t.run?.rev===t.rev&&t.run.passed===true
+export const hasAcceptanceEvidence=(t:Task)=>t.review===t.rev&&t.test===t.rev&&!!t.evidence?.trim()&&
+  (!needsProjectTests(t)||passedRun(t))
+export function checkAcceptanceEvidence(t:Task){
+  if(!hasAcceptanceEvidence(t))throw new LocalizedError('chat.tool.reviewAndRetest')
+}
 function passTest(t:Task,evidence:string){
   t.test=t.rev;t.evidence=evidence;t.phase='验收';t.view='test'
 }
 export function recordRun(r:Request,t:Task,run:TestRun){
-  if(!needsProjectTests(t)||run.rev!==t.rev||t.review!==t.rev||t.phase!=='测试'||state(r,t)!=='可执行')throw Error('任务状态或版本已变化，请重新运行项目测试')
+  if(!needsProjectTests(t)||run.rev!==t.rev||t.review!==t.rev||t.phase!=='测试'||state(r,t)!=='可执行')throw new LocalizedError('chat.tool.rerunTests')
   t.run=run
   t.view='test'
-  if(run.passed)passTest(t,run.runner+' 测试通过 · '+run.at)
+  if(run.passed)passTest(t,testEvidence(run))
 }
 export function advance(r:Request,t:Task,evidence=''){
   checkLocalVersion(r,t)
-  if(r.paused||!['可执行','待验收'].includes(state(r,t)))throw Error('请先处理阻塞项')
+  if(r.paused||!['可执行','待验收'].includes(state(r,t)))throw new LocalizedError('chat.tool.resolveBlockers')
   switch(t.phase){
     case '设计':case '开发':
-      if(!t.files.length&&!t.changes?.length&&!t.result)throw Error('请先完成任务改动，再提交审查')
-      if(incomplete(t))throw Error('方案尚有待补充的内容。请先接管编辑并补齐文档。')
-      if(t.files.some(f=>!f.text.trim()))throw Error('请接管并补全文件内容')
+      if(!t.files.length&&!t.changes?.length&&!t.result)throw new LocalizedError('chat.tool.finishChanges')
+      if(incomplete(t))throw new LocalizedError('chat.tool.completePlan')
+      if(t.files.some(f=>!f.text.trim()))throw new LocalizedError('chat.tool.fillFiles')
       t.phase='审查';t.view='diff';delete t.reason;break
     case '审查':
       t.review=t.rev;t.phase='测试';t.view='test';break
     case '测试':
-      if(needsProjectTests(t))throw Error('Git 绑定任务需要运行项目测试，请在任务中选择测试运行器。')
-      if(t.review!==t.rev||!evidence.trim()||/^(?:ok|pass(?:ed)?|通过|是|成功|测试通过|验证通过)[。.!！]*$/i.test(evidence.trim()))throw Error('请记录当前版本的具体测试项目和结果')
+      if(needsProjectTests(t))throw new LocalizedError('chat.tool.requiresTestRunner')
+      if(t.review!==t.rev||!evidence.trim()||/^(?:ok|pass(?:ed)?|通过|是|成功|测试通过|验证通过)[。.!！]*$/i.test(evidence.trim()))throw new LocalizedError('chat.tool.specificTestEvidence')
       passTest(t,evidence.trim());break
     case '验收':
-      if(t.review!==t.rev||t.test!==t.rev||!t.evidence?.trim()||(needsProjectTests(t)&&!passedRun(t)))throw Error('请重新审查和测试当前版本')
+      checkAcceptanceEvidence(t)
       t.accepted=t.rev;t.phase='已验收';t.view=0;break
-    default:throw Error('任务已完成')
+    default:throw new LocalizedError('chat.tool.alreadyAccepted')
   }
 }
 export function reject(r:Request,t:Task,reason:string){
-  if(!reason.trim()||r.paused||t.draft||waiting(r,t).length||!['审查','测试','验收'].includes(t.phase))throw Error('请核对任务状态并填写退回原因')
+  if(!reason.trim()||r.paused||t.draft||waiting(r,t).length||!['审查','测试','验收'].includes(t.phase))throw new LocalizedError('chat.tool.rejectionUnavailable')
   invalidate(r,t)
   t.phase='开发';t.reason=reason
-  t.talk.messages.push({from:'系统',text:'退回修改 · '+reason})
 }
 export function openTask(w:Workspace,index:number,t:Task,view?:Task['view']){
   const r=w.requests[index]

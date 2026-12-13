@@ -1,6 +1,8 @@
 import {parseArgs} from 'node:util'
 import {fork} from 'node:child_process'
 import {once} from 'node:events'
+import {readFileSync} from 'node:fs'
+import {join} from 'node:path'
 import {openJob,readJob,jobStatus} from './autopilot/job.mjs'
 import {execute} from './autopilot/pipeline.mjs'
 
@@ -15,6 +17,7 @@ async function supervise(root,options){
   for(let attempt=0;attempt<3;attempt++){
     options.signal.throwIfAborted()
     const child=fork(process.argv[1],['--resume',id,'--max-rounds',String(options.maxRounds),
+      ...(options.strict?['--strict']:[]),
       ...(options.fromWorkspace && !attempt?['--from-workspace',options.fromWorkspace]:[])],{
       env:{...process.env,PLY2_AUTO_PROCESS:'worker'},windowsHide:true,stdio:'inherit'
     })
@@ -33,23 +36,32 @@ async function supervise(root,options){
 }
 
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
-  resume:{type:'string'},status:{type:'string'},'from-workspace':{type:'string'},'max-rounds':{type:'string',default:'5'},help:{type:'boolean'}
+  resume:{type:'string'},status:{type:'string'},'from-workspace':{type:'string'},'max-rounds':{type:'string'},strict:{type:'boolean'},help:{type:'boolean'}
 }})
 const root=process.cwd()
-const request=positionals.join(' ').trim()
-const maxRounds=Number(values['max-rounds'])
+// npm.cmd may split quoted multi-line input. A project handoff file keeps
+// the exact prompt, including quotes and line breaks, in the job snapshot.
+function inputText(value){
+  const text=value?.trim()
+  if(!text?.startsWith('@.ply2/'))return text
+  return readFileSync(join(root,text.slice(1)),'utf8').replace(/^\uFEFF/,'').trim()
+}
+const request=inputText(positionals.join(' '))
+const requestedRounds=values['max-rounds']
 if(values.help){
-  console.log('npm run auto -- "需求" [--max-rounds 5]\nnpm run auto -- --status 编号\nnpm run auto -- --resume 编号 [--from-workspace "合入说明"]')
+  console.log('npm run auto -- "需求" [--strict] [--max-rounds 2]\nnpm run auto -- --status 编号\nnpm run auto -- --resume 编号 [--from-workspace "合入说明"]')
 }else if(values.status){
   console.log(JSON.stringify(jobStatus(root,values.status),null,2))
 }else{
   if(Boolean(request)===Boolean(values.resume)) throw Error('给出一条需求，或使用 --resume 编号')
+  const strict=values.strict??(values.resume&&!values['from-workspace']?readJob(root,values.resume).strict??false:false)
+  const maxRounds=Number(requestedRounds??(strict?5:2))
   if(!Number.isSafeInteger(maxRounds)||maxRounds<1) throw Error('--max-rounds 应为正整数')
   const abort=new AbortController()
   for(const name of ['SIGINT','SIGTERM']) process.once(name,()=>abort.abort(Error('收到 '+name)))
-  const fromWorkspace=values['from-workspace']?.trim()
+  const fromWorkspace=inputText(values['from-workspace'])
   if(values['from-workspace']!==undefined&&(!values.resume||!fromWorkspace)) throw Error('用 --resume 指定已有任务，并填写合入说明')
-  const options={id:values.resume,request,maxRounds,signal:abort.signal,fromWorkspace}
+  const options={id:values.resume,request,maxRounds,signal:abort.signal,fromWorkspace,strict}
   try {
     if(process.env.PLY2_AUTO_PROCESS==='worker' && process.send){
       delete process.env.PLY2_AUTO_PROCESS

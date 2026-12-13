@@ -1,10 +1,31 @@
-import type {ChatMessage,ChatRound,ChatStep,ChatTrace} from '../domain/workflow.ts'
+import type {ChatActionKey,ChatMessage,ChatRound,ChatStep,ChatTrace} from '../domain/workflow.ts'
 import type {ToolCall} from '../domain/requestFlow.ts'
+import {basePack,languagePacks} from '../i18n/registry.ts'
+import type {createI18n} from '../i18n/messages.ts'
 import {cancelAsk,type AgentEvent} from '../platform/persistence'
 
-const tools:Record<string,string>={
-  get_workflow:'读取需求流程',read_task:'读取任务',write_plan:'写入方案',
-  create_tasks:'创建任务',arrange_tasks:'调整任务顺序',advance_node:'推进流程'
+const actionKeys=Object.keys(basePack.messages).filter(key=>key.startsWith('chat.action.')) as ChatActionKey[]
+const actionKeySet=new Set<string>(actionKeys)
+const historicalTitles=new Map(languagePacks.flatMap(({messages})=>
+  actionKeys.map(key=>[messages[key],key] as const)))
+
+function stepTitleKey(step:ChatStep){
+  // Older local steps persisted only their rendered title. Provider events use different IDs.
+  const key=step.titleKey??(step.id.startsWith('local-')?historicalTitles.get(step.title):undefined)
+  return key&&actionKeySet.has(key)?key:undefined
+}
+
+export function chatStepTitle(step:ChatStep,t:ReturnType<typeof createI18n>['t']){
+  const key=stepTitleKey(step)
+  return key?t(key):step.title
+}
+
+export function chatStepDetail(step:ChatStep,t:ReturnType<typeof createI18n>['t']){
+  if(stepTitleKey(step)==='chat.action.write_plan'){
+    if(step.detail===basePack.messages['chat.plan.product'])return t('chat.plan.product')
+    if(step.detail===basePack.messages['chat.plan.technical'])return t('chat.plan.technical')
+  }
+  return step.detail
 }
 
 // UI subscribers observe live output. The scheduler saves checkpoints independently of the active tab.
@@ -68,7 +89,7 @@ export class ChatRun {
         if(this.stopping)return
         if('type' in event){
           if(event.type==='session'){this.session?.(event.id);return}
-          if(structured||/^\s*(?:```(?:json)?\s*)?\{\s*"ply2"\s*:/.test(event.text))return
+          if(structured||/^\s*(?:```(?:json)?\s*)?\{\s*"(?:ply2|message|calls)"\s*:/.test(event.text))return
           this.text=event.text
         }else{
           const id=index+'-'+event.id
@@ -91,9 +112,9 @@ export class ChatRun {
       this.publish()
     }
   }
-  async perform<T>(title:string,fn:()=>Promise<T>){
+  async perform<T>(titleKey:ChatActionKey,fn:()=>Promise<T>){
     this.check()
-    const step:ChatStep={id:'local-'+this.steps.size,title,status:'running',startedAt:this.elapsed()}
+    const step:ChatStep={id:'local-'+this.steps.size,title:basePack.messages[titleKey],titleKey,status:'running',startedAt:this.elapsed()}
     this.steps.set(step.id,step)
     this.publish()
     try{
@@ -107,10 +128,13 @@ export class ChatRun {
   }
   record(call:ToolCall,status:'done'|'failed'){
     const {name,arguments:args}=call
-    const detail=name==='read_task'?'T'+args.id:name==='write_plan'?(args.document==='product'?'产品方案':'技术方案'):undefined
+    const detail=name==='read_task'?'T'+args.id:name==='write_plan'?
+      basePack.messages[args.document==='product'?'chat.plan.product':'chat.plan.technical']:undefined
     const id='local-'+this.steps.size
     const now=this.elapsed()
-    this.steps.set(id,{id,title:tools[name]??name,detail,status,startedAt:now,finishedAt:now})
+    const key='chat.action.'+name
+    const titleKey=actionKeySet.has(key)?key as ChatActionKey:undefined
+    this.steps.set(id,{id,title:titleKey?basePack.messages[titleKey]:name,titleKey,detail,status,startedAt:now,finishedAt:now})
     this.publish()
   }
   finish(outcome:ChatTrace['outcome']){

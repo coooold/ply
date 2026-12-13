@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import {send} from '../src/domain/conversation.ts'
 import {seed} from '../src/data/seed.ts'
 import {openTask,newTask,file,request,thread} from '../src/domain/workflow.ts'
+import {conversationTools} from '../src/ui/conversationTools.ts'
+import {parseFlowReply} from '../src/domain/requestFlow.ts'
 
 function setup(){
   const w=seed(),r=request('对账单归档','reports')
@@ -40,4 +42,30 @@ test('上游确认绑定预览范围，新增受影响任务时需重审',()=>{
   send(w,'确认')
   assert.equal(t.rev,1)
   assert.match(t.talk.messages.at(-1).text,/影响范围已变/)
+})
+
+test('Agent 工具绑定原任务，预览与确认分属两轮并保留当前输入框',async()=>{
+  const {w,r,t}=setup()
+  const target={request:r,task:t,channel:t.talk,title:t.name}
+  const ops={edit:fn=>{fn();return true},exclusive:async fn=>fn(),projectBusy:()=>false}
+  const execute=(active,action)=>active.execute(parseFlowReply(JSON.stringify({
+    calls:[{name:'edit_task',arguments:{action}}]
+  })).calls[0])
+  const tools=(turn={})=>conversationTools(w,target,turn,ops)
+  const other=newTask(r,'其他任务','reports',[],[file('other.js','other')])
+  openTask(w,0,other)
+  await execute(tools(),'take')
+  assert.equal(other.draft,undefined)
+  t.draft[0]='当前草稿'
+  t.talk.draft='尚未发送的输入'
+  const preview=tools()
+  await execute(preview,'release')
+  await assert.rejects(()=>execute(preview,'confirm'))
+  assert.equal(t.rev,1)
+  assert.equal(t.draft[0],'当前草稿')
+  t.talk.pending.confirmationId='preview-seen-by-user'
+  await execute(tools({text:'确认',editConfirmationId:t.talk.pending.confirmationId}),'confirm')
+  assert.equal(t.rev,2)
+  assert.equal(t.files[0].text,'当前草稿')
+  assert.equal(t.talk.draft,'尚未发送的输入')
 })

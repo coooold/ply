@@ -2,12 +2,14 @@ import {useId, useRef} from 'react'
 import {Folder, FolderPlus, Link2, Star, X} from 'lucide-react'
 import {requestScope, requestThreads, setRequestProjects} from '../domain/directories.ts'
 import type {ChatProject, Request, SoloChat} from '../domain/workflow.ts'
+import {useI18n} from '../i18n/index.ts'
 import {useApp} from './context'
 import {GitCompletion} from './GitCompletion'
 import {syncPlans} from '../application/planActions.ts'
 
 export function ProjectLinks({target}: {target: Request | SoloChat}) {
   const {w, projects, connect, edit, locked, running, loadProject, exclusive, notify} = useApp()
+  const {t} = useI18n()
   const id = useId()
   const close = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLElement>(null)
@@ -18,7 +20,7 @@ export function ProjectLinks({target}: {target: Request | SoloChat}) {
   const available = new Set(projects.map(project => project.root))
   const options = (w.projects ?? []).filter(project =>
     !project.folder && available.has(project.root) && !scope.some(item => item.root === project.root))
-  const label = '管理关联项目 ' + target.title
+  const label = t('sidebar.manageNamedProjects', {name: target.title})
 
   function save(projects: ChatProject[]) {
     if (locked || busy || gitFlow) return false
@@ -48,38 +50,40 @@ export function ProjectLinks({target}: {target: Request | SoloChat}) {
         event.currentTarget.style.setProperty('--links-top', `${anchor.top}px`)
       }}>
       <div className="row project-links-heading">
-        <h2 id={id + '-title'}>{request ? '工作空间配置' : '关联项目'}</h2>
+        <h2 id={id + '-title'}>{t(request ? 'sidebar.workspaceConfig' : 'sidebar.linkedProjects')}</h2>
         {request && <span title={request.title}>{request.title}</span>}
-        <button ref={close} type="button" className="sidebar-icon" title="关闭" aria-label="关闭" popoverTarget={id} popoverTargetAction="hide"><X aria-hidden="true"/></button>
+        <button ref={close} type="button" className="sidebar-icon" title={t('common.close')} aria-label={t('common.close')} popoverTarget={id} popoverTargetAction="hide"><X aria-hidden="true"/></button>
       </div>
-      {busy && !gitFlow && <p className="project-links-notice" role="status">正在运行，结束后可修改项目。</p>}
-      {scope.length ? <ul className="project-links-list" aria-label="已关联项目">
+      {busy && !gitFlow && <p className="project-links-notice" role="status">{t('sidebar.projectBusy')}</p>}
+      {scope.length ? <ul className="project-links-list" aria-label={t('sidebar.linkedList')}>
         {scope.map((project, index) => {
           const workspace = gitFlow?.workspaces.find(item => item.workspaceRoot === project.root)
           const active = workspace || project.root && available.has(project.root)
           const folder = w.projects?.some(item => item.root === project.root && item.folder)
+          const setPrimary = t('sidebar.setPrimary', {name: project.name})
+          const removeProject = t('sidebar.removeProject', {name: project.name})
           return <li className="row" key={project.root ?? project.name}>
           <Folder aria-hidden="true"/>
           <div className="project-links-entry" title={project.root ?? project.name}>
             <span>{project.name}</span>
             {workspace && <small title={workspace.branch}>{workspace.branch}</small>}
             {project.root && <small>{project.root}</small>}
-            {!active && <small className="amber">{project.root&&!folder?'项目待验证':'缺少 Git 项目路径'}</small>}
+            {!active && <small className="amber">{t(project.root && !folder ? 'sidebar.projectUnverified' : 'sidebar.missingGitPath')}</small>}
           </div>
-          {index === 0 && active ? <small className="project-links-primary">主项目</small> : !gitFlow && active &&
-            <button type="button" className="sidebar-icon" disabled={locked || busy} title={'设为主项目 ' + project.name} aria-label={'设为主项目 ' + project.name}
+          {index === 0 && active ? <small className="project-links-primary">{t('sidebar.primaryProject')}</small> : !gitFlow && active &&
+            <button type="button" className="sidebar-icon" disabled={locked || busy} title={setPrimary} aria-label={setPrimary}
               onClick={event => {
                 const remove = event.currentTarget.nextElementSibling
                 if (save([project, ...scope.filter(item => item !== project)]) && remove instanceof HTMLButtonElement) remove.focus()
               }}><Star aria-hidden="true"/></button>}
-          {!gitFlow && <button type="button" className="sidebar-icon" disabled={locked || busy} title={'移除 ' + project.name} aria-label={'移除 ' + project.name}
+          {!gitFlow && <button type="button" className="sidebar-icon" disabled={locked || busy} title={removeProject} aria-label={removeProject}
             onClick={() => {
               if (save(scope.filter(item => item !== project))) close.current?.focus()
             }}><X aria-hidden="true"/></button>}
         </li>})}
-      </ul> : <p className="project-links-empty">暂无关联项目</p>}
+      </ul> : <p className="project-links-empty">{t('sidebar.noLinkedProjects')}</p>}
       {gitFlow && request ? <GitCompletion request={request}/> : <div className="row project-links-actions">
-        <select aria-label="关联已有项目" value="" disabled={locked || busy || !options.length} onChange={event => {
+        <select aria-label={t('sidebar.linkExisting')} value="" disabled={locked || busy || !options.length} onChange={event => {
           const project = options.find(item => item.root === event.target.value)
           if (!project) return
           const entry = {name: project.name, root: project.root}
@@ -90,13 +94,13 @@ export function ProjectLinks({target}: {target: Request | SoloChat}) {
             save(next)
           })
         }}>
-          <option value="" disabled>{options.length ? '选择已有项目' : '暂无可关联的项目'}</option>
+          <option value="" disabled>{t(options.length ? 'sidebar.chooseProject' : 'sidebar.noAvailableProjects')}</option>
           {options.map(project => <option key={project.root} value={project.root}>{project.name} · {project.root}</option>)}
         </select>
         <button type="button" className="btn" disabled={locked || busy} onClick={() => {
           panel.current?.hidePopover()
           connect(target)
-        }}><FolderPlus aria-hidden="true"/>添加本地项目</button>
+        }}><FolderPlus aria-hidden="true"/>{t('sidebar.addLocalProject')}</button>
       </div>}
     </section>
   </>

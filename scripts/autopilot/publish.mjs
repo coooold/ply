@@ -83,10 +83,12 @@ function verifyFiles(dir,report,metadata) {
 function readme(evidence,report) {
   const {request,candidate,workspaceAfter,plan}=evidence
   const drift=workspaceAfter.drift.length
+  const automated=evidence.rounds.at(-1)?.automaticAcceptance?.ok
   return ['# Ply2 自动交付','','## 需求','',request,'','## 验收结果','',
     ...evidence.rounds.filter(r=>r.resolution).map(r=>'第 '+r.round+' 轮重新集成。'+r.resolution.description),
     `- 候选提交 \`${candidate.commit}\``,
-    `- 独立审查和验收通过，全量交付检查通过 ${report.checks.length} 项。`,
+    automated?`- 自动验收通过。独立用例和 ${report.checks.length} 项交付检查通过，未追加模型复审。`:
+      `- 独立审查和验收通过，全量交付检查通过 ${report.checks.length} 项。`,
     ...report.bundles.map(bundle=>`- [${bundle.file}](./${encodeURIComponent(bundle.file)})`),
     '- [交付验证报告](./report.json) · [SHA-256 校验清单](./SHA256SUMS)',
     '- [研发、审查和验收记录](./workflow.json) · [源码补丁](./changes.patch)',

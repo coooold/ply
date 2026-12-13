@@ -6,7 +6,7 @@ import {canFillPlans,fillPlans,parsePlan,planPrompt,requirementLink} from '../do
 import {flowOf} from '../domain/requestFlow.ts'
 import {thread,type ChatMessage,type Request} from '../domain/workflow.ts'
 import {ask,invoke} from '../platform/persistence'
-import {useApp} from './context'
+import {useApp,type Controller} from './context'
 import {ChatRun} from './ChatRun'
 import {verifyGitFlow} from '../platform/gitFlow'
 import {syncPlans} from '../application/planActions.ts'
@@ -38,7 +38,11 @@ async function linkedContent(url:string){
 }
 
 export function usePlanning(){
-  const {w,running,setRunning,edit,notify,loadProject}=useApp()
+  return planWithHost(useApp())
+}
+
+export function planWithHost({w,running,setRunning,edit,notify,loadProject}:
+  Pick<Controller,'w'|'running'|'setRunning'|'edit'|'notify'|'loadProject'>){
 
   return async (r:Request,supplement='')=>{
     const channel=r.talk
@@ -61,13 +65,13 @@ export function usePlanning(){
     })
     setRunning(prev=>[...prev,{channel,agent:channel.agent,readingLink:read,run}])
     try{
-      const content=supplement||(link?await run.perform('读取需求链接',()=>linkedContent(link.href)):r.brief!)
+      const content=supplement||(link?await run.perform('chat.action.readRequirementLink',()=>linkedContent(link.href)):r.brief!)
       run.check()
       if(r.autoDeliver&&r.paused)return
       if(r.paused||!canFillPlans(r))throw Error('需求已暂停或方案已变更。')
       if(read)setRunning(prev=>prev.map(job=>job.channel===channel?{...job,readingLink:false}:job))
       if(content.length>7000)notify('需求正文较长，本次生成使用前 7000 个字符。')
-      if(r.gitFlow)await run.perform('核对工作区分支',()=>verifyGitFlow(r))
+      if(r.gitFlow)await run.perform('chat.action.verifyBranch',()=>verifyGitFlow(r))
       if(r.autoDeliver&&r.paused)return
       const result=await run.ask(live=>ask(channel.agent,planPrompt(r,content.slice(0,7000),guidance(w,r)),channel.model,requestDirectories(r),{pstack:'initial'},live),true)
       const plan=parsePlan(result)
@@ -79,8 +83,8 @@ export function usePlanning(){
         conversation.messages.push({from:channel.agent,text:'已生成产品方案和技术方案。\n\n'+plan.goal,planning:true})
       })&&r.primaryRoot){
         try{
-          await run.perform('同步方案文档',()=>syncPlans(r,edit))
-          await run.perform('写入需求交接',()=>persistAgentHandoff(r))
+          await run.perform('chat.action.syncPlans',()=>syncPlans(r,edit))
+          await run.perform('chat.action.writeHandoff',()=>persistAgentHandoff(r))
           await loadProject(r.primaryRoot,true)
         }catch(error){fail('方案已保存在工作区，项目同步失败。'+String(error))}
       }

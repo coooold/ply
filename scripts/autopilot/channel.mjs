@@ -8,6 +8,15 @@ function prepare(folder){
   if(!existsSync(join(folder,'.gitignore'))) writeFileSync(join(folder,'.gitignore'),'*\n')
 }
 
+export function traceTool(job,type,content){
+  if(!job.root||!job.state?.id)return
+  const folder=join(job.root,'.ply2','auto',job.state.id)
+  prepare(folder)
+  appendFileSync(join(folder,'chat.jsonl'),JSON.stringify({
+    time:new Date().toISOString(),role:'harness',id:job.state.stage??job.state.id,type,content
+  })+'\n')
+}
+
 // Only publish validated stages. A partial answer or rejected plan stays in
 // its individual Chat turn. Older checkpoints can populate missing files.
 export function publishDesign(job,name,answer){
@@ -44,12 +53,20 @@ export function channel(job,cwd,dir,role,body){
     writeFileSync(join(local,file),readFileSync(join(folder,file)))
     upstream.push(project+'/'+file)
   }
+  for(const name of ['review.md','verification.md']){
+    const file=join(folder,name)
+    if(!existsSync(file))continue
+    writeFileSync(join(local,name),readFileSync(file))
+    upstream.push(project+'/'+name)
+  }
   const relative=project+'/'+id
   const chat=join(folder,'chat.jsonl')
   const record=(type,content)=>appendFileSync(chat,JSON.stringify({time:new Date().toISOString(),id,role,type,content})+'\n')
   const input=join(root,relative,'input.md')
   mkdirSync(join(root,relative),{recursive:true})
-  writeFileSync(input,['需求原文',state.request,...upstream,body].join('\n'))
+  const checks=['develop','repair'].includes(role)
+    ? ['在本轮工作副本中用 npm run verify -- quick 做类型与关联单测，说明真实执行结果。集成后由 harness 在候选上运行构建、独立用例和交付验证。']:[]
+  writeFileSync(input,['需求原文',state.request,...upstream,...checks,body].join('\n'))
   mkdirSync(join(cwd,relative),{recursive:true})
   const copy=join(cwd,relative,'input.md')
   writeFileSync(copy,readFileSync(input))

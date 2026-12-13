@@ -102,7 +102,7 @@ export function GlobalSearch(){
         requestAnimationFrame(()=>document.querySelector<HTMLElement>(selector)?.focus())
       }
       if(h.action==='newChat'){
-        w.chats.unshift({...thread(w.settings.chat),title:'新会话'})
+        w.chats.unshift({...thread(w.settings.chat),title:'新会话',untitled:true})
         w.chat=0;w.hideChats=false
       }
       if(h.chat!==undefined){w.chat=h.chat;w.panel='需求与任务';w.hideChats=false}

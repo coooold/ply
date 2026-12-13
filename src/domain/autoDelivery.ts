@@ -1,5 +1,5 @@
 import {requestThreads} from './directories.ts'
-import {matchesVersion} from './automation.ts'
+import {matchesChangeVersion} from './automation.ts'
 import type {FileChange} from '../platform/taskChanges.ts'
 import {flowOf,nodeCapability} from './requestFlow.ts'
 import {advance,done,incomplete,thread,waiting,type Request,type Task,type TaskChange} from './workflow.ts'
@@ -25,18 +25,14 @@ export function nextDeliveryNode(r:Request){
 }
 
 // Several dependent tasks may successively change one file before the delivery commit.
-export function staleDeliveryFile(r:Request,files:FileChange[],heads=new Map<string,string>()){
+export function staleDeliveryFile(r:Request,files:FileChange[],committed:ReadonlySet<string>=new Set()){
   const latest=new Map<string,{task:Task,change:TaskChange}>()
-  const commits=new Map(r.tasks.filter(done).flatMap(t=>t.changeCommits??[])
-    .sort((a,b)=>a.at.localeCompare(b.at)).map(c=>[c.root,c.hash]))
-  for(const task of r.tasks.filter(done).sort((a,b)=>(a.run?.at??'').localeCompare(b.run?.at??''))){
+  const accepted=r.tasks.filter(done)
+  for(const task of accepted.sort((a,b)=>(a.run?.at??'').localeCompare(b.run?.at??''))){
     for(const change of task.changes??[])latest.set(JSON.stringify([change.root,change.path]),{task,change})
   }
   for(const {task,change} of latest.values()){
-    const {root,path,commit}=change
-    if(commit){
-      if(heads.get(root)!==(commits.get(root)??commit)||files.some(f=>f.root===root&&f.path===path))return {task,path}
-    }else if(!matchesVersion({...task,changes:[change]},files))return {task,path}
+    if(!matchesChangeVersion(change,files,committed))return {task,path:change.path}
   }
 }
 export function prepareDeliveryNode(r:Request,id:string){

@@ -8,7 +8,7 @@ import {channel} from './channel.mjs'
 // Exercise the actual agent, not just the shell used to launch the CLI.
 export async function probeAgent(root){
   const id=randomUUID().replaceAll('-','').slice(0,10)
-  const request='通过项目交接文件验证分栏需求的原生命令执行'
+  const request='通过项目交接文件验证 Agent 原生命令执行、失败退出码和写入回执'
   const job={root,state:{id,request}}
   const parent=join(root,'.cache','agent-probes')
   mkdirSync(parent,{recursive:true})

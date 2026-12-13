@@ -23,8 +23,8 @@ button:disabled{opacity:.58}
 .prefActions button{min-width:65px}
 .settingsBody{display:grid;grid-template-columns:164px minmax(0,1fr);height:min(488px,100vh - 155px)}
 .prefMenu{background:#1e2025;padding:10px 7px;border-right:1px solid var(--line)}
-.prefMenu button{padding:7px 12px;gap:9px;margin-bottom:2px}
-.prefMenu svg{width:16px;height:16px}
+.prefMenu button{padding:7px 12px;gap:9px;margin-bottom:2px;text-align:left}
+.prefMenu svg{width:16px;height:16px;flex:none}
 .prefActions small{overflow-wrap:anywhere;min-width:0}
 .prefActions button{flex:none}
 .prefPage{padding:17px 24px 14px;overflow:auto}

@@ -3,10 +3,13 @@ import {projectsBusy, requestThreads} from '../domain/directories.ts'
 import {removeRequirement} from '../domain/requirements.ts'
 import type {Request} from '../domain/workflow.ts'
 import {flush, invoke} from '../platform/persistence'
+import {useI18n} from '../i18n/index.ts'
 import {useApp} from './context'
 
 export function DeleteRequirement({request, close}: {request: Request, close: () => void}) {
   const {w, running, exclusive, locked, edit, forgetProjects, loadProject, notify} = useApp()
+  const {t} = useI18n()
+  const title = t('sidebar.deleteRequirement')
   const ref = useRef<HTMLDialogElement>(null)
   const [error, setError] = useState('')
   useLayoutEffect(() => {
@@ -22,7 +25,7 @@ export function DeleteRequirement({request, close}: {request: Request, close: ()
       const flow = request.gitFlow
       if (flow?.mode === 'branch' && projectsBusy(w, running.filter(job => !channels.has(job.channel)),
         flow.workspaces.map(ws => ws.projectRoot))) {
-        throw Error('其他会话正在使用该项目，请在运行结束后重试。')
+        throw Error(t('sidebar.deleteProjectBusy'))
       }
       const runs = running.flatMap(job => channels.has(job.channel) && job.run ? [job.run] : [])
       await Promise.all(runs.map(run => run.stop()))
@@ -47,13 +50,13 @@ export function DeleteRequirement({request, close}: {request: Request, close: ()
 
   return <dialog ref={ref} className="delete-requirement" aria-labelledby="delete-title" aria-describedby="delete-warning"
     onCancel={event => locked ? event.preventDefault() : close()}>
-    <strong id="delete-title">删除需求</strong>
-    <p>确定删除「{request.title}」吗？</p>
-    <p className="amber" id="delete-warning">将清除该需求的所有 Ply2 会话、专属 Worktree 和本地分支，包括 Worktree 中未提交的修改。此操作无法撤销。</p>
+    <strong id="delete-title">{title}</strong>
+    <p>{t('sidebar.confirmDelete', {name: request.title})}</p>
+    <p className="amber" id="delete-warning">{t('sidebar.deleteRequirementWarning')}</p>
     {error && <p role="alert">{error}</p>}
     <div className="row bottom">
-      <button className="btn" disabled={locked} onClick={close}>取消</button>
-      <button className="primary" disabled={locked} onClick={confirm}>{locked ? '正在删除…' : '删除需求'}</button>
+      <button className="btn" disabled={locked} onClick={close}>{t('common.cancel')}</button>
+      <button className="primary" disabled={locked} onClick={confirm}>{locked ? t('sidebar.deleting') : title}</button>
     </div>
   </dialog>
 }

@@ -40,6 +40,10 @@ test('暂停期间收到通过记录，恢复后先核对版本，审查、测�
   r.paused=false
   assert.equal(readyTurns(w,[])[0].channel.queue.shift().quality.kind,'验收')
   assert.equal(matchesVersion(t,[{...t.changes[0],head:'external'}]),false)
+  const change=Object.assign(t.changes[0],{baseVersion:'100644:base',afterVersion:'100644:edit:edit'})
+  const unchanged={...change,head:'partial-commit',beforeVersion:change.baseVersion}
+  assert.equal(matchesVersion(t,[unchanged]),true,'a commit of another path preserves this review')
+  assert.equal(matchesVersion(t,[{...unchanged,beforeVersion:'100644:different'}]),false)
   for(const override of [{draft:[]},{talk:{...t.talk,pending:{}}},{changesError:'分支已变化'},{qualityLog:[]},
     {run:{...t.run,rev:0}},{test:0},{review:0},{evidence:''}]){
     assert.equal(acceptVerifiedTask(r,{...t,...override}),false)

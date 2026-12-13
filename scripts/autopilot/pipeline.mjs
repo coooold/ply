@@ -2,16 +2,27 @@ import {existsSync,readFileSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {publish} from './publish.mjs'
-import {command,install,openJob} from './job.mjs'
+import {command,openJob} from './job.mjs'
+import {executionEnv,withDependencies} from './runtime.mjs'
+import {completeAcceptance,pendingScopeDisputes,reviewContext,writeReview} from './review.mjs'
+import {createHash} from 'node:crypto'
+import {traceTool} from './channel.mjs'
 import {baseCopy,team,clean,parallel} from './team.mjs'
 import {fork} from './git.mjs'
 import {validateRelease} from './release.mjs'
 import {accepted} from './protocol.mjs'
 
+function driverFor(job){
+  const base=job.state.done.snapshot.cwd
+  return join(base,'scripts/verify.mjs')
+}
+
 async function proofRun(job,cwd,path){
-  const build=await command(job,cwd,'build',['scripts/build.mjs'])
+  const driver=driverFor(job)
+  const build=await command(job,cwd,'build',existsSync(join(job.state.done.snapshot.cwd,'scripts/autopilot/runtime.mjs'))?[driver,'build']:['scripts/build.mjs'],
+    {env:executionEnv(job)})
   if(!build.ok) return {...build,phase:'build'}
-  const result=await command(job,cwd,'proof',['--experimental-strip-types','--test',path])
+  const result=await command(job,cwd,'proof',['--experimental-strip-types','--test',path],{env:executionEnv(job)})
   if(result.ok && !/(?:ℹ pass |# pass )[1-9]/.test(result.output)){
     result.ok=false
     result.output+='\n没有通过的独立测试'
@@ -24,26 +35,38 @@ export const checks={
     const cwd=job.temp('before')
     fork(base.cwd,cwd)
     writeFileSync(join(cwd,proof.path),proof.code)
-    await install(job,cwd)
-    return proofRun(job,cwd,proof.path)
+    return withDependencies(job,cwd,()=>proofRun(job,cwd,proof.path))
   },
-  async verify(job,candidate){
+  async verify(job,candidate,previous){
     const {cwd,test}=candidate
-    await install(job,cwd)
-    const proof=await proofRun(job,cwd,test)
-    const failedProof=!proof.ok && proof.phase==='test' && test.endsWith('.test.mjs')
-    // Old snapshots may predate separate failure reporting. This diagnostic
-    // never qualifies a candidate for delivery, which uses the baseline driver.
-    const driver=failedProof?join(import.meta.dirname,'../verify.mjs'):join(job.state.done.snapshot.cwd,'scripts/verify.mjs')
-    const check=await command(job,cwd,'check',[driver,'check'],{env:{PLY2_AUTO_FAILED_PROOF:failedProof?test:''}})
-    return {proof,check,ok:proof.ok&&check.ok}
+    return withDependencies(job,cwd,async()=>{
+      const proof=await proofRun(job,cwd,test)
+      // The delivery driver already runs types and the repository suite.
+      if(job.state.strict===false)return {proof,scope:['独立用例'],ok:proof.ok}
+      const failedProof=!proof.ok && proof.phase==='test' && test.endsWith('.test.mjs')
+      // Old snapshots may predate separate failure reporting. This diagnostic
+      // never qualifies a candidate for delivery, which uses the baseline driver.
+      const driver=failedProof?join(import.meta.dirname,'../verify.mjs'):driverFor(job)
+      const args=previous?['changed','--base',previous.commit]:['check']
+      const check=await command(job,cwd,'check',[driver,...args],{env:{...executionEnv(job),PLY2_AUTO_FAILED_PROOF:failedProof?test:''}})
+      return {proof,check,scope:args,ok:proof.ok&&check.ok}
+    })
   },
   async deliver(job,candidate){
     const driver=join(job.state.done.snapshot.cwd,'scripts/verify.mjs')
-    const result=await command(job,candidate.cwd,'deliver',[driver,'deliver',
-      ...(process.platform==='win32'?['--windows-smoke']:[])])
+    const result=await withDependencies(job,candidate.cwd,()=>command(job,candidate.cwd,'deliver',[driver,'deliver',
+      ...(process.platform==='win32'?['--windows-smoke']:[])],{env:executionEnv(job)}))
     if(result.ok){
-      try{validateRelease(candidate.cwd,result.runId,candidate.commit)}
+      try{
+        const report=validateRelease(candidate.cwd,result.runId,candidate.commit)
+        const runDir=join(candidate.cwd,'.cache','runs',result.runId)
+        return {...result,evidence:{
+          report:join(runDir,'report.json'),
+          windowsSmoke:report.platform==='win32'?join(runDir,'windows-smoke','output.log'):undefined,
+          artifacts:join(candidate.cwd,'artifacts',result.runId),
+          bundles:report.bundles
+        }}
+      }
       catch(error){return {...result,ok:false,output:'交付验证未通过 '+error.message}}
     }
     return result
@@ -93,7 +116,7 @@ async function resolvedInputs(job,base,step,record){
   return [test,merged]
 }
 
-export async function workflow(job,{invoke,run=checks,finish=publish,maxRounds=5,fromWorkspace}={}){
+export async function workflow(job,{invoke,run=checks,finish=publish,maxRounds=5,fromWorkspace,strict=true}={}){
   const {state,stage,save}=job
   if(state.status==='delivered'&&!fromWorkspace) return state.output
   if(fromWorkspace){
@@ -107,12 +130,14 @@ export async function workflow(job,{invoke,run=checks,finish=publish,maxRounds=5
     job.event('重新集成',fromWorkspace)
   }
   const agents=team(job,invoke)
+  state.strict=strict
   state.status='running'
   delete state.error
   save()
   const base=await stage('snapshot',()=>baseCopy(job))
   clean(base)
   const plan=(await agents.plan(base)).result
+  if(!state.rounds.length)writeReview(job,plan,0)
   let previous=base,feedback,proof
   if(state.planStart && state.planStart>(state.resolution?.round??0)){
     const prior=state.rounds.slice(0,state.planStart-1).findLast(r=>r.independentTest && state.done['r'+r.round+'-candidate'])
@@ -156,48 +181,100 @@ export async function workflow(job,{invoke,run=checks,finish=publish,maxRounds=5
     clean(candidate)
     Object.assign(record,{commit:candidate.commit,sha256:candidate.sha256,development:code.changesByAgent,
       independentTest:{path:proof.result.path,dir:proof.dir}})
+    const prior=state.rounds[n-2]
+    const reviewScope=reviewContext(state,n)
+    // A failed check must be rerun. Only compare to the preceding green
+    // candidate, never skip the edits of an intervening failed attempt.
+    const incremental=prior?.verified?.ok && prior?.commit===reviewScope.previousCommit &&
+      !resolving && prior.delivery?.ok!==false && state.planStart!==n && prior.commit
+    record.proofKey=createHash('sha256').update(JSON.stringify([base.sha256,proof.result.path,
+      proof.result.code,process.platform,process.arch,process.version])).digest('hex')
+    const reuse=prior?.baseline && !prior.baselineIssue && prior.proofKey===record.proofKey && state.planStart!==n
+    if(reuse&&!record.baseline)traceTool(job,'reuse',{name:'baseline',round:n,from:prior.baseline.reusedFrom??prior.round})
     const [baseline,verified]=await parallel([
-      rewrite?step('before',()=>run.before(job,base,proof.result)):state.rounds[n-2].baseline,
-      step('verification',()=>run.verify(job,candidate))
+      reuse?{...prior.baseline,reusedFrom:prior.baseline.reusedFrom??prior.round}:step('before',()=>run.before(job,base,proof.result)),
+      step('verification',()=>run.verify(job,candidate,incremental?prior:undefined))
     ])
     Object.assign(record,{baseline,verified})
     const issue=baselineIssue(plan,baseline)
-    const initialProof=history.find(r=>r.originalProof)?.originalProof
-    const info={baseline,verified,baselineIssue:issue,resolution:state.resolution,originalProof:record.originalProof,
-      previousProof:record.previousProof??history.findLast(r=>r.previousProof)?.previousProof,
-      initialProof:initialProof!==record.originalProof?initialProof:undefined}
+    const readyForReleaseCheck=!issue&&verified.ok&&verified.proof.ok&&(verified.check?.ok??!strict)
     record.baselineIssue=issue
-    const review=await step('review',()=>agents.evaluate('review',base,candidate,plan,info))
-    record.review=review
-    if(!issue && verified.ok && verified.proof.ok && verified.check.ok && accepted(review.result,plan)){
-      const acceptance=await step('accept',()=>agents.evaluate('accept',base,candidate,plan,info))
-      record.acceptance=acceptance
-      if(accepted(acceptance.result,plan)){
-        clean(candidate)
-        const result=await step('deliver',()=>run.deliver(job,candidate))
-        record.delivery=result
-        if(result.ok){
-          clean(candidate)
-          save()
-          state.stage=tag+'integrate'
-          save()
-          state.output=await finish(job,base,candidate,result)
-          state.status='delivered'
-          save()
-          return state.output
+    record.reviewMode??=strict?reviewScope.mode:'自动验收'
+    verificationFile(job)
+    // Review and acceptance can require evidence from the candidate package.
+    // Keep it in the isolated checkout until both decisions pass.
+    const delivery=record.failed?record.delivery:
+      readyForReleaseCheck?await step('deliver',()=>run.deliver(job,candidate)):undefined
+    record.delivery=delivery
+    verificationFile(job)
+    let decision
+    if(record.reviewMode==='自动验收'){
+      // The release driver runs the complete suite and verifies the bundle.
+      // Keep the result separate from a model review, including on resume.
+      const result=await step('automatic-acceptance',()=>{
+        const ok=Boolean(readyForReleaseCheck&&delivery?.ok)
+        const reason=issue||[verified.proof,verified.check,delivery].find(result=>result&&!result.ok)?.log
+        const outcome={ok,commit:candidate.commit,runId:delivery?.runId,reason}
+        traceTool(job,'automatic-acceptance',outcome)
+        return outcome
+      })
+      record.automaticAcceptance=result
+      decision={verdict:result.ok?'pass':'repair',findings:result.ok?[]:[result.reason||'交付检查失败']}
+      verificationFile(job)
+    }else{
+      const initialProof=history.find(r=>r.originalProof)?.originalProof
+      const info={baseline,verified,delivery,baselineIssue:issue,resolution:state.resolution,originalProof:record.originalProof,
+        chatLog:join(job.root,'.ply2','auto',state.id,'chat.jsonl'),
+        previousProof:record.previousProof??history.findLast(r=>r.previousProof)?.previousProof,
+        initialProof:initialProof!==record.originalProof?initialProof:undefined}
+      const review=await step('review',()=>agents.evaluate('review',base,candidate,plan,{...info,review:reviewScope}))
+      record.review=review
+      const readyForAcceptance=delivery?.ok&&accepted(review.result,plan)
+      if(readyForAcceptance){
+        const scopeDisputes=pendingScopeDisputes(state,n)
+        const scopeHandoff=scopeDisputes.length?createHash('sha256')
+          .update(JSON.stringify([candidate.commit,scopeDisputes])).digest('hex'):undefined
+        const cached=state.done[tag+'accept']
+        if(cached&&cached.scopeHandoff!==scopeHandoff){
+          // The old reply remains in Chat. Reopen only the decision whose input changed.
+          delete state.done[tag+'accept']
+          delete record.acceptance
         }
+        writeReview(job,plan,n)
+        verificationFile(job)
+        const acceptance=await step('accept',async()=>{
+          traceTool(job,'accept.handoff',{runner:import.meta.url,commit:candidate.commit,
+            disputes:scopeDisputes.map(issue=>issue.id)})
+          return {...await agents.evaluate('accept',base,candidate,plan,{...info,scopeDisputes}),scopeHandoff}
+        })
+        record.acceptance={...acceptance,result:completeAcceptance(acceptance.result,scopeDisputes)}
+        writeReview(job,plan,n)
+        verificationFile(job)
+      }else{
+        verificationFile(job)
       }
+      decision=record.acceptance?.result??review.result
+    }
+    if(delivery?.ok&&(record.automaticAcceptance?.ok||
+        (record.acceptance&&accepted(record.review.result,plan)&&accepted(record.acceptance.result,plan)))){
+      clean(candidate)
+      state.stage=tag+'integrate'
+      save()
+      state.output=await finish(job,base,candidate,delivery)
+      state.status='delivered'
+      save()
+      return state.output
     }
     record.failed=true
     save()
-    feedback={verified,review:review.result,acceptance:record.acceptance?.result,delivery:record.delivery}
-    const decision=record.acceptance?.result??review.result
+    feedback={verified,review:record.review?.result,acceptance:record.acceptance?.result,delivery:record.delivery,
+      reviewTracking:record.automaticAcceptance?undefined:writeReview(job,plan,n)}
     const invalidTest=decision.verdict==='invalid-test'
     // Older reviews only identified mixed test and implementation issues by path.
     const testIssue=decision.testIssue??(!verified.proof.ok
       ? decision.findings.filter(f=>f.includes(candidate.test)).join('\n') : '')
     const testOnly=invalidTest && (decision.testIssue===undefined || (testIssue.trim()&&!decision.findings.length))
-    if(testOnly && verified.proof.phase==='test' && verified.check.ok)
+    if(testOnly && verified.proof.phase==='test' && verified.check?.ok)
       feedback.testOnly=true
     if(invalidTest||testIssue.trim()||issue)
       feedback.testProblem={issue:issue||testIssue,verdict:decision,lastTest:proof.result,baseline,verified}
@@ -205,6 +282,35 @@ export async function workflow(job,{invoke,run=checks,finish=publish,maxRounds=5
     previous=candidate
   }
   throw Error('连续 '+maxRounds+' 轮未通过，已保存逐轮运行证据')
+}
+
+function verificationFile(job){
+  if(!job.root||!job.state.id)return
+  const lines=['# 验证记录','']
+  for(const r of job.state.rounds){
+    if(!r.verified){
+      if(r.commit && job.state.rounds.some(next=>next.resolution?.sourceRound===r.round))
+        lines.push('## 第 '+r.round+' 轮 · '+r.commit,'','候选已重新集成，验证结论见后续轮次。','')
+      continue
+    }
+    const duration=key=>job.state.elapsedMs?.['r'+r.round+'-'+key]
+    const stages=[['开发','develop'],['验证','verification'],['候选打包','deliver'],['审查','review'],['验收','accept']]
+    const timings=stages.filter(([,key])=>duration(key)!=null)
+      .map(([name,key])=>name+' '+(duration(key)/1000).toFixed(1)+' 秒')
+    lines.push('## 第 '+r.round+' 轮 · '+r.commit,'',timings.join(' · '),'',
+      '验证范围 '+(r.verified.scope?.join(' ')??'check')+' · 审查模式 '+(r.reviewMode??'待审查'))
+    if(r.baseline?.reusedFrom)lines.push('基线复用第 '+r.baseline.reusedFrom+' 轮')
+    if(r.automaticAcceptance)lines.push('自动验收 '+(r.automaticAcceptance.ok?'通过':'未通过')+' · 未追加模型复审')
+    if(r.review)lines.push('审查 '+r.review.result.verdict)
+    if(r.acceptance)lines.push('验收 '+r.acceptance.result.verdict)
+    lines.push(r.baselineIssue||'基线符合预期')
+    for(const [name,result] of [['原版',r.baseline],['独立用例',r.verified.proof],['候选检查',r.verified.check],['发布验证',r.delivery]]){
+      if(result)lines.push('- '+name+' · '+(result.ok?'通过':'未通过')+
+        (result.hits?.length?' · 复用 '+result.hits.join('、'):'')+' '+(result.log??''))
+    }
+    lines.push('')
+  }
+  writeFileSync(join(job.root,'.ply2','auto',job.state.id,'verification.md'),lines.join('\n'))
 }
 
 export async function execute(root,options){

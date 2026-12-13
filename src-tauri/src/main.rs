@@ -543,6 +543,7 @@ fn main() {
             workflow::auto_merge_git_flow,
             checkpoints::restore_task_checkpoint,
             workflow::snapshot_task_changes,
+            workflow::verify_committed_task_paths,
             workflow::commit_task_changes,
             workflow::run_auto_tests,
             ask,

@@ -1,3 +1,4 @@
+import {LocalizedError} from '../i18n/messages.ts'
 import {explorerPath} from './explorer.ts'
 import {requestScope} from './directories.ts'
 import {label,take,type Request,type DocumentPath,type Task,type Workspace,type WorkspaceDocument} from './workflow.ts'
@@ -14,12 +15,11 @@ export function documentIndex(task:Task,path:DocumentPath,r?:Request){
   return task.files.findIndex((_,i)=>sameDocument(taskPath(task,i,r),path))
 }
 
-export function checkWriter(w:Workspace,t:Task){
-  const r=w.requests[w.active]
+export function checkWriter(w:Workspace,t:Task,r=w.requests[w.active]){
   const root=t.root??t.copyFrom
   const owner=(root?w.requests.flatMap(x=>x.tasks):r.tasks).find(other=>
     other!==t&&other.draft&&(root?root===(other.root??other.copyFrom):!other.root&&!other.copyFrom&&other.project===t.project))
-  if(owner)throw Error('同一项目已有人工写入方，请先交还 '+label(owner)+'。')
+  if(owner)throw new LocalizedError('chat.tool.writerExists', {task:label(owner)})
 }
 
 export function editDocument(w:Workspace,t:Task,doc:WorkspaceDocument){

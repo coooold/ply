@@ -1,5 +1,7 @@
 import type {Thread} from './workflow.ts'
 import {planFiles} from './planFiles.ts'
+import type {createI18n} from '../i18n/messages.ts'
+import type {MessageKey} from '../i18n/registry.ts'
 
 export type FlowNode = {
   id:string
@@ -38,6 +40,20 @@ export const defaultFlow:FlowDefinition = {
     {id:'archive',title:'需求归档',
       instruction:'核对任务验收、代码评审和测试结果，汇总方案、交付版本和验证记录。有未完成事项时说明缺口，满足条件后将归档记录写入推进摘要。'}
   ]
+}
+
+const nodeTitles=new Map<string,MessageKey>([
+  ['product','chat.node.product'],
+  ['technical','chat.node.technical'],
+  ['plan','chat.node.plan'],
+  ['review','chat.node.review'],
+  ['archive','chat.node.archive']
+])
+
+export function nodeTitle(definition:FlowDefinition,node:FlowNode,translate:ReturnType<typeof createI18n>['t']){
+  const key=nodeTitles.get(node.id)
+  const original=defaultFlow.nodes.find(item=>item.id===node.id)
+  return key&&definition.id===defaultFlow.id&&node.title===original?.title?translate(key):node.title
 }
 
 export function upgradePlanningDefinition(definition:FlowDefinition):FlowDefinition{

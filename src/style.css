@@ -70,26 +70,10 @@ fieldset{margin:10px 0 17px;padding:10px;border:1px solid #404650;border-radius:
 legend{color:#dfe4ed;font-weight:500}
 .option{display:flex;gap:6px;align-items:center;cursor:pointer;padding:5px 0}
 input{accent-color:var(--blue)}
-.compose{position:relative;container-type:inline-size;margin:10px 12px 14px;border-radius:15px;border:1px solid #414751;background:#2a2d34;padding:10px}
+.compose{margin:10px 12px 14px;border-radius:15px;border:1px solid #414751;background:#2a2d34;padding:10px}
 .compose:focus-within{border-color:#637c9f}
 .compose textarea{display:block;outline:none;width:100%;line-height:21px;min-height:42px;max-height:145px;resize:none}
 .compose .row{margin-top:7px;gap:6px}
-.compose select{padding:2px 5px;font-size:11px;max-width:100%;height:25px}
-.agent-options{flex:none;max-width:62%;min-width:0}
-.agent-toggle{max-width:100%;height:27px;padding:2px 5px;gap:4px;font-size:11px}
-.agent-toggle[aria-expanded=true]{background:#373b45}
-.agent-toggle svg{width:12px;height:12px}
-.agent-toggle[aria-expanded=true] svg:last-child{transform:rotate(180deg)}
-.agent-model{overflow:hidden;text-overflow:ellipsis}
-.agent-effort{color:#b1b8c5}
-@container (max-width:330px){.agent-effort{display:none}}
-.agent-settings{position:absolute;z-index:2;bottom:calc(100% + 5px);left:0;width:min(238px,100%);margin:0;padding:8px;border:1px solid #454952;border-radius:7px;background:var(--panel);box-shadow:0 8px 20px #0006}
-.agent-settings label:not(.agent-fast){display:grid;grid-template-columns:60px minmax(0,1fr);align-items:center;margin:0 2px 6px}
-.agent-settings select{text-overflow:ellipsis}
-.agent-settings .agent-fast{height:27px;padding:0 2px;border:0;gap:8px;cursor:pointer}
-.agent-fast small{margin-left:auto}
-.agent-settings .agent-fast:has(:disabled),.agent-fast input:disabled{cursor:default}
-.agent-fast input:disabled{opacity:.5}
 .agent-status{display:block;margin-top:5px}
 .send{width:27px;height:27px;border-radius:50%;background:#e4eaf3;color:#1d222c}
 .send:disabled{background:#414752;color:#9ba2b0}

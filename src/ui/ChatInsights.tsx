@@ -1,90 +1,85 @@
-import {useSyncExternalStore} from 'react'
-import {attachmentLabel} from '../domain/chatAttachments.ts'
+import {useState,useSyncExternalStore} from 'react'
 import type {Agent,ChatContextReference,ChatRound,ChatUsage,Thread} from '../domain/workflow.ts'
+import {useI18n,type I18n} from '../i18n/index.ts'
 import type {ChatRun} from './ChatRun'
-import {useApp} from './context'
 
 const idle=()=>()=>{}
 const zero=()=>0
-const formatInteger=new Intl.NumberFormat('zh-CN')
-const formatCost=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumSignificantDigits:5})
-const dateTime=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
+export function useRun(run?:ChatRun){
+  const snapshot=run?.snapshot??zero
+  useSyncExternalStore(run?.subscribe??idle,snapshot,snapshot)
+}
 
-export function elapsed(ms:number){
+export function elapsed(ms:number,t:I18n['t']){
   const s=Math.max(0,ms)/1000
-  if(s<1)return Math.round(s*1000)+' 毫秒'
-  if(s<60)return Math.floor(s)+' 秒'
-  return Math.floor(s/60)+' 分 '+Math.floor(s%60)+' 秒'
+  if(s<1)return t('chat.durationMilliseconds',{count:Math.round(s*1000)})
+  if(s<60)return t('chat.durationSeconds',{count:Math.floor(s)})
+  return t('chat.durationMinutes',{minutes:Math.floor(s/60),seconds:Math.floor(s%60)})
 }
 
 const fields=[
-  ['inputTokens','输入'],['outputTokens','输出'],['cacheReadTokens','缓存读取'],['cacheWriteTokens','缓存写入'],
-  ['reasoningTokens','推理'],['costUsd','报告费用']
-] as const satisfies readonly [keyof ChatUsage,string][]
+  'inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens','reasoningTokens','costUsd'
+] as const satisfies readonly (keyof ChatUsage)[]
 
 export function Usage({rounds}:{rounds:readonly ChatRound[]}){
-  const details=fields.flatMap(([field,name])=>{
+  const {t,formatNumber}=useI18n()
+  const details=fields.flatMap(field=>{
     const values=rounds.flatMap(round=>{
       const value=round.usage?.[field]
       return value===undefined?[]:[value]
     })
     if(!values.length)return []
-    const sum=values.reduce((a,b)=>a+b)
-    const value=field==='costUsd'?formatCost.format(sum):formatInteger.format(sum)+' tokens'
-    const coverage=values.length<rounds.length?' · '+values.length+'/'+rounds.length+' 轮':''
-    return [<span key={field}>{name} {value}{coverage}</span>]
+    const sum=values.reduce((a,b)=>a+b,0)
+    const value=field==='costUsd'?formatNumber(sum,{style:'currency',currency:'USD',maximumSignificantDigits:5}):
+      t('chat.tokens',{count:sum})
+    const coverage=values.length<rounds.length?' · '+t('chat.roundCoverage',{recorded:values.length,total:rounds.length}):''
+    return [<span key={field}>{t(`chat.usage.${field}`)} {value}{coverage}</span>]
   })
-  return details.length?<div className="chat-usage">{details}</div>:<small className="dim">暂无 CLI 用量记录</small>
+  return details.length?<div className="chat-usage">{details}</div>:<small className="dim">{t('chat.noUsage')}</small>
 }
 
+const referenceKinds={
+  方案:'plan',上游成果:'upstream',项目知识:'project',接口约定:'contract'
+} as const
 export function References({items}:{items:readonly ChatContextReference[]}){
+  const {t}=useI18n()
   return <ul className="chat-reference-list">{items.map(item=><li key={JSON.stringify(item)}>
-    <small>{item.kind}</small> {item.label}{item.version!==undefined&&' · v'+item.version}
+    <small>{t(`chat.reference.${referenceKinds[item.kind]}`)}</small> {item.label}{item.version!==undefined&&' · v'+item.version}
     {item.path&&<code title={item.path}>{item.path}</code>}
   </li>)}</ul>
 }
 
-const status={done:'已完成',failed:'失败',stopped:'已停止'}
-export function ChatInsights({channel,run,references}:{channel:Thread,run?:ChatRun,references:ChatContextReference[]}){
-  const {setHistoryJump}=useApp()
-  useSyncExternalStore(run?.subscribe??idle,run?.snapshot??zero)
-  const executions=channel.messages.flatMap((message,index)=>message.trace?[{message,index,trace:message.trace}]:[])
+function ConversationUsage({channel,run}:{channel:Thread,run?:ChatRun}){
+  const {t}=useI18n()
+  useRun(run)
   const usage=new Map<Agent,ChatRound[]>()
-  for(const {trace} of executions){
+  for(const {trace} of channel.messages){
+    if(!trace?.rounds?.length)continue
     const rounds=usage.get(trace.agent)??[]
-    rounds.push(...trace.rounds??[])
+    rounds.push(...trace.rounds)
     usage.set(trace.agent,rounds)
   }
-  if(run&&!run.question.trace)usage.set(run.agent,[...usage.get(run.agent)??[],...run.rounds])
-  const attachments=(run?run.question.attachments:channel.attachments)??[]
-  const context=run?.question.context??references
-  return <div className="chat-insights-body">
-    <section aria-label="当前上下文">
-      <b>当前上下文</b>
-      {attachments.length>0&&<ul className="chat-reference-list">{attachments.map(item=><li key={item.id}>
-        <small>{item.kind==='image'?'图片':item.kind==='selection'?'选区':'文件'}</small> {attachmentLabel(item)}
-      </li>)}</ul>}
-      {context.length>0&&<References items={context}/>}
-      {!attachments.length&&!context.length&&<p className="dim">暂无会话引用。</p>}
-    </section>
-    <section aria-label="会话资源用量">
-      <b>会话资源用量</b>
-      {usage.size?[...usage].map(([agent,rounds])=><div key={agent} className="chat-agent-usage">
-        <small>{agent}</small><Usage rounds={rounds}/>
-      </div>):<p className="dim">暂无 CLI 用量记录</p>}
-    </section>
-    <section aria-label="执行时间线">
-      <b>执行时间线</b>
-      {!executions.length&&!run&&<p className="dim">暂无执行记录</p>}
-      {run&&!run.question.trace&&<button className="chat-execution" type="button"
-        onClick={()=>setHistoryJump({channel,message:channel.messages.indexOf(run.question)})}>
-        <span>{run.question.text||'附加上下文'}</span><small>{run.agent} · 运行中</small>
-      </button>}
-      {executions.reverse().map(({message,index,trace})=><button className="chat-execution" type="button" key={index}
-        onClick={()=>setHistoryJump({channel,message:index})}>
-        <span>{message.text||'附加上下文'}</span>
-        <small>{[trace.startedAt&&dateTime.format(trace.startedAt),trace.agent,status[trace.outcome],elapsed(trace.duration)].filter(Boolean).join(' · ')}</small>
-      </button>)}
-    </section>
-  </div>
+  if(run&&!run.question.trace&&run.rounds.length)
+    usage.set(run.agent,[...usage.get(run.agent)??[],...run.rounds])
+  if(!usage.size)return null
+  return <section aria-label={t('chat.sessionUsage')}>
+    <small>{t('chat.sessionUsage')}</small>
+    {[...usage].map(([agent,rounds])=><div key={agent} className="chat-agent-usage">
+      <small>{agent}</small><Usage rounds={rounds}/>
+    </div>)}
+  </section>
+}
+
+export function ChatInsights({channel,run,references,onInspect}:{channel:Thread,run?:ChatRun,references:ChatContextReference[],onInspect:()=>void}){
+  const {t}=useI18n()
+  const [open,setOpen]=useState(false)
+  if(!run&&!references.length&&!channel.messages.some(message=>message.trace?.rounds?.length))return null
+  return <details className="chat-insights" onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary onClick={onInspect}>{t('chat.details')}</summary>
+    {references.length>0&&<section aria-label={t('chat.currentContext')}>
+      <small>{t('chat.currentContext')}</small>
+      <References items={references}/>
+    </section>}
+    {open&&<ConversationUsage channel={channel} run={run}/>}
+  </details>
 }

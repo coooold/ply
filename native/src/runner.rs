@@ -11,23 +11,82 @@ use std::{
 
 #[derive(Serialize, Debug)]
 pub struct Report {
+    pub runner: String,
     pub passed: bool,
     pub output: String,
+    pub unavailable: bool,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum Diagnostic {
+    NoProjects,
+    MissingSuite {
+        heading: String,
+    },
+    MissingCargoManifest {
+        heading: String,
+    },
+    NoPassingCases {
+        heading: String,
+    },
+    OutputClipped {
+        heading: String,
+    },
+    PackageRead {
+        heading: String,
+        detail: String,
+    },
+    PackageParse {
+        heading: String,
+        detail: String,
+    },
+    Runner {
+        heading: String,
+        error: ExecutionError,
+    },
 }
 
 pub(crate) struct Execution {
     pub status: ExitStatus,
     pub stdout: String,
     stderr: String,
+    stdout_clipped: bool,
+    stderr_clipped: bool,
 }
 
 impl Execution {
-    pub fn output(&self) -> String {
+    pub fn command_output(&self) -> String {
         format!("{}\n{}\n{}", self.status, self.stdout, self.stderr)
+    }
+
+    pub fn diagnostics(&self, heading: &str, no_passing_cases: bool) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        if self.status.success() && no_passing_cases {
+            diagnostics.push(Diagnostic::NoPassingCases {
+                heading: heading.into(),
+            });
+        }
+        if self.stdout_clipped || self.stderr_clipped {
+            diagnostics.push(Diagnostic::OutputClipped {
+                heading: heading.into(),
+            });
+        }
+        diagnostics
     }
 }
 
-fn capture(mut reader: impl Read + Send + 'static) -> mpsc::Receiver<String> {
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum ExecutionError {
+    Start { program: String, detail: String },
+    Wait { detail: String },
+    Timeout,
+    OutputTimeout,
+}
+
+fn capture(mut reader: impl Read + Send + 'static) -> mpsc::Receiver<(String, bool)> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut data = Vec::new();
@@ -43,24 +102,41 @@ fn capture(mut reader: impl Read + Send + 'static) -> mpsc::Receiver<String> {
                 clipped = true;
             }
         }
-        let prefix = if clipped {
-            "…已截取最后 32 KiB\n"
-        } else {
-            ""
-        };
-        let _ = tx.send(format!("{prefix}{}", String::from_utf8_lossy(&data)));
+        let _ = tx.send((String::from_utf8_lossy(&data).into_owned(), clipped));
     });
     rx
 }
 
 pub fn run(root: &Path, runner: &str) -> Result<Report, String> {
+    let heading = format!("{} · {runner}", root.display());
+    let mut report = Report {
+        runner: runner.into(),
+        passed: false,
+        output: String::new(),
+        unavailable: false,
+        diagnostics: Vec::new(),
+    };
     let (program, args): (&str, &[&str]) = match runner {
         "node" => ("node", &["--test", "--test-reporter=tap"]),
         "cargo" if root.join("Cargo.toml").is_file() => ("cargo", &["test", "--color", "never"]),
-        "cargo" => return Err("根目录缺少 Cargo.toml".into()),
+        "cargo" => {
+            report.unavailable = true;
+            report
+                .diagnostics
+                .push(Diagnostic::MissingCargoManifest { heading });
+            return Ok(report);
+        }
         _ => return Err("不支持此测试框架".into()),
     };
-    let execution = execute(root, Command::new(program).args(args))?;
+    let execution = match execute(root, Command::new(program).args(args)) {
+        Ok(execution) => execution,
+        Err(error) => {
+            report
+                .diagnostics
+                .push(Diagnostic::Runner { heading, error });
+            return Ok(report);
+        }
+    };
     let ran = match runner {
         "node" => execution.stdout.lines().any(|l| {
             l.trim()
@@ -69,16 +145,10 @@ pub fn run(root: &Path, runner: &str) -> Result<Report, String> {
         }),
         _ => cargo_has_passing_cases(&execution.stdout),
     };
-    let passed = execution.status.success() && ran;
-    let output = execution.output();
-    Ok(Report {
-        passed,
-        output: if !ran && execution.status.success() {
-            format!("未检测到实际通过的测试用例。\n{output}")
-        } else {
-            output
-        },
-    })
+    report.passed = execution.status.success() && ran;
+    report.output = execution.command_output();
+    report.diagnostics = execution.diagnostics(&heading, !ran);
+    Ok(report)
 }
 
 pub(crate) fn cargo_has_passing_cases(stdout: &str) -> bool {
@@ -90,7 +160,7 @@ pub(crate) fn cargo_has_passing_cases(stdout: &str) -> bool {
     })
 }
 
-pub(crate) fn execute(root: &Path, cmd: &mut Command) -> Result<Execution, String> {
+pub(crate) fn execute(root: &Path, cmd: &mut Command) -> Result<Execution, ExecutionError> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -107,17 +177,17 @@ pub(crate) fn execute(root: &Path, cmd: &mut Command) -> Result<Execution, Strin
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| {
-            format!(
-                "请检查 {} 安装和 PATH。{e}",
-                cmd.get_program().to_string_lossy()
-            )
+        .map_err(|e| ExecutionError::Start {
+            program: cmd.get_program().to_string_lossy().into_owned(),
+            detail: e.to_string(),
         })?;
     let out = capture(child.stdout.take().unwrap());
     let err = capture(child.stderr.take().unwrap());
     let start = Instant::now();
     let status = loop {
-        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+        if let Some(s) = child.try_wait().map_err(|e| ExecutionError::Wait {
+            detail: e.to_string(),
+        })? {
             break s;
         }
         if start.elapsed() > Duration::from_secs(180) {
@@ -135,17 +205,39 @@ pub(crate) fn execute(root: &Path, cmd: &mut Command) -> Result<Execution, Strin
                 .output();
             let _ = child.kill();
             let _ = child.wait();
-            return Err("测试超过 180 秒，未登记通过".into());
+            return Err(ExecutionError::Timeout);
         }
         thread::sleep(Duration::from_millis(60));
     };
-    let read = |rx: mpsc::Receiver<String>| {
+    let read = |rx: mpsc::Receiver<_>| {
         rx.recv_timeout(Duration::from_secs(2))
-            .map_err(|_| "测试输出读取超时")
+            .map_err(|_| ExecutionError::OutputTimeout)
     };
+    let (stdout, stdout_clipped) = read(out)?;
+    let (stderr, stderr_clipped) = read(err)?;
     Ok(Execution {
         status,
-        stdout: read(out)?,
-        stderr: read(err)?,
+        stdout,
+        stderr,
+        stdout_clipped,
+        stderr_clipped,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_node_reports_no_passing_cases_separately_from_command_output() {
+        let root = tempfile::tempdir().unwrap();
+        let report = run(root.path(), "node").unwrap();
+        assert!(!report.passed);
+        assert!(report.output.contains("# pass 0"), "{report:?}");
+        assert!(!report.output.contains("未检测到实际通过的测试用例。"));
+        assert_eq!(
+            serde_json::to_value(report).unwrap()["diagnostics"][0]["kind"],
+            "noPassingCases"
+        );
+    }
 }

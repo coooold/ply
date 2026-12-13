@@ -3,8 +3,8 @@ import {once} from 'node:events'
 import {randomUUID} from 'node:crypto'
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,renameSync,unlinkSync,openSync,closeSync,appendFileSync} from 'node:fs'
 import {dirname,join} from 'node:path'
-import {stopProcessTree} from './agent.mjs'
-import {publishDesign} from './channel.mjs'
+import {agentEnvironment,stopProcessTree} from './agent.mjs'
+import {publishDesign,traceTool} from './channel.mjs'
 
 const stamp=()=>new Date().toISOString()
 const json=path=>JSON.parse(readFileSync(path,'utf8'))
@@ -86,6 +86,7 @@ export function openJob(root,{id,request,signal}) {
     const time=stamp()
     console.log(time,name,detail)
     appendFileSync(join(dir,'history.jsonl'),JSON.stringify({time,name,detail})+'\n')
+    if(name==='dependencies'||name==='conflict')traceTool({root,state},name,detail)
   }
   const temp=label=>mkdtempSync(join(dir,label+'-'))
   async function stage(name,run){
@@ -93,8 +94,10 @@ export function openJob(root,{id,request,signal}) {
     if(Object.hasOwn(state.done,name)) return state.done[name]
     state.stage=name
     save()
+    const started=Date.now()
     event(name)
     const result=publishDesign({root,state},name,await run())
+    ;(state.elapsedMs??={})[name]=Date.now()-started
     state.done[name]=result
     save()
     event(name,'完成')
@@ -107,9 +110,11 @@ export function openJob(root,{id,request,signal}) {
 export async function command(job,cwd,label,args,{timeout=45*60*1000,env={}}={}){
   job.signal?.throwIfAborted()
   const log=join(job.temp(label),'output.log')
+  const started=Date.now()
+  traceTool(job,'tool.start',{name:label,args,cwd,log})
   const fd=openSync(log,'w')
   const child=spawn(process.execPath,args,{cwd,stdio:['ignore',fd,fd],windowsHide:true,
-    detached:process.platform!=='win32',env:{...process.env,...env}})
+    detached:process.platform!=='win32',env:{...agentEnvironment(),...env}})
   closeSync(fd)
   const stopped=once(child,'close')
   const cancel=()=>stopProcessTree(child)
@@ -122,6 +127,8 @@ export async function command(job,cwd,label,args,{timeout=45*60*1000,env={}}={})
     job.signal?.throwIfAborted()
     const output=readFileSync(log,'utf8')
     const runId=output.match(/验证记录\s+\.cache[\\/]runs[\\/]([^\\/\s]+)/)?.[1]
+    traceTool(job,'tool.result',{name:label,log,code,timedOut,runId,elapsedMs:Date.now()-started,
+      output:output.slice(-900)})
     let errors=''
     if(runId && code!==0){
       const file=join(cwd,'.cache/runs',runId,'report.json')
@@ -130,7 +137,9 @@ export async function command(job,cwd,label,args,{timeout=45*60*1000,env={}}={})
         if(existsSync(path)) errors+='\n'+item.id+'\n'+readFileSync(path,'utf8').slice(-5000)
       }
     }
-    return {ok:code===0&&!timedOut,code,timedOut,log,runId,
+    const report=runId&&join(cwd,'.cache/runs',runId,'report.json')
+    const hits=report&&existsSync(report)?json(report).checks.filter(c=>c.cache?.hit).map(c=>c.id):[]
+    return {ok:code===0&&!timedOut,code,timedOut,log,runId,hits,elapsedMs:Date.now()-started,
       output:((timedOut?'执行超时\n':'')+errors.slice(0,15000)+(output.length>6000?output.slice(0,2200)+'\n…\n'+output.slice(-3600):output))}
   }finally{
     clearTimeout(timer)

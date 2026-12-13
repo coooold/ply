@@ -3,8 +3,17 @@ import {requestScope} from './directories.ts'
 import type {FileChange} from '../platform/taskChanges.ts'
 import {openTaskSession} from './sessionEditor.ts'
 import {selectNode} from './requestFlow.ts'
+import {createI18n} from '../i18n/messages.ts'
+import {basePack} from '../i18n/registry.ts'
 
 export type Target={channel:Thread,title:string,request?:Request,task?:Task,node?:string,solo?:SoloChat}
+export function targetIsBound(w:Workspace,{channel,request,task,node,solo}:Target){
+  if(solo)return solo===channel&&w.chats.includes(solo)
+  if(!request||!w.requests.includes(request))return false
+  if(task)return request.tasks.includes(task)&&task.talk===channel
+  return node!==undefined&&request.flow?.sessions[node]===channel
+}
+
 export function targets(w:Workspace):Target[]{
   const list:Target[]=w.chats.map(solo=>({channel:solo,title:solo.title,solo}))
   for(const request of w.requests){
@@ -29,15 +38,29 @@ export function runScope(target:Target){
   return task?.scopedProject?projects.filter(p=>p.name===task.project):projects
 }
 export const rootsOf=(target:Target)=>runScope(target).flatMap(p=>p.root?[p.root]:[])
-export function blocked({request:r,task:t,channel}:Target){
-  if(channel.hold)return channel.hold
-  if(r?.paused)return '需求已暂停'
+export function nextTurn(target:Target){
+  const queue=target.channel.queue
+  return queue?.find(turn=>turn.control)??(blocked(target)?undefined:queue?.[0])
+}
+const defaultRunLabels=createI18n(basePack.locale).t
+const holdLabels={
+  失败:'sidebar.state.failed',
+  中断:'sidebar.state.interrupted',
+  已停止:'sidebar.state.stopped'
+} as const
+
+export function blocked({request:r,task:t,channel}:Target,translate=defaultRunLabels){
+  if(channel.hold){
+    const key=holdLabels[channel.hold]
+    return key?translate(key):channel.hold
+  }
+  if(r?.paused)return translate('sidebar.queuePaused')
   if(!r||!t)return ''
-  if(t.talk.pending)return '待确认'
-  if(t.draft)return '人工接管'
+  if(t.talk.pending)return translate('sidebar.state.confirm')
+  if(t.draft)return translate('sidebar.state.takeover')
   const deps=waiting(r,t)
-  if(deps.length)return '等待 '+deps.map(x=>'T'+x.id).join('、')+' 验收'
-  if(t.scopedProject&&!requestScope(r).some(p=>p.name===t.project&&p.root))return '等待关联 '+t.project
+  if(deps.length)return translate('sidebar.queueDependencies',{ids:deps.map(x=>'T'+x.id).join('、')})
+  if(t.scopedProject&&!requestScope(r).some(p=>p.name===t.project&&p.root))return translate('sidebar.queueLink',{project:t.project})
   return ''
 }
 
@@ -60,12 +83,12 @@ export function readyTurns(w:Workspace,running:Running[]){
     }
   }
   for(const item of all)if(item.channel.active||item.task?.draft||busy.has(item.channel))claim(rootsOf(item))
-  const candidates=all.filter(x=>x.channel.queue?.length&&!x.channel.active&&!busy.has(x.channel)&&!blocked(x))
-  candidates.sort((a,b)=>a.channel.queue![0].at-b.channel.queue![0].at)
+  const candidates=all.filter(x=>!x.channel.active&&!busy.has(x.channel)&&nextTurn(x))
+  candidates.sort((a,b)=>nextTurn(a)!.at-nextTurn(b)!.at)
   const ready:Target[]=[]
   for(const item of candidates){
     if(running.length+ready.length>=w.limit)break
-    const roots=rootsOf(item)
+    const roots=nextTurn(item)?.control?[]:rootsOf(item)
     if(roots.some(root=>occupied.has(root)))continue
     ready.push(item)
     claim(roots)
@@ -80,8 +103,10 @@ export function recoverRuns(w:Workspace){
     if(!active)continue
     const question=channel.messages[active.index]
     if(!question?.trace||question.trace.outcome!=='done'){
-      channel.hold='中断'
-      channel.interrupted=active
+      if(!active.turn.control&&!active.continueQueue){
+        channel.hold='中断'
+        channel.interrupted=active
+      }
       if(question&&!question.trace){
         const steps=active.steps?.map(step=>step.status==='running'?{...step,status:'unknown' as const}:step)??[]
         const rounds=active.rounds?.map(round=>round.outcome?round:{...round,outcome:'stopped' as const})

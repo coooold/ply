@@ -3,7 +3,8 @@ import {bindChatProject,requestScope,setRequestProjects} from './domain/director
 import {MessageSquare,Plus} from 'lucide-react'
 import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {I18nProvider} from './i18n/index.ts'
+import {I18nProvider,useI18n} from './i18n/index.ts'
+import {createI18n,errorText} from './i18n/messages.ts'
 import {schedule,get,thread,type Task,type Workspace,type Request,type SoloChat,type EditorTarget,type EditorTheme} from './domain/workflow.ts'
 import {trackPlanning} from './domain/planning.ts'
 import {useProjects} from './ui/useProjects'
@@ -11,7 +12,7 @@ import {syncPlans} from './application/planActions.ts'
 import {planRequestId} from './domain/planFiles.ts'
 import {chooseProject,finishProject,type Project} from './platform/projects'
 import {Actions} from './ui/Actions'
-import {agentAvailability,load,persist,storageInfo,exportSource,type AgentAvailability} from './platform/persistence'
+import {agentAvailability,load,persist,saveConversationOptions,storageInfo,exportSource,type AgentAvailability} from './platform/persistence'
 import {ProjectDialog,type Selection} from './ui/ProjectDialog'
 import {Navigation} from './ui/Navigation'
 import {Chat} from './ui/Chat'
@@ -29,8 +30,24 @@ import './style.css'
 import './preferences.css'
 import './projects.css'
 
+function StartChat({onStart}:{onStart:()=>void}){
+  const {t}=useI18n()
+  const title=t('chat.emptyTitle')
+  return <section id="workspace-chat" className="chat start-chat" aria-label={title}>
+    <div className="row chatHead"><MessageSquare aria-hidden="true"/>{title}</div>
+    <div className="workspace-start">
+      <p>{t('chat.emptyHint')}</p>
+      <button className="btn" onClick={onStart}><Plus aria-hidden="true"/>{t('chat.startConversation')}</button>
+    </div>
+  </section>
+}
+
 function App({initial}:{initial:Workspace}){
   const w=initial
+  const locale=w.settings.locale
+  useEffect(()=>{
+    document.documentElement.lang=locale
+  },[locale])
   const [viewingChanges,showChanges]=useState<Task>()
   const [historyJump,setHistoryJump]=useState<HistoryJump>()
   const [running,setRunning]=useState<LiveJob[]>([])
@@ -47,7 +64,12 @@ function App({initial}:{initial:Workspace}){
   const [initialBrief,setBrief]=useState('')
   const [editorThemePreview,setEditorThemePreview]=useState<EditorTheme>()
   const editorTheme=editorThemePreview??w.settings.editorTheme
+  const modalSequence=useRef(0)
+  const owner=modalSequence.current
   function modal(kind:Modal|null,brief=''){
+    // An async save may finish after a new dialog has replaced its owner.
+    if(kind===null&&owner!==modalSequence.current){redraw(k=>k+1);return}
+    modalSequence.current++
     setEditorThemePreview(undefined)
     setBrief(brief)
     setDialog(kind)
@@ -68,11 +90,11 @@ function App({initial}:{initial:Workspace}){
       redraw(k=>k+1)
       persist(w,report)
       return true
-    }catch(e){notify(e instanceof Error?e.message:String(e));return false}
+    }catch(e){notify(errorText(e,createI18n(w.settings.locale).t));return false}
   }
   function newChat(){
     edit(()=>{
-      w.chats.unshift({...thread(w.settings.chat),title:'新会话'})
+      w.chats.unshift({...thread(w.settings.chat),title:'新会话',untitled:true})
       w.chat=0
       w.hideChats=false
     })
@@ -164,23 +186,17 @@ function App({initial}:{initial:Workspace}){
     root.classList.toggle('wrapped',w.settings.wrap)
     for(const [key,value] of Object.entries(appearance(w.settings)))root.style.setProperty(key,String(value))
   },[w.settings])
-  const actions=useSessionActions({w,edit,running,setRunning,loadProject,notify,locked})
+  const actions=useSessionActions({w,edit,running,setRunning,loadProject,notify,locked,exclusive,showChanges,modal,saveConversationOptions})
   const changesOpen=viewingChanges&&viewingChanges===t&&!solo&&!r.activeNode
   useEffect(()=>{if(!changesOpen&&viewingChanges)showChanges(undefined)},[changesOpen,viewingChanges])
   const controller={...actions,newChat,forgetProjects,showChanges,viewingChanges,historyJump,setHistoryJump,w,r,t,jobs,edit,modal,initialBrief,notify,projects,connect,refresh,loadProject,preview,...session,jump,openDocument,locked,exclusive,running,setRunning,available}
   useAutoMerge(controller)
-  return <I18nProvider><Context.Provider value={controller}>
+  return <I18nProvider locale={locale}><Context.Provider value={controller}>
     <AutomaticPlanning/>
     <WorkspaceLayout locked={locked} widths={w.panelWidths}
       onResize={({panel,width})=>edit(()=>{w.panelWidths={...w.panelWidths,[panel]:width}})}
       sidebar={<Navigation/>}
-      chat={solo||t?<Chat/>:<section id="workspace-chat" className="chat start-chat">
-          <div className="row chatHead"><MessageSquare/>对话</div>
-          <div className="workspace-start">
-            <p>选择左侧会话，或开始新对话。</p>
-            <button className="btn" onClick={newChat}><Plus/>开始对话</button>
-          </div>
-        </section>}
+      chat={solo||t?<Chat/>:<StartChat onStart={newChat}/>}
       work={chatOnly?undefined:changesOpen?<TaskChanges request={r} task={t} onClose={()=>showChanges(undefined)}/>:<Editor editorTheme={editorTheme}/>}/>
     {dialog&&(typeof dialog==='object'?<Actions {...dialog}/>:<Dialogs key={dialog} kind={dialog} previewEditorTheme={setEditorThemePreview}/>)}
     {selection&&<ProjectDialog key={selection.project?.root??'error'} selection={selection} finish={finish}/>}

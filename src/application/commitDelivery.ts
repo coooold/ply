@@ -16,7 +16,7 @@ function acceptedChanges(file:FileChange,records:RecordedChange[]){
     const next=[...remaining].filter(({file:change})=>change.beforeVersion===version&&change.before===content)
     if(next.length!==1)return false
     const record=next[0],change=record.file
-    if(change.branch!==file.branch||change.head!==file.head||change.baseVersion!==file.beforeVersion)return false
+    if(change.branch!==file.branch||change.baseVersion!==file.beforeVersion)return false
     remaining.delete(record)
     version=change.afterVersion
     content=change.after

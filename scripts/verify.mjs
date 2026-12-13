@@ -1,17 +1,18 @@
 import {spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {mkdirSync,writeFileSync,createWriteStream,copyFileSync,readdirSync} from 'node:fs'
+import {mkdirSync,writeFileSync,createWriteStream,copyFileSync,cpSync,existsSync,readdirSync,rmSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {parseArgs} from 'node:util'
-import {areas,changedPaths,chooseSuites} from './validation/suites.mjs'
+import {areas,changedPaths,chooseSuites,unitFiles} from './validation/suites.mjs'
 import {sourceSnapshot,frontendSnapshot,collectBundles,tauriFrontend} from './validation/source.mjs'
+import {nodeInputs,resultCache,rustTargets,verificationRoot,withLock} from './validation/cache.mjs'
 
 const {positionals,values}=parseArgs({allowPositionals:true,options:{
   list:{type:'boolean'},json:{type:'boolean'},base:{type:'string'},'windows-smoke':{type:'boolean'}
 }})
 const [target='changed']=positionals
 if (values.list) {
-  const targets=['check','changed',...Object.keys(areas),'native','all']
+  const targets=['quick','build','check','changed',...Object.keys(areas),'native','all']
   if (values.json) {
     const list={targets}
     await new Promise(done=>process.stdout.write(JSON.stringify(list)+'\n',done))
@@ -22,8 +23,8 @@ if (values.list) {
   process.exit(0)
 }
 if (positionals.length>1) throw Error('请指定一个验证目标')
-if (values.base && target!=='changed') throw Error('--base 用于 changed')
-const paths=target==='changed'?changedPaths(values.base):[]
+if (values.base && !['quick','changed'].includes(target)) throw Error('--base 用于 quick 或 changed')
+const paths=['quick','changed'].includes(target)?changedPaths(values.base):[]
 const plan=chooseSuites(target,paths)
 const runId=new Date().toISOString().replaceAll(':','-')+'-'+randomUUID().slice(0,8)
 const out=join('.cache','runs',runId)
@@ -32,6 +33,9 @@ mkdirSync(out,{recursive:true})
 const start=Date.now()
 const report={runId,target,platform:process.platform,startedAt:new Date(start).toISOString(),
   source:sourceSnapshot(),paths,plan,status:'running',checks:[]}
+const cacheRoot=verificationRoot()
+const assertRunning=()=>{if (interrupted) throw Error(interrupted)}
+const cached=resultCache(cacheRoot,assertRunning)
 const save=()=>writeFileSync(join(out,'report.json'),JSON.stringify(report,null,2)+'\n')
 console.log('验证记录',join(out,'report.json'))
 save()
@@ -46,8 +50,8 @@ for(const signal of ['SIGINT','SIGTERM']){
   })
 }
 
-async function check(id,executable,args,retry,env={}) {
-  if (interrupted) throw Error(interrupted)
+async function check(id,executable,args,retry,{env={},input,artifact,before}={}) {
+  assertRunning()
   const dir=join(out,id)
   mkdirSync(dir,{recursive:true})
   const started=Date.now()
@@ -55,60 +59,117 @@ async function check(id,executable,args,retry,env={}) {
   report.checks.push(record)
   save()
   console.log('\n▶ '+id)
-  const log=createWriteStream(join(dir,'output.log'))
-  const child=spawn(executable,args,{windowsHide:true,stdio:['ignore','pipe','pipe'],
-    env:{...process.env,...env}})
-  active=child
-  const emit=chunk=>{log.write(chunk);process.stdout.write(chunk)}
-  child.stdout.on('data',emit)
-  child.stderr.on('data',emit)
-  child.on('error',error=>emit(error.message+'\n'))
-  await new Promise(done=>child.once('close',(code,signal)=>{
-    Object.assign(record,{code,signal,elapsedMs:Date.now()-started,status:code===0?'passed':'failed'})
-    log.end(done)
-  }))
-  active=undefined
+  const logPath=join(dir,'output.log')
+  const command=[id,executable,...args.map(arg=>arg===artifact?'$BUILD_OUTPUT':arg)]
+  const result=await cached({input:input&&[report.source.sha256,input],command,log:logPath,artifact,
+    stillCurrent:()=>!interrupted&&sourceSnapshot().sha256===report.source.sha256},async()=>{
+    assertRunning()
+    const log=createWriteStream(logPath)
+    const emit=chunk=>{log.write(chunk);process.stdout.write(chunk)}
+    const execute=(program,argv)=>{
+      assertRunning()
+      const child=spawn(program,argv,{windowsHide:true,stdio:['ignore','pipe','pipe'],
+        env:{...process.env,...env}})
+      active=child
+      child.stdout.on('data',emit)
+      child.stderr.on('data',emit)
+      child.on('error',error=>emit(error.message+'\n'))
+      return new Promise(done=>child.once('close',(code,signal)=>done({code,signal})))
+    }
+    try {
+      if (before) {
+        const result=await execute(...before)
+        if (result.code!==0) return result
+      }
+      return await execute(executable,args)
+    } finally {
+      active=undefined
+      await new Promise(done=>log.end(done))
+    }
+  })
+  assertRunning()
+  Object.assign(record,result,{elapsedMs:Date.now()-started,status:result.code===0?'passed':'failed'})
+  if (result.cache?.hit) console.log('复用通过结果',id)
   save()
   if (record.status==='failed') console.error('FAIL',id,'\n重跑',retry,'\n证据',dir)
   return record.status==='passed'
 }
-const node=(id,args,retry,env)=>check(id,process.execPath,args,retry,env)
+const node=(id,args,retry,options)=>check(id,process.execPath,args,retry,options)
 const passed=()=>report.checks.every(r=>r.status==='passed')
+
+function cargoEnvironment(cargoTarget) {
+  return {CARGO_TARGET_DIR:cargoTarget,CARGO_BUILD_BUILD_DIR:cargoTarget}
+}
+
+function cargoClean(manifest,packages) {
+  return ['cargo',['clean','--locked','--manifest-path',manifest,...packages.flatMap(pkg=>['-p',pkg])]]
+}
+
+async function cargoTest(cargoRoot,id,manifest,packages) {
+  const cargoTarget=join(cargoRoot,id)
+  const env=cargoEnvironment(cargoTarget)
+  const retry='npm run verify -- native'
+  await withLock(cargoTarget+'.lock',assertRunning,async()=>{
+    // Cargo fingerprints for workspace crates can overlap between checkouts.
+    // Keep dependency artifacts and refresh the workspace crates before testing.
+    const before=existsSync(cargoTarget)?cargoClean(manifest,packages):undefined
+    await check(id,'cargo',['test','--locked','--manifest-path',manifest],retry,{env,before})
+  })
+}
 
 async function run() {
   if (values['windows-smoke'] && process.platform!=='win32') throw Error('原生窗口烟测需要 Windows 与 WebView2')
-  await node('types',['node_modules/typescript/bin/tsc','--noEmit'],'npm run check')
+  const input=nodeInputs(import.meta.dirname)
+  const build=()=>node('build',['scripts/build.mjs','--outdir',dist],'npm run build',{input,artifact:dist})
+  if (target==='build') {
+    if (await build()) {
+      report.frontend=frontendSnapshot(dist)
+      cpSync(dist,resolve('dist'),{recursive:true})
+    }
+    return
+  }
+  await node('types',['node_modules/typescript/bin/tsc','--noEmit'],'npm run check',{input})
   // A failed independent proof already blocks this candidate. Report unrelated failures separately.
-  const failedProof=target==='check'&&process.env.PLY2_AUTO_FAILED_PROOF
-  const files=areas[target]?.map(name=>'tests/'+name+'.test.mjs') ??
-    (failedProof?readdirSync('tests').filter(name=>name.endsWith('.test.mjs'))
-      .map(name=>'tests/'+name).filter(path=>path!==failedProof):['tests/*.test.mjs'])
-  if(files.length) await node('unit',['--experimental-strip-types','--test',...files],'npm test')
+  const failedProof=['check','changed'].includes(target)&&process.env.PLY2_AUTO_FAILED_PROOF
+  const files=(areas[target]?.map(name=>'tests/'+name+'.test.mjs') ?? plan.tests ?? unitFiles())
+    .filter(path=>path!==failedProof)
+  if (files.length) await node('unit',['--experimental-strip-types','--test',...files],'npm test',{input})
   let built=true
-  if (plan.shell || values['windows-smoke']) {
-    built=await node('build',['scripts/build.mjs','--outdir',dist],'npm run build')
+  if (plan.shell || plan.build || values['windows-smoke']) {
+    built=await build()
     if (built) report.frontend=frontendSnapshot(dist)
   }
-  if (plan.native) await check('native','cargo',['test','--locked','--manifest-path','native/Cargo.toml'],'npm run verify -- native')
-  if (built && plan.shell) await check('desktop','cargo',['test','--locked','--manifest-path','src-tauri/Cargo.toml'],'npm run verify -- native')
+  const cargoRoot=plan.native||plan.shell||values['windows-smoke']?rustTargets(cacheRoot):undefined
+  if (plan.native) await cargoTest(cargoRoot,'native','native/Cargo.toml',['ply-store'])
+  if (built && plan.shell) await cargoTest(cargoRoot,'desktop','src-tauri/Cargo.toml',['ply2','ply-store'])
   if (!built) return
   if (values['windows-smoke'] || (target==='deliver' && process.platform==='win32' && !process.env.CI)) {
-    await check('windows-smoke','pwsh',['-NoProfile','-File','scripts/test-windows.ps1','-ProjectsOnly'],
-      'pwsh -NoProfile -File scripts/test-windows.ps1 -ProjectsOnly',{PLY2_TAURI_DIST:tauriFrontend(dist)})
+    const cargoTarget=join(cargoRoot,'release')
+    await withLock(cargoTarget+'.lock',assertRunning,()=>check('windows-smoke','pwsh',
+      ['-NoProfile','-File','scripts/test-windows.ps1','-ProjectsOnly'],
+      'pwsh -NoProfile -File scripts/test-windows.ps1 -ProjectsOnly',
+      {env:{PLY2_TAURI_DIST:tauriFrontend(dist),PLY2_SMOKE_TARGET:cargoTarget}}))
   }
   if (target!=='deliver'||!passed()) return
   if (!await node('benchmark',['scripts/benchmark.mjs','self-check','all'],'npm run benchmark -- self-check all')) return
-  const cargoTarget=resolve('.cache','delivery',runId.slice(-8))
+  const cargoTarget=join(cargoRoot,'release')
   mkdirSync(cargoTarget,{recursive:true})
   const config=resolve(out,'tauri.delivery.json')
   writeFileSync(config,JSON.stringify({build:{beforeBuildCommand:null,frontendDist:tauriFrontend(dist)}}))
   if (report.frontend!==frontendSnapshot(dist)) throw Error('验收后前端文件发生变化')
-  if (!await node('package',['node_modules/@tauri-apps/cli/tauri.js','build','--config',config],
-    'npm run deliver',{CARGO_TARGET_DIR:cargoTarget,CARGO_BUILD_BUILD_DIR:cargoTarget})) return
-  const after=sourceSnapshot()
-  if (after.sha256!==report.source.sha256 || after.commit!==report.source.commit || report.frontend!==frontendSnapshot(dist))
-    throw Error('构建期间源码发生变化，请重新执行 npm run deliver')
-  report.bundles=collectBundles(join('artifacts',runId),cargoTarget)
+  await withLock(cargoTarget+'.lock',assertRunning,async()=>{
+    rmSync(join(cargoTarget,'release','ply2.exe'),{force:true})
+    const bundleDir=join(cargoTarget,'release','bundle','dmg')
+    if (existsSync(bundleDir)) for (const file of readdirSync(bundleDir).filter(file=>file.endsWith('.dmg'))) {
+      rmSync(join(bundleDir,file),{force:true})
+    }
+    if (!await node('package',['node_modules/@tauri-apps/cli/tauri.js','build','--config',config],
+      'npm run deliver',{env:cargoEnvironment(cargoTarget),before:cargoClean('src-tauri/Cargo.toml',['ply2','ply-store'])})) return
+    const after=sourceSnapshot()
+    if (after.sha256!==report.source.sha256 || after.commit!==report.source.commit || report.frontend!==frontendSnapshot(dist))
+      throw Error('构建期间源码发生变化，请重新执行 npm run deliver')
+    report.bundles=collectBundles(join('artifacts',runId),cargoTarget)
+  })
 }
 
 try {

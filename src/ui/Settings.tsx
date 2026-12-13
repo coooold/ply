@@ -3,12 +3,13 @@ import {PanelsTopLeft,SlidersHorizontal,CodeXml,MessageSquare,BookOpen,Plug,Brac
 import {Extensions} from './Extensions'
 import {LanguageSettings} from './LanguageSettings'
 import {extensionError,normalizeExtensions,type Extensions as Config,type ExtensionSnapshot} from '../domain/extensions'
-import {loadExtensions,saveExtensions,invoke,storageInfo,flush} from '../platform/persistence'
+import {loadExtensions,saveExtensions,invoke,storageInfo,flush,saveWorkspaceSettings} from '../platform/persistence'
 import {useApp} from './context'
 import {openTask,type EditorTheme,type Settings as Options} from '../domain/workflow.ts'
 import {targets,visit,blocked} from '../domain/taskRuns.ts'
 import {openTaskSession} from '../domain/sessionEditor.ts'
 import {agents,models,defaultAgentOptions,type Agent} from '../domain/agents.ts'
+import {languagePacks,resolveLocale,useI18n} from '../i18n/index.ts'
 
 export function appearance(p:Pick<Options,'font'|'tabs'|'wrap'|'numbers'|'text'>){
   return {
@@ -18,16 +19,25 @@ export function appearance(p:Pick<Options,'font'|'tabs'|'wrap'|'numbers'|'text'>
   } as CSSProperties
 }
 
-const pages=['常规','Agent 与调度','编辑器','对话','Skill 管理','MCP 管理','LSP 语言支持']
-const icons=[PanelsTopLeft,SlidersHorizontal,CodeXml,MessageSquare,BookOpen,Plug,Braces]
-const extensionPages=['skills','servers'] as const
-const languagePage=pages.length-1
-const extensionStart=languagePage-extensionPages.length
+const pages={
+  settings:['settings.general',PanelsTopLeft],
+  schedule:['settings.scheduling',SlidersHorizontal],
+  codePrefs:['settings.editor',CodeXml],
+  chatPrefs:['settings.chat',MessageSquare],
+  skillPrefs:['settings.skills',BookOpen],
+  mcpPrefs:['settings.mcp',Plug],
+  lspPrefs:['settings.lsp',Braces]
+} as const
+type SettingsPage=keyof typeof pages
+const pageIds=Object.keys(pages) as SettingsPage[]
+const extensionPages={skills:'skillPrefs',servers:'mcpPrefs'} as const
+const extensionKinds=Object.keys(extensionPages) as (keyof typeof extensionPages)[]
 const sizes=(min:number)=>Array.from({length:19-min},(_,n)=>n+min)
 export function Settings({initial,saving,setSaving,previewEditorTheme}: {
-  initial:number,saving:boolean,setSaving:(value:boolean)=>void,previewEditorTheme:(theme:EditorTheme)=>void
+  initial:SettingsPage,saving:boolean,setSaving:(value:boolean)=>void,previewEditorTheme:(theme:EditorTheme)=>void
 }){
   const {w,running,edit,modal,notify}=useApp()
+  const {t}=useI18n()
   const [storage,setStorage]=useState<Awaited<ReturnType<typeof storageInfo>>>()
   const [root,setRoot]=useState('')
   const [storageError,setStorageError]=useState('')
@@ -52,9 +62,9 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
   const [draft,setDraft]=useState<Config>()
   const [loadError,setLoadError]=useState('')
   const [attempt,retry]=useState(0)
-  const extensionPage=page>=extensionStart&&page<languagePage
+  const extensionPage=page==='skillPrefs'||page==='mcpPrefs'
   const [requested,requestExtensions]=useState(extensionPage)
-  const [requestedLanguages,requestLanguages]=useState(page===languagePage)
+  const [requestedLanguages,requestLanguages]=useState(page==='lspPrefs')
   useEffect(()=>{
     if(!requested)return
     let active=true
@@ -83,41 +93,53 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
   async function save(){
     if(saving)return
     const {limit,...prefs}=p
-    if(snapshot&&draft&&extensionsDirty){
-      const config=normalizeExtensions(draft)
-      const problem=extensionError(config)
-      if(problem){setPage(extensionStart+extensionPages.indexOf(problem.kind));fail(problem.message);return}
-      setSaving(true)
-      try{
-        const revision=await saveExtensions(snapshot.revision,config)
-        setSnapshot({revision,config});setDraft(config)
-      }catch(e){fail(String(e));return}
-      finally{setSaving(false)}
-    }
-    if(storageDirty){
-      setSaving(true)
-      try{
-        await flush()
-        const selected=await invoke<string>('configure_storage',{root})
-        notify(selected===storage![0]?'已取消目录迁移。':'已保存主工作目录。重启 Ply2 后迁移数据并生效。')
-      }catch(e){setPage(0);fail(String(e));return}
-      finally{setSaving(false)}
-    }
-    if(!dirty||edit(()=>{w.settings={...w.settings,...prefs};w.limit=limit}))modal(null)
+    setSaving(true)
+    try{
+      if(snapshot&&draft&&extensionsDirty){
+        const config=normalizeExtensions(draft)
+        const problem=extensionError(config)
+        if(problem){setPage(extensionPages[problem.kind]);fail(problem.message);return}
+        try{
+          const revision=await saveExtensions(snapshot.revision,config)
+          setSnapshot({revision,config});setDraft(config)
+        }catch(e){fail(String(e));return}
+      }
+      if(storageDirty){
+        try{
+          await flush()
+          const selected=await invoke<string>('configure_storage',{root})
+          notify(t(selected===storage[0]?'settings.storageCancelled':'settings.storageSaved'))
+        }catch(e){setPage('settings');fail(String(e));return}
+      }
+      if(prefs.locale!==current.locale){
+        try{await saveWorkspaceSettings(w,prefs,limit)}
+        catch(e){fail(t('settings.workspaceSaveFailed',{error:String(e)}));return}
+      }else if(dirty&&!edit(()=>{w.settings={...w.settings,...prefs};w.limit=limit}))return
+      modal(null)
+    }finally{setSaving(false)}
   }
-  const panels:ReactNode[]=[
-    <>
-      <h4><label htmlFor="storage-root">主工作目录</label></h4>
+  const panels:Partial<Record<SettingsPage,ReactNode>>={
+    settings:<>
+      <label className="prefField">
+        <span>{t('settings.displayLanguage')}</span>
+        <select aria-label={t('settings.displayLanguage')} value={p.locale} onChange={e=>{
+          set({...p,locale:resolveLocale(e.target.value)})
+          fail('')
+        }}>
+          {languagePacks.map(({locale,name})=><option key={locale} value={locale} lang={locale}>{name}</option>)}
+        </select>
+      </label>
+      <h4><label htmlFor="storage-root">{t('settings.storageRoot')}</label></h4>
       {storage?<div className="storage-settings">
         <div className="row"><input className="input" id="storage-root" value={root} readOnly title={root}/>
-          <button type="button" className="btn" onClick={chooseRoot}>选择目录</button></div>
-        {storage[0]!==root&&<div className="row"><small title={storage[0]}>当前目录 · {storage[0]}</small>
-          <button className="blue" type="button" onClick={()=>{setRoot(storage[0]);fail('')}}>使用当前目录</button></div>}
-        <p className="note">保存后重启 Ply2，工作区、方案、会话与设置将迁移到这里。新工作树放在 worktrees 子目录，已有工作树保留原路径。</p>
-        {storage[2]&&<p role="alert" className="amber">迁移失败，仍使用原目录。{storage[2]}</p>}
-      </div>:<small>{storageError?'无法读取主工作目录 · '+storageError:'正在读取目录…'}</small>}
+          <button type="button" className="btn" onClick={chooseRoot}>{t('settings.chooseDirectory')}</button></div>
+        {storage[0]!==root&&<div className="row"><small title={storage[0]}>{t('settings.currentDirectory',{path:storage[0]})}</small>
+          <button className="blue" type="button" onClick={()=>{setRoot(storage[0]);fail('')}}>{t('settings.useCurrentDirectory')}</button></div>}
+        <p className="note">{t('settings.storageHint')}</p>
+        {storage[2]&&<p role="alert" className="amber">{t('settings.storageMigrationFailed',{error:storage[2]})}</p>}
+      </div>:<small>{storageError?t('settings.storageReadFailed',{error:storageError}):t('settings.storageReading')}</small>}
     </>,
-    <>
+    schedule:<>
       <h4>并行执行</h4>
       {field('limit','最大并发数','同时运行的方案生成与会话请求数',Array.from({length:16},(_,i)=>i+1),' 个任务')}
       <p className="note" aria-live="polite">
@@ -128,7 +150,7 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
       {field('plannerModel','默认模型','用于新需求的方案生成',
         ['',...plannerModels.map(model=>model.id)],'',['CLI 默认',...plannerModels.map(model=>model.label)])}
     </>,
-    <>
+    codePrefs:<>
       <h4>代码显示</h4>
       {field('editorTheme','编辑器主题','',['dark','light'],'',['深色','浅色'])}
       {field('font','字号','适用于代码、编辑区和差异视图',sizes(11),' px')}
@@ -143,7 +165,7 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
         <div><i>4</i>{'}'}</div>
       </pre>
     </>,
-    <>
+    chatPrefs:<>
       <h4>独立会话</h4>
       {field('chat','默认 Agent','只影响新会话',agents)}
       <h4>消息与输入</h4>
@@ -151,35 +173,38 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
       {field('send','发送方式','应用于所有对话',['enter','mod'],'',['Enter 发送','⌘ / Ctrl + Enter 发送'])}
       <p className="note">{p.send==='enter'?'按 Enter 发送，按 Shift + Enter 换行。':'按 Enter 换行，按 ⌘ + Enter 或 Ctrl + Enter 发送。'}</p>
     </>
-  ]
+  }
+  const status=storageDirty?'settings.storagePending':page==='lspPrefs'?'settings.lspScope':
+    extensionsDirty||extensionPage?'settings.extensionsScope':'settings.globalScope'
   return <form onSubmit={e=>{e.preventDefault();void save()}}>
-    <div className="settingsBody" inert={saving}><div className="prefMenu">{pages.map((name,i)=>{
-      const Icon=icons[i]
-      return <button key={name} type="button" className={'line '+(page===i?'active':'')} aria-pressed={page===i} onClick={()=>{
-        if(i===languagePage)requestLanguages(true)
-        else if(i>=extensionStart)requestExtensions(true)
-        setPage(i)
-      }}><Icon/>{name}</button>
+    <div className="settingsBody" inert={saving}><div className="prefMenu">{pageIds.map(id=>{
+      const [label,Icon]=pages[id]
+      return <button key={id} type="button" className={'line '+(page===id?'active':'')} aria-pressed={page===id} onClick={()=>{
+        if(id==='lspPrefs')requestLanguages(true)
+        else if(id==='skillPrefs'||id==='mcpPrefs')requestExtensions(true)
+        setPage(id)
+      }}><Icon aria-hidden="true"/>{t(label)}</button>
     })}</div>
-    {page<extensionStart&&<div className="prefPage" key={page}><h2>{pages[page]}</h2>{panels[page]}</div>}
-    {requested&&extensionPages.map((kind,i)=><div className="prefPage" key={kind} hidden={page!==extensionStart+i}>
-      <h2>{pages[extensionStart+i]}</h2>
+    {panels[page]&&<div className="prefPage" key={page}><h2>{t(pages[page][0])}</h2>{panels[page]}</div>}
+    {requested&&extensionKinds.map(kind=><div className="prefPage" key={kind} hidden={page!==extensionPages[kind]}>
+      <h2>{t(pages[extensionPages[kind]][0])}</h2>
       {draft?<Extensions kind={kind} value={draft} onChange={next=>{setDraft(next);fail('')}}/>:
-        loadError?<><p role="alert" className="amber">无法读取全局配置 · {loadError}</p>
-          <button type="button" className="btn" onClick={()=>{setLoadError('');retry(n=>n+1)}}>重试</button></>:<p>正在读取全局配置…</p>}
+        loadError?<><p role="alert" className="amber">{t('settings.extensionsReadFailed',{error:loadError})}</p>
+          <button type="button" className="btn" onClick={()=>{setLoadError('');retry(n=>n+1)}}>{t('settings.retry')}</button></>:<p>{t('settings.extensionsReading')}</p>}
     </div>)}
-    {requestedLanguages&&<div className="prefPage" hidden={page!==languagePage}>
-      <h2>{pages[languagePage]}</h2><LanguageSettings/>
+    {requestedLanguages&&<div className="prefPage" hidden={page!=='lspPrefs'}>
+      <h2>{t(pages.lspPrefs[0])}</h2><LanguageSettings/>
     </div>}</div>
-    <div className="row prefActions"><small role="status" className={error?'amber':''}>{saving?'正在保存…':error||
-      (storageDirty?'主工作目录将在重启后生效':page===languagePage?'语言服务器安装后可用于所有项目':extensionsDirty||extensionPage?'所有项目共享，保存后从下一次 Codex 或 Claude 请求生效':'全局设置，适用于所有需求和会话')}</small>
-      <button type="button" className="btn" onClick={()=>modal(null)} disabled={saving}>取消</button><button className="primary" disabled={saving||(!dirty&&!extensionsDirty&&!storageDirty)}>保存设置</button>
+    <div className="row prefActions"><small role="status" className={error?'amber':''}>{saving?t('settings.saving'):error||t(status)}</small>
+      <button type="button" className="btn" onClick={()=>modal(null)} disabled={saving}>{t('common.cancel')}</button>
+      <button className="primary" disabled={saving||(!dirty&&!extensionsDirty&&!storageDirty)}>{t('settings.save')}</button>
     </div>
   </form>
 }
 
 export function Queue(){
   const {jobs,w,running,modal,edit,showNode}=useApp()
+  const {t}=useI18n()
   const queued=targets(w).filter(item=>item.channel.queue?.length)
   return <>
     <div className="queue">
@@ -198,14 +223,17 @@ export function Queue(){
             else if(chat>=0)w.chat=chat
           })
           modal(null)
-        }}><span>{title}<small>{owner?.title??row?.r.title??(request>=0?'生成方案':'独立会话')}</small></span><small>{testing?'本地':agent}</small><b className="blue">{testing?'自动测试':readingLink?'读取链接':'运行中'}</b></button>
+        }}><span>{title}<small>{owner?.title??row?.r.title??t(request>=0?'sidebar.queuePlanning':'sidebar.queueConversation')}</small></span>
+          <small>{testing?t('sidebar.queueLocal'):agent}</small>
+          <b className="blue">{t(testing?'sidebar.queueTesting':readingLink?'sidebar.queueReadingLink':'sidebar.state.running')}</b></button>
       })}
       {queued.map((item,i)=><button key={'q'+i} type="button" className="line" onClick={()=>{
         edit(()=>visit(w,item));modal(null)
-      }}><span>{item.title}<small>{item.request?.title||'独立会话'}</small></span>
-        <small>排队 {item.channel.queue!.length}</small><b className="amber">{blocked(item)||'等待空位'}</b></button>)}
-      {!queued.length&&!running.length&&<p className="dim">当前没有运行中的 Agent。</p>}
+      }}><span>{item.title}<small>{item.request?.title||t('sidebar.queueConversation')}</small></span>
+        <small>{t('sidebar.queueCount',{count:item.channel.queue!.length})}</small>
+        <b className="amber">{blocked(item,t)||t('sidebar.queueWaiting')}</b></button>)}
+      {!queued.length&&!running.length&&<p className="dim">{t('sidebar.queueEmpty')}</p>}
     </div>
-    <div className="row prefActions"><small>并发上限 {w.limit}</small><button type="button" className="btn" onClick={()=>modal('schedule')}>调整调度设置</button></div>
+    <div className="row prefActions"><small>{t('sidebar.queueLimit',{limit:w.limit})}</small><button type="button" className="btn" onClick={()=>modal('schedule')}>{t('sidebar.queueSettings')}</button></div>
   </>
 }
