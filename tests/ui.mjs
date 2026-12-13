@@ -1,7 +1,8 @@
 import {launchBrowser} from './diagnostics/evidence.mjs'
+import {editingKeys} from './fixtures/editing-keys.mjs'
 import assert from 'node:assert/strict'
 import {mkdir} from 'node:fs/promises'
-import {openDesktop,savedWorkspace,waitForPlans,associateChatProject,workspaceKey} from './desktop-fixture.mjs'
+import {openDesktop,savedWorkspace,waitForPlans,associateChatProject,workspaceKey,rightClickBeforeRelease} from './desktop-fixture.mjs'
 
 const browser=await launchBrowser()
 const page=await browser.newPage({viewport:{width:1280,height:800}})
@@ -66,8 +67,8 @@ try{
   await title.waitFor()
   assert.equal(await dragText(title,5),'','会话标题不能拖选')
   const markdown=page.locator('.markdown-body[contenteditable=true]')
-  await markdown.press('Control+Home')
-  await markdown.press('Shift+End')
+  await markdown.press(editingKeys.documentStart)
+  await markdown.press(editingKeys.selectToLineEnd)
   assert.match(await page.evaluate(()=>document.getSelection().toString()),/查询基础价格时显示币种/)
   await click('查看差异')
   const diff=page.locator('.patch .add').first()
@@ -76,8 +77,8 @@ try{
   await click('查看差异')
   await createTask(page.locator('.request').first(),'计算价格')
   await input.fill('价格计算草稿')
-  await input.press('End')
-  await input.press('Shift+Home')
+  await input.press(editingKeys.lineEnd)
+  await input.press(editingKeys.selectToLineStart)
   assert.equal(await input.evaluate(el=>el.value.slice(el.selectionStart,el.selectionEnd)),'价格计算草稿')
   await click('新建会话')
   await associateChatProject(page)
@@ -92,7 +93,7 @@ try{
   const activeChat=page.locator('.sidebar-chat-row.active .line')
   await page.evaluate(()=>document.getSelection().removeAllRanges())
   await activeChat.click()
-  await activeChat.press('Control+a')
+  await activeChat.press('ControlOrMeta+a')
   assert.equal(await page.evaluate(()=>document.getSelection().toString()),'','侧栏全选不应跨面板选中对话正文')
   assert.equal(await dragText(activeChat.locator('span'),4),'','侧栏会话名称不能拖选')
   await task(3)
@@ -120,7 +121,8 @@ try{
   assert.equal(await changesTask.getAttribute('aria-current'),'true')
   assert.equal(await pricingTask.getAttribute('aria-current'),null)
   const chat=page.locator('.sidebar-chat-row button.line').filter({hasText:'分析报价'})
-  await openMenu(chat)
+  await rightClickBeforeRelease(page,chat)
+  await menu.waitFor()
   await menuItem('打开会话').waitFor()
   await menuItem('复制会话名称').waitFor()
   await menuItem('管理关联项目').click()

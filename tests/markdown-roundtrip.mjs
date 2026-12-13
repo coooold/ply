@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {editingKeys} from './fixtures/editing-keys.mjs'
 import {openDesktop} from './desktop-fixture.mjs'
 import {launchBrowser} from './diagnostics/evidence.mjs'
 import {button,chooseProject,desktopCalls,projectFixture,projectTree,readDisk} from './fixtures/scenario-desktop.mjs'
@@ -30,21 +31,21 @@ try{
   await button(projectTree(page),path).click()
   const notes=body.locator('p').filter({hasText:'记录变更'})
   await notes.click()
-  await page.keyboard.press('End')
+  await page.keyboard.press(editingKeys.lineEnd)
   await page.keyboard.insertText('！')
   await body.getByText('记录变更！',{exact:true}).waitFor()
-  await page.keyboard.press('Control+z')
+  await page.keyboard.press('ControlOrMeta+z')
   await notes.getByText('记录变更',{exact:true}).waitFor()
   assert.ok(await save.isDisabled(),'撤销恢复逐字原文')
   assert.deepEqual(await desktopCalls(page,'write_project'),[])
   assert.equal(await disk(),original)
-  await page.keyboard.press('Control+y')
+  await page.keyboard.press(editingKeys.redo)
   await body.getByText('记录变更！',{exact:true}).waitFor()
   const changedNotes=original.replace('记录变更','记录变更！')
   assert.equal(await saveFile(),changedNotes)
 
   await body.getByRole('cell',{name:'待审',exact:true}).click()
-  await page.keyboard.press('End')
+  await page.keyboard.press(editingKeys.lineEnd)
   await page.keyboard.insertText('|复核')
   const changedTable=await saveFile()
   const originalRows=changedNotes.split('\r\n')
@@ -58,13 +59,13 @@ try{
   const centered=await saveFile()
   assert.match(centered,/\|\s*:-+\s*\|\s*:-+:\s*\|/)
   assert.equal(centered.replace(/\|\s*:-+\s*\|\s*:-+:\s*\|/,'| :--- | ---: |'),changedTable,'对齐只改分隔行')
-  await body.press('Control+z')
+  await body.press('ControlOrMeta+z')
   assert.equal(await saveFile(),changedTable)
 
   await button(body,'编辑图表').click()
   const diagram=body.locator('.ply-mermaid-source')
   await diagram.waitFor()
-  await page.keyboard.press('Control+a')
+  await page.keyboard.press('ControlOrMeta+a')
   assert.equal(await page.evaluate(()=>getSelection().toString()),'flowchart LR\n  A[提交] --> B[入库]')
   await page.keyboard.press('ArrowRight')
   await page.keyboard.insertText(' --> C[归档]')
@@ -73,7 +74,7 @@ try{
   assert.equal(await saveFile(),changedDiagram,'保留原 Mermaid 围栏、换行和其他块')
 
   await notes.click()
-  await page.keyboard.press('End')
+  await page.keyboard.press(editingKeys.lineEnd)
   await page.keyboard.press('Enter')
   await page.keyboard.insertText('# 正文内容')
   await page.keyboard.press('Shift+Enter')

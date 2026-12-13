@@ -47,7 +47,7 @@ export function changeDisk(page,root,path,text){
 }
 
 export async function appendCode(page,text){
-  await editor(page).press('Control+End')
+  await editor(page).press('ControlOrMeta+End')
   await page.keyboard.insertText(text)
 }
 

@@ -50,4 +50,12 @@ npm run verify -- smoke
 
 通过检查后，Tauri 读取本轮已测前端并使用独立 Cargo 目标目录。打包期间源码、Git 提交或前端摘要变化会使交付失败。成功后从 `artifacts/<运行编号>/` 取出 `Ply2.exe` 或 DMG、`report.json` 和 `SHA256SUMS`。在该目录运行 PowerShell `Get-FileHash -Algorithm SHA256 .\Ply2.exe` 对照清单，macOS 使用 `shasum -a 256 -c SHA256SUMS`。交付记录中的 `source.changes` 非空表示构建包含本地改动，复现时需要相同文件内容。
 
-[GitHub Actions](../.github/workflows/desktop.yml) 对推送和 PR 运行快速验证。推送到 main、推送 v 开头的标签或手动触发时，快速验证通过后分别在 Windows 和 macOS 完整交付，上传运行证据和成功的包。工作流不发布 Release。安装包未配置签名和公证。
+推送到 `main` 后，[GitHub Actions](../.github/workflows/desktop.yml) 自动运行快速验证，通过后在 macOS 和 Windows 并行执行完整验证和打包。推送 `v` 开头的标签或手动运行工作流也会打包。普通分支推送和 PR 运行快速验证。
+
+在 GitHub 的 **Actions → Desktop verification and delivery** 打开对应提交的运行记录，展开 **Artifacts** 下载：
+
+- `Ply2-macos-latest` 包含 macOS DMG。
+- `Ply2-windows-latest` 包含可直接运行的 `Ply2.exe`。
+- 两个下载包都包含 `report.json` 和 `SHA256SUMS`，用于核对提交和文件校验值。失败时可打开对应任务的日志，或下载 `evidence-<平台>` 查看验证报告和失败现场。
+
+工作流产物保存在 Actions。两端产物均未签名，macOS DMG 未公证。

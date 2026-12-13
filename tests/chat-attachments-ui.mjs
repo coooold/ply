@@ -29,7 +29,7 @@ try{
   await pending.getByText('sample.ts',{exact:true}).waitFor()
   await sourceFile.click()
   const editor=page.getByRole('textbox',{name:'sample.ts',exact:true})
-  await editor.press('Control+Home')
+  await editor.press('ControlOrMeta+Home')
   await editor.press('Shift+End')
   await editor.press('Shift+F10')
   await page.getByRole('menuitem',{name:'将选区添加到对话'}).click()

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {launchBrowser} from './diagnostics/evidence.mjs'
-import {openDesktop} from './desktop-fixture.mjs'
+import {openDesktop,rightClickBeforeRelease} from './desktop-fixture.mjs'
 
 const browser=await launchBrowser()
 try{
@@ -43,10 +43,10 @@ try{
   await button('添加本地项目').click()
   await button('添加项目').click()
   await file('index.ts').click()
-  await editor.press('Control+Home')
+  await editor.press('ControlOrMeta+Home')
   await editor.press('Shift+End')
   const call=lines.first().getByText('calculate',{exact:true})
-  await rightClick(call)
+  await rightClickBeforeRelease(page,call)
   await item('复制').click()
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'const value = calculate()')
   await rightClick(call)
@@ -66,10 +66,10 @@ try{
   await openKeyboard()
   await item('切换注释').click()
   assert.equal(await value(0),'// const value = calculate()')
-  await editor.press('Control+/')
+  await editor.press('ControlOrMeta+/')
   assert.equal(await value(0),'const value = calculate()')
 
-  await editor.press('Control+Home')
+  await editor.press('ControlOrMeta+Home')
   for(let i=0;i<17;i++)await editor.press('ArrowRight')
   await openKeyboard()
   assert.equal(await item('转到定义').evaluate(node=>node===document.activeElement),true)
@@ -87,7 +87,7 @@ try{
   await lineField.fill('3')
   await lineField.press('Enter')
   assert.equal(await page.locator('.cm-activeLine').innerText(),'needle')
-  await editor.press('Control+h')
+  await editor.press(process.platform==='darwin'?'Alt+Meta+f':'Control+h')
   const find=page.locator('.cm-search [name=search]')
   const replacement=page.locator('.cm-search [name=replace]').filter({visible:true}).first()
   assert.equal(await replacement.evaluate(node=>node===document.activeElement),true)

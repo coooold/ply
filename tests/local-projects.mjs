@@ -1,4 +1,5 @@
 import {launchBrowser} from './diagnostics/evidence.mjs'
+import {editingKeys} from './fixtures/editing-keys.mjs'
 import assert from 'node:assert/strict'
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -135,7 +136,7 @@ try{
   assert.equal(await row('README.md').getAttribute('aria-description'),null)
   assert.equal(await row('new.php').getAttribute('aria-description'),'Git 未跟踪')
   assert.equal(await row('src').getAttribute('aria-description'),'1 个 Git 文件变更')
-  await markdown.press('Control+End')
+  await markdown.press(editingKeys.documentEnd)
   await markdown.press('!')
   await click('保存')
   await row('README.md').and(tree.locator('[aria-description="Git 未暂存修改"]')).waitFor()

@@ -1,6 +1,7 @@
 import {createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode} from 'react'
 import {Copy, type LucideIcon} from 'lucide-react'
 import {useApp} from './context'
+import {openAfterContextMenuRelease} from './contextMenuRelease'
 
 type Action = {label: string, icon: LucideIcon, run: () => void, separate?: boolean}
 type Menu = {name: string, actions: Action[], x: number, y: number, trigger: HTMLElement}
@@ -31,7 +32,9 @@ export function useSidebarMenu() {
       if (!actions.length) return
       const rect = trigger.getBoundingClientRect()
       const pointer = 'clientX' in event && (event.clientX || event.clientY) ? event : null
-      show({name, actions, trigger, x: pointer?.clientX ?? rect.left + 8, y: pointer?.clientY ?? rect.bottom})
+      const open = () => show({name, actions, trigger, x: pointer?.clientX ?? rect.left + 8, y: pointer?.clientY ?? rect.bottom})
+      if (pointer) openAfterContextMenuRelease(pointer.nativeEvent, trigger, open)
+      else open()
     }
     return {
       onContextMenu: open,

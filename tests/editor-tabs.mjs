@@ -46,7 +46,7 @@ try{
   assert.equal(await page.getByRole('tablist',{name:'编辑器标签'}).count(),1)
 
   await source(sourceName).focus()
-  await source(sourceName).press('Control+Alt+g')
+  await source(sourceName).press('ControlOrMeta+Alt+g')
   await page.getByLabel('跳转到行').fill('76')
   await page.getByLabel('跳转到行').press('Enter')
   await page.waitForFunction(()=>document.querySelector('.cm-activeLine')?.textContent.includes('076')&&

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {editingKeys} from './fixtures/editing-keys.mjs'
 import {launchBrowser} from './diagnostics/evidence.mjs'
 import {openDesktop,associateChatProject,savedWorkspace,workspaceKey} from './desktop-fixture.mjs'
 
@@ -68,9 +69,9 @@ try{
   await node(1,'product').click()
   await node(1,'product').click()
   assert.equal(await tab('product.md').count(),1)
-  await plan.press('Control+End')
+  await plan.press(editingKeys.documentEnd)
   await page.keyboard.insertText(' · 人工补充')
-  await plan.press('Control+s')
+  await plan.press('ControlOrMeta+s')
   await page.waitForFunction(key=>JSON.parse(sessionStorage.getItem(key)).requests[1].tasks[0].rev===2,workspaceKey)
   const editedProduct=(await files()).find(f=>f.path===productPath).text
   assert.match(editedProduct,/人工补充/)
@@ -95,7 +96,7 @@ try{
   await page.waitForFunction(key=>JSON.parse(sessionStorage.getItem(key)).requests[1].flow.current==='technical',workspaceKey)
   assert.equal((await files()).find(f=>f.path===productPath).text,'# 修订的产品目标')
   await node(1,'technical').click()
-  await plan.press('Control+End')
+  await plan.press(editingKeys.documentEnd)
   await page.keyboard.insertText(' · 待保存')
   await page.evaluate(({key,path})=>{
     const files=JSON.parse(sessionStorage.getItem(key))

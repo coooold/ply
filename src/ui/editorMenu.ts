@@ -3,6 +3,7 @@ import {gotoLine,openSearchPanel} from '@codemirror/search'
 import {Prec,type Extension} from '@codemirror/state'
 import {EditorView,keymap,ViewPlugin,type ViewUpdate} from '@codemirror/view'
 import type {NavigationKind} from './editorIntelligence'
+import {openAfterContextMenuRelease} from './contextMenuRelease'
 import './editor-menu.css'
 
 type Actions={
@@ -197,12 +198,14 @@ export function editorMenu(actions:Actions):Extension{
       contextmenu(event,view){
         if(!view.scrollDOM.contains(event.target as Node))return false
         if(!event.clientX&&!event.clientY)return openAtCursor(view)
-        view.focus()
-        const pos=view.posAtCoords({x:event.clientX,y:event.clientY},false)
-        if(!view.state.selection.ranges.some(range=>!range.empty&&range.from<=pos&&pos<=range.to)){
-          view.dispatch({selection:{anchor:pos}})
-        }
-        this.open(event.clientX,event.clientY,pos)
+        openAfterContextMenuRelease(event,view.dom,()=>{
+          view.focus()
+          const pos=view.posAtCoords({x:event.clientX,y:event.clientY},false)
+          if(!view.state.selection.ranges.some(range=>!range.empty&&range.from<=pos&&pos<=range.to)){
+            view.dispatch({selection:{anchor:pos}})
+          }
+          this.open(event.clientX,event.clientY,pos)
+        })
         return true
       }
     }

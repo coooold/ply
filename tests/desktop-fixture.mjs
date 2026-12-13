@@ -153,6 +153,32 @@ export function importSource(page,path,text){
   return page.evaluate(source=>{window.desktopImport=source},{path,text,base:text})
 }
 
+// macOS dispatches contextmenu before the right mouse button is released.
+export async function rightClickBeforeRelease(page,target){
+  if(process.platform==='darwin')return target.click({button:'right'})
+  await target.scrollIntoViewIfNeeded()
+  const rect=await target.boundingBox()
+  const point={x:rect.x+rect.width/2,y:rect.y+rect.height/2}
+  await page.mouse.move(point.x,point.y)
+  await page.mouse.down({button:'right'})
+  try{
+    await target.evaluate((element,{x,y})=>{
+      const nativeEvent=event=>{
+        if(!event.isTrusted)return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        document.removeEventListener('contextmenu',nativeEvent,true)
+      }
+      document.addEventListener('contextmenu',nativeEvent,{capture:true,signal:AbortSignal.timeout(5000)})
+      document.elementFromPoint(x,y).dispatchEvent(new MouseEvent('contextmenu',{
+        bubbles:true,cancelable:true,button:2,buttons:2,clientX:x,clientY:y
+      }))
+    },point)
+  }finally{
+    await page.mouse.up({button:'right'})
+  }
+}
+
 export async function openRequestWorkspace(page,title){
   const row=page.locator('.sidebar-request-header .req').and(page.getByTitle(title,{exact:true}))
   await row.click({button:'right'})

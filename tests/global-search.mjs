@@ -94,7 +94,7 @@ try{
   await input.fill('src/OS.ts:3:3')
   await result('api').click()
   await page.locator('.cm-jump-target').filter({hasText:'orderId'}).waitFor()
-  await page.locator('.cm-content').press('Control+End')
+  await page.locator('.cm-content').press('ControlOrMeta+End')
   await page.keyboard.insertText('\nexport const draftOnly = 123')
   await open()
   await tab('符号').click()
