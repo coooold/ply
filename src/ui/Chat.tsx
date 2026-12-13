@@ -3,7 +3,7 @@ import {ChatDirectory} from './ChatDirectory'
 import {ChatLog,StopButton} from './ChatLog'
 import {ChatInsights} from './ChatInsights'
 import {useComposerPopover} from './useComposerPopover'
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowUp,ChevronDown,MessageSquare,Paperclip,Zap} from 'lucide-react'
 import type {ChatAttachment} from '../domain/chatAttachments.ts'
 import {label} from '../domain/workflow.ts'
@@ -48,6 +48,10 @@ export function Chat(){
     edit(()=>{channel.composer={...next,fast:next.fast&&supportsFast(next)}})
   }
   const title=solo?.title??node?.title??label(t)
+  useLayoutEffect(()=>{
+    if(solo&&!solo.messages.length&&!solo.draft&&!solo.attachments?.length)
+      box.current?.focus({preventScroll:true})
+  },[solo])
   useEffect(()=>{const el=box.current;if(el){el.style.height='auto';el.style.height=el.scrollHeight+'px'}},[channel.draft,channel])
   function insert(text:string,quote:boolean,attachments?:ChatAttachment[]){
     if(attachments?.length)editAttachments(app,channel,attachments)

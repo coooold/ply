@@ -68,7 +68,7 @@ export class ChatRun {
         if(this.stopping)return
         if('type' in event){
           if(event.type==='session'){this.session?.(event.id);return}
-          if(structured)return
+          if(structured||/^\s*(?:```(?:json)?\s*)?\{\s*"ply2"\s*:/.test(event.text))return
           this.text=event.text
         }else{
           const id=index+'-'+event.id

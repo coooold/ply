@@ -4,6 +4,8 @@
 
 | 用户行为 | 入口 | 状态权威 |
 | --- | --- | --- |
+| 开始或删除独立会话 | [Navigation](../../src/ui/Navigation.tsx)、[DeleteChat](../../src/ui/DeleteChat.tsx) | 新建后直接输入消息，无需先选项目。右键删除时等待当前运行停止，移除会话、草稿和队列，保留项目文件。 |
+| 讨论中关联项目 | [soloProjects](../../src/domain/soloProjects.ts)、[ChatLog](../../src/ui/ChatLog.tsx) | Agent 按需查询已有项目，回复中按名称和路径展示候选项。点击「关联项目」后在原会话显示文件树和编辑器，下一轮使用新目录并继承对话历史。 |
 | 添加项目、确认或取消 | [ProjectDialog](../../src/ui/ProjectDialog.tsx)、[main](../../src/main.tsx) | [Projects](../../native/src/repository.rs) 管理目录授权。`Workspace.projects` 保存前端目录及显示名，`useProjects` 加载 Git 路径、分支及 HEAD |
 | 关联主项目、切会话或文件 | [ProjectLinks](../../src/ui/ProjectLinks.tsx)、[Navigation](../../src/ui/Navigation.tsx) | [directories](../../src/domain/directories.ts) 解析请求范围，`requestScope` 提供需求项目，[taskRuns](../../src/domain/taskRuns.ts) 计算任务执行范围。`sessionEditor` 负责可见标签和草稿归属 |
 | 使用工作树、合并或保留 | [NewRequest](../../src/ui/NewRequest.tsx)、[GitCompletion](../../src/ui/GitCompletion.tsx) → [gitFlow](../../src/platform/gitFlow.ts) | `Request.gitFlow` 记录工作树、分支和完成状态，[Rust Git 流程](../../native/src/git_flow.rs) 执行实际 Git 操作 |

@@ -4,6 +4,21 @@
   caret-color: var(--blue);
 }
 
+main.chat-only > .session-chat {
+  --chat-gutter: max(12px, calc((100% - 760px) / 2));
+  grid-column: 2 / -1;
+  grid-template-rows: 35px auto minmax(0, 1fr) auto;
+  border-right: 0;
+}
+
+main.chat-only :is(.chatHead, .messages, .chat-insights) {
+  padding-inline: var(--chat-gutter);
+}
+
+main.chat-only .compose {
+  margin-inline: var(--chat-gutter);
+}
+
 .chat-insights {padding: 0 10px; border-bottom: 1px solid var(--line); font-size: 12px}
 .chat-insights summary {
   display: flex;

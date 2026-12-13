@@ -1,4 +1,3 @@
-.chat.session-chat:has(.run-controls){grid-template-rows:35px 30px auto minmax(0,1fr) auto}
 .run-controls{min-width:0;max-height:27vh;overflow:auto;background:var(--panel)}
 .run-controls:empty{height:0}
 .run-controls .run-row{display:flex;align-items:center;gap:6px;min-height:32px;padding:3px 10px;flex-wrap:wrap;border-bottom:1px solid var(--line);font-size:11px}

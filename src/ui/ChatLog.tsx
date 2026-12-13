@@ -1,12 +1,13 @@
-import {ArrowDown,Check,ChevronRight,CircleAlert,Copy,LoaderCircle,MessageSquareQuote,Pencil,RotateCcw,Square} from 'lucide-react'
+import {ArrowDown,Check,ChevronRight,CircleAlert,Copy,Link2,LoaderCircle,MessageSquareQuote,Pencil,RotateCcw,Square} from 'lucide-react'
 import {Fragment,useEffect,useLayoutEffect,useMemo,useRef,useState,useSyncExternalStore} from 'react'
-import type {ChatContextReference,ChatStep,ChatTrace,Thread} from '../domain/workflow.ts'
+import type {ChatContextReference,ChatStep,ChatTrace,SavedProject,SoloChat,Thread} from '../domain/workflow.ts'
 import type {ChatAttachment} from '../domain/chatAttachments.ts'
 import {Attachments} from './ChatAttachments'
 import {ChatMarkdown} from './ChatMarkdown'
 import {elapsed,References,Usage} from './ChatInsights'
 import type {ChatRun} from './ChatRun'
 import {useApp} from './context'
+import {bindChatProject} from '../domain/directories.ts'
 import './chat-log.css'
 
 const idle=()=>()=>{}
@@ -93,9 +94,25 @@ function CopyMessage({text}:{text:string}){
   return <button type="button" title={label} aria-label={label} onClick={copy}><Icon aria-hidden="true"/></button>
 }
 
+function SuggestedProject({chat,project}:{chat:SoloChat,project:SavedProject}){
+  const {w,edit,projects,locked}=useApp()
+  const saved=w.projects?.find(p=>!p.folder&&p.root===project.root)
+  const linked=chat.projects?.some(p=>p.root===project.root)
+  const available=saved&&projects.some(p=>p.root===saved.root)
+  const name=saved?.name??project.name
+  return <div className="row suggested-project">
+    <span title={project.root}><b>{name}</b><small>{project.root}</small></span>
+    {linked?<small className="green">已关联</small>:available?
+      <button className="btn" disabled={locked||!!chat.active} aria-label={'关联项目 '+name}
+        onClick={()=>edit(()=>bindChatProject(chat,saved))}><Link2 aria-hidden="true"/>关联项目</button>
+      :<small>项目不可用</small>}
+  </div>
+}
+
 type LogProps={channel:Thread,run?:ChatRun,node:boolean,insert:(text:string,quote:boolean,attachments?:ChatAttachment[])=>void}
 export function ChatLog({channel,run,node,insert}:LogProps){
-  const {retry,historyJump,setHistoryJump}=useApp()
+  const {w,retry,historyJump,setHistoryJump}=useApp()
+  const solo=w.chats[w.chat]
   const log=useRef<HTMLDivElement>(null),body=useRef<HTMLDivElement>(null)
   const target=useRef<HTMLElement>(null)
   const jump=historyJump&&'channel' in historyJump&&historyJump.channel===channel?historyJump:undefined
@@ -164,6 +181,8 @@ export function ChatLog({channel,run,node,insert}:LogProps){
             {system?<><small>系统</small><p>{text}</p></>:<>
               {previous?.trace?.agent!==from&&(!run||run.question!==previous)&&<b>{from}</b>}
               <ChatMarkdown text={text}/>
+              {solo===channel&&message.suggestedProjects?.map(project=>
+                <SuggestedProject key={project.root} chat={solo} project={project}/>)}
             </>}
             <div className="message-tools">
               <CopyMessage text={text}/>

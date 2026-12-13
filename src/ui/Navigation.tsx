@@ -1,6 +1,6 @@
 import {useLayoutEffect, useRef, useState, type DragEvent, type ReactNode} from 'react'
-import {ArrowLeft, Check, ChevronDown, ChevronRight, Circle, CircleDot, GitBranch, GitFork, Trash2, Inbox, Link2, ListTree, LoaderCircle, MessageSquare, Pause, Pencil, Play, Plus, Settings2} from 'lucide-react'
-import {label, openTask, thread, type Request, type SoloChat, type Task, type Thread} from '../domain/workflow.ts'
+import {Check, ChevronDown, ChevronRight, Circle, CircleDot, GitBranch, GitFork, Trash2, Inbox, Link2, ListTree, LoaderCircle, MessageSquare, Pause, Pencil, Play, Plus, Settings2} from 'lucide-react'
+import {label, openTask, type Request, type SoloChat, type Task, type Thread} from '../domain/workflow.ts'
 import {openTaskSession} from '../domain/sessionEditor.ts'
 import {inbox,visit} from '../domain/taskRuns.ts'
 import {flowOf} from '../domain/requestFlow.ts'
@@ -9,6 +9,7 @@ import {movePlanTask, planChildrenByParent, removePlanTask} from '../domain/plan
 import {requestScope} from '../domain/directories.ts'
 import {useApp, type LiveJob} from './context'
 import {ProjectLinks} from './ProjectLinks'
+import {DeleteChat} from './DeleteChat'
 import {DeleteRequirement} from './DeleteRequirement'
 import {useSidebarMenu} from './SidebarMenu'
 import './navigation.css'
@@ -311,19 +312,14 @@ function SidebarStatus({rename}: {rename: Rename}) {
 }
 
 export function Navigation() {
-  const {w, edit, modal, jobs, running} = useApp()
+  const {w, edit, modal, jobs, running, newChat} = useApp()
   const [renaming, rename] = useState<NamedItem>()
+  const [deletingChat, setDeletingChat] = useState<SoloChat>()
   const {menu, copy} = useSidebarMenu()
   const statuses = new Map(jobs.rows.map(({r,t,status}) => [t,
     t.talk.active?'运行中':status==='等待依赖'?status:threadStatus(t.talk,running,r.paused)||(status==='可执行'?t.phase:status)]))
   const toggleChats = () => edit(() => {w.hideChats = !w.hideChats})
-  const addChat = () => edit(() => {
-    w.chats.unshift({...thread(w.settings.chat), title: '新会话'})
-    w.chat = 0
-    w.hideChats = false
-  })
   const addRequest = () => modal('newRequest')
-  const returnHome = () => edit(() => {w.chat = -1})
   const foldAll = (folded: boolean) => edit(() => {
     for (const request of w.requests) request.folded = folded
   })
@@ -333,18 +329,19 @@ export function Navigation() {
     }}>
       <section className="sidebar-chats" aria-label="独立会话">
         <div className="row sectionTitle" {...menu('独立会话', () => [
-          {label: '新建会话', icon: Plus, run: addChat},
+          {label: '新建会话', icon: Plus, run: newChat},
           {label: w.hideChats ? '展开会话' : '收起会话', icon: w.hideChats ? ChevronDown : ChevronRight, run: toggleChats}
         ])}>
           <button className="line" aria-expanded={!w.hideChats} onClick={toggleChats}><Arrow open={!w.hideChats}/><span>独立会话</span></button>
-          <button aria-label="新建会话" title="新建会话" onClick={addChat}><Plus aria-hidden="true"/></button>
+          <button aria-label="新建会话" title="新建会话" onClick={newChat}><Plus aria-hidden="true"/></button>
         </div>
         {!w.hideChats && (w.chats.length ? <div className="recent">{w.chats.map((chat, index) => <div className={'sidebar-chat-row' + (w.chat === index ? ' active' : '')} key={index}
           {...menu(chat.title, row => [
             {label: '打开会话', icon: MessageSquare, run: () => edit(() => {w.chat = index})},
             {label: '管理关联项目', icon: Link2, run: () => showProjects(row)},
             {label: '重命名会话', icon: Pencil, separate: true, run: () => rename(chat)},
-            copy('复制会话名称', chat.title)
+            copy('复制会话名称', chat.title),
+            {label: '删除会话', icon: Trash2, separate: true, run: () => setDeletingChat(chat)}
           ])}>
           <button className="line" aria-current={w.chat === index ? 'true' : undefined} title={chat.title}
             onClick={() => edit(() => {w.chat = index})}><MessageSquare aria-hidden="true"/><span>{chat.title}</span><Status text={threadStatus(chat, running)}/></button>
@@ -356,13 +353,11 @@ export function Navigation() {
         w.requests.some(r => r.folded) && {label: '展开全部需求', icon: ChevronDown, run: () => foldAll(false)},
         w.requests.some(r => !r.folded) && {label: '收起全部需求', icon: ChevronRight, run: () => foldAll(true)}
       ])}><ListTree aria-hidden="true"/><span>需求</span><button aria-label="新建需求" title="新建需求" onClick={addRequest}><Plus aria-hidden="true"/></button></div>
-      {w.chat >= 0 && !w.requests.length && <button className="line sidebar-return" onClick={returnHome}
-        {...menu('工作区', () => [{label: '返回工作区', icon: ArrowLeft, run: returnHome}, {label: '新建需求', icon: Plus, run: addRequest}])}>
-        <ArrowLeft aria-hidden="true"/><span>返回工作区</span></button>}
       {w.requests.map((request, index) => <RequestTree key={index} request={request} index={index} statuses={statuses} rename={rename}/>)}
     </div>
     <SidebarStatus rename={rename}/>
     {renaming && <RenameDialog item={renaming} close={() => rename(undefined)}/>}
+    {deletingChat && <DeleteChat chat={deletingChat} close={() => setDeletingChat(undefined)}/>}
   </aside>
 }
 

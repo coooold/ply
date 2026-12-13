@@ -66,7 +66,7 @@ export function searchFiles(w:Workspace,projects:readonly Project[]){
 }
 
 const views=[
-  ['设置','settings','常规 工作空间名称 紧凑布局 preferences settings'],
+  ['设置','settings','常规 preferences settings'],
   ['主工作目录','settings','存储位置'],
   ['Agent 与调度设置','schedule','最大并发数 默认模型 Codex Claude'],
   ['编辑器设置','codePrefs','字号 行号 自动换行 制表符 缩进 editor'],

@@ -39,7 +39,7 @@ export type Checkpoint = {turn:QueuedTurn,index:number,started:number,scope:stri
 export type TaskChange=FileChange & {base:string,baseVersion?:string,commit?:string}
 export type TaskChangeComment={id:string,version:number,root:string,path:string,side:'old'|'new',line:number,code:string,text:string,sentAt?:string,resolved?:boolean}
 export type TaskChangeCommit={root:string,hash:string,paths:string[],message:string,at:string}
-export type ChatMessage = {quality?:QualityStep['kind'],attachments?:ChatAttachment[],context?:ChatContextReference[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number}
+export type ChatMessage = {quality?:QualityStep['kind'],attachments?:ChatAttachment[],context?:ChatContextReference[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number,suggestedProjects?:SavedProject[]}
 export type Thread = {
   deliveryScheduled?:boolean
   awaitingReply?:string, queue?:QueuedTurn[], active?:Checkpoint, interrupted?:Checkpoint, hold?:'失败'|'中断'|'已停止',
@@ -102,6 +102,13 @@ export function requestProjects(request:Request){
   return request.projects??[...new Set(request.tasks.map(task=>task.project))]
 }
 export const thread=(agent:Agent='Codex'):Thread=>({agent,draft:'',messages:[]})
+export function removeSoloChat(w:Workspace,chat:SoloChat){
+  const index=w.chats.indexOf(chat)
+  if(index<0)return
+  w.chats.splice(index,1)
+  if(index<w.chat)w.chat--
+  else if(index===w.chat)w.chat=Math.min(index,w.chats.length-1)
+}
 export const file=(path:string,text='',base=''):Source=>({path,text,base})
 export function nextTaskId(r:Request){
   return r.tasks.reduce((last,task)=>Math.max(last,task.id),r.lastTaskId??0)+1

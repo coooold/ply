@@ -49,6 +49,7 @@ function App({initial}:{initial:Workspace}){
   const last=useRef(-1000)
   const r=w.requests[w.active],t=r&&get(r,r.selected),jobs=schedule(w)
   const solo=w.chat>=0
+  const chatOnly=solo&&!session.scope.some(project=>project.root)
   const primary=projects.find(p=>p.root===(r?.primaryRoot??r?.projectRoots?.[0]))
   const activePlan=documentPath?.root&&planRequestId(documentPath.path)===r?.id?documentPath:undefined
   useEffect(()=>{
@@ -61,6 +62,13 @@ function App({initial}:{initial:Workspace}){
       persist(w,report)
       return true
     }catch(e){notify(e instanceof Error?e.message:String(e));return false}
+  }
+  function newChat(){
+    edit(()=>{
+      w.chats.unshift({...thread(w.settings.chat),title:'新会话'})
+      w.chat=0
+      w.hideChats=false
+    })
   }
   async function exclusive(fn:()=>Promise<void>){
     if(working.current)return
@@ -152,11 +160,11 @@ function App({initial}:{initial:Workspace}){
   const actions=useSessionActions({w,edit,running,setRunning,loadProject,notify,locked})
   const changesOpen=viewingChanges&&viewingChanges===t&&!solo&&!r.activeNode
   useEffect(()=>{if(!changesOpen&&viewingChanges)showChanges(undefined)},[changesOpen,viewingChanges])
-  const controller={...actions,forgetProjects,showChanges,viewingChanges,historyJump,setHistoryJump,w,r,t,jobs,edit,modal,initialBrief,notify,projects,connect,refresh,loadProject,preview,...session,jump,openDocument,locked,exclusive,running,setRunning,available}
+  const controller={...actions,newChat,forgetProjects,showChanges,viewingChanges,historyJump,setHistoryJump,w,r,t,jobs,edit,modal,initialBrief,notify,projects,connect,refresh,loadProject,preview,...session,jump,openDocument,locked,exclusive,running,setRunning,available}
   useAutoMerge(controller)
   return <Context.Provider value={controller}>
     <AutomaticPlanning/>
-    <main inert={locked} onContextMenu={event=>{
+    <main className={chatOnly?'chat-only':undefined} inert={locked} onContextMenu={event=>{
       if (getComputedStyle(event.target as Element).userSelect==='none') event.preventDefault()
     }}>
       <SidebarMenus>
@@ -165,13 +173,10 @@ function App({initial}:{initial:Workspace}){
           <div className="row chatHead"><MessageSquare/>对话</div>
           <div className="workspace-start">
             <p>选择左侧会话，或开始新对话。</p>
-            <button className="btn" onClick={()=>edit(()=>{
-              w.chats.unshift({...thread(w.settings.chat),title:'新会话'})
-              w.chat=0;w.hideChats=false
-            })}><Plus/>开始对话</button>
+            <button className="btn" onClick={newChat}><Plus/>开始对话</button>
           </div>
         </section>}
-        {changesOpen?<TaskChanges request={r} task={t} onClose={()=>showChanges(undefined)}/>:<Editor/>}
+        {!chatOnly&&(changesOpen?<TaskChanges request={r} task={t} onClose={()=>showChanges(undefined)}/>:<Editor/>)}
       </SidebarMenus>
     </main>
     {dialog&&(typeof dialog==='object'?<Actions {...dialog}/>:<Dialogs key={dialog} kind={dialog}/>)}

@@ -96,7 +96,6 @@
 .sidebar-chat-row .line { padding-left: calc(var(--tree-indent) + 4px); }
 .sidebar-chat-row .line, .sidebar-request-header .line { flex: 1; min-width: 0; }
 .ide-file-group { margin-left: var(--tree-indent); }
-.workspace-sidebar .sidebar-return { padding-left: calc(4px + var(--tree-indent)); }
 .sidebar-request { margin-bottom: 6px; }
 .workspace-sidebar .sidebar-request-header .req { padding-left: 0; color: #d7dbe3; }
 .workspace-sidebar .sidebar-request-header .current-request { color: #c5dbff; }
@@ -267,7 +266,7 @@
 .sidebar-menu svg { width: 14px; height: 14px; color: #afb7c5; }
 .sidebar-menu button:is(:hover, :focus-visible):not(:disabled) { color: white; background: var(--select); }
 
-.delete-requirement { width: min(400px, 87vw); overflow-wrap: anywhere; line-height: 1.6; }
-.delete-requirement strong { font-size: 15px; }
-.delete-requirement .primary { background: #ac3e43; border-color: #cd575b; }
-.delete-requirement .primary:hover:not(:disabled) { background: #be464c; }
+:is(.delete-requirement, .delete-chat) { width: min(400px, 87vw); overflow-wrap: anywhere; line-height: 1.6; }
+:is(.delete-requirement, .delete-chat) strong { font-size: 15px; }
+:is(.delete-requirement, .delete-chat) .primary { background: #ac3e43; border-color: #cd575b; }
+:is(.delete-requirement, .delete-chat) .primary:hover:not(:disabled) { background: #be464c; }

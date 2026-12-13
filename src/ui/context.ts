@@ -13,6 +13,7 @@ export type HistoryJump={channel:Thread,message:number}|{task:Task,comment:strin
 export type Controller=ReturnType<typeof sessionEditor>&{
   initialBrief:string,
   forgetProjects:(roots:string[])=>void,
+  newChat:()=>void,
   showNode:(request:Request,id:string)=>void,
   openNode:(request:Request,id:string)=>void,
   send:(channel:Thread,automatic?:string,retryIndex?:number,execute?:boolean)=>Promise<boolean>,

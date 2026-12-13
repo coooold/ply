@@ -157,3 +157,8 @@
   }
   @keyframes chat-spin {to {transform: rotate(360deg)}}
 }
+
+.suggested-project { margin-top: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 5px; }
+.suggested-project > span { flex: 1; }
+.suggested-project :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggested-project .btn { flex: none; color: var(--blue); }

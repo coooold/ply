@@ -10,7 +10,7 @@ import {targets,visit,blocked} from '../domain/taskRuns.ts'
 import {openTaskSession} from '../domain/sessionEditor.ts'
 import {agents,models,defaultAgentOptions,type Agent} from '../domain/agents.ts'
 
-export function appearance(p:Options){
+export function appearance(p:Pick<Options,'font'|'tabs'|'wrap'|'numbers'|'text'>){
   return {
     '--code-size':p.font+'px','--tab-width':p.tabs,'--wrap':p.wrap?'pre-wrap':'pre',
     '--line-number':p.numbers?'inline-block':'none',
@@ -42,7 +42,9 @@ export function Settings({initial,saving,setSaving}:{initial:number,saving:boole
     finally{setSaving(false)}
   }
   const [page,setPage]=useState(initial)
-  const [p,set]=useState({...w.settings,limit:w.limit})
+  const {workspace,compact,...settings}=w.settings
+  const current={...settings,limit:w.limit}
+  const [p,set]=useState(current)
   const [error,fail]=useState('')
   const [snapshot,setSnapshot]=useState<ExtensionSnapshot>()
   const [draft,setDraft]=useState<Config>()
@@ -60,7 +62,7 @@ export function Settings({initial,saving,setSaving}:{initial:number,saving:boole
     return ()=>{active=false}
   },[requested,attempt])
   const extensionsDirty=!!draft&&JSON.stringify(draft)!==JSON.stringify(snapshot?.config)
-  const dirty=Object.keys(p).some(k=>p[k as keyof typeof p]!==({...w.settings,limit:w.limit})[k as keyof typeof p])
+  const dirty=(Object.keys(p) as (keyof typeof p)[]).some(key=>p[key]!==current[key])
   const plannerModels=models[p.planner]
   function field(key:keyof typeof p,title:string,hint='',choices?:readonly (number|string)[],unit='',labels?:string[]){
     const value=p[key]
@@ -69,17 +71,15 @@ export function Settings({initial,saving,setSaving}:{initial:number,saving:boole
       fail('')
     }
     return <label className="prefField"><div>{title}{hint&&<small>{hint}</small>}</div>
-      {choices?<select aria-label={title} value={String(value)} onChange={e=>change(typeof value==='number'?Number(e.target.value):e.target.value)}>
-        {choices.map((v,i)=><option key={v} value={v}>{labels?.[i]??v+unit}</option>)}
-      </select>:typeof value==='boolean'?<input aria-label={title} type="checkbox" role="switch" checked={value} onChange={e=>change(e.target.checked)}/>:
-        <input aria-label={title} className="input" maxLength={36} value={value} onChange={e=>change(e.target.value)}/>}
+      {typeof value==='boolean'?<input aria-label={title} type="checkbox" role="switch" checked={value} onChange={e=>change(e.target.checked)}/>:
+        <select aria-label={title} value={String(value)} onChange={e=>change(typeof value==='number'?Number(e.target.value):e.target.value)}>
+          {choices?.map((v,i)=><option key={v} value={v}>{labels?.[i]??v+unit}</option>)}
+        </select>}
     </label>
   }
   async function save(){
     if(saving)return
     const {limit,...prefs}=p
-    prefs.workspace=prefs.workspace.trim()
-    if(!prefs.workspace){setPage(0);fail('请输入工作空间名称');return}
     if(snapshot&&draft&&extensionsDirty){
       const config=normalizeExtensions(draft)
       const problem=extensionError(config)
@@ -100,13 +100,10 @@ export function Settings({initial,saving,setSaving}:{initial:number,saving:boole
       }catch(e){setPage(0);fail(String(e));return}
       finally{setSaving(false)}
     }
-    if(!dirty||edit(()=>{w.settings=prefs;w.limit=limit}))modal(null)
+    if(!dirty||edit(()=>{w.settings={...w.settings,...prefs};w.limit=limit}))modal(null)
   }
   const panels:ReactNode[]=[
     <>
-      <h4>界面</h4>
-      {field('workspace','工作空间名称','未关联项目时显示在左侧栏底部')}
-      {field('compact','紧凑布局','缩小任务、文件和会话列表的行距')}
       <h4><label htmlFor="storage-root">主工作目录</label></h4>
       {storage?<div className="storage-settings">
         <div className="row"><input className="input" id="storage-root" value={root} readOnly title={root}/>

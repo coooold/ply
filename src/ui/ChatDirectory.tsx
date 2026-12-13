@@ -6,6 +6,7 @@ export function ChatDirectory(){
   const {w,r,t,projects:available}=useApp()
   const solo=w.chats[w.chat]
   const scope=solo?(solo.projects??[]):requestScope(r,t).filter(p=>r.activeNode||!t.scopedProject||p.name===t.project)
+  if(solo&&!scope.some(project=>project.root))return null
   const projects=scope.filter(project=>available.some(loaded=>project.root===loaded.root))
   const description=projects.map(project=>`${project.name} · ${project.root}`)
   const title=[solo?'':'继承自需求',...description].filter(Boolean).join('\n')

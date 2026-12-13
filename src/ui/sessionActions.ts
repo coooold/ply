@@ -6,6 +6,7 @@ import {useEffect} from 'react'
 import {defaultAgentOptions,supportsFast,type Agent} from '../domain/agents.ts'
 import {flowOf,nodeCapability,parseFlowReply,selectNode} from '../domain/requestFlow.ts'
 import {continuationPrompt} from '../domain/sessionPrompt.ts'
+import {discussProjects} from '../domain/soloProjects.ts'
 import {prepareContext} from '../domain/chatAttachments.ts'
 import {executionContext,soloContext} from '../domain/chatContext.ts'
 import {nodeStage,taskStage} from '../domain/pstack.ts'
@@ -251,7 +252,8 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
             message+='\n请在工作区保留本轮文件改动，交由 Ply2 按需求的开发方式统一处理提交。说明实现与实测结果，最终验收由 Ply2 在独立审查和测试后判定。'
           if(!needsPlanText)message=withRequestPlanPaths(request,message)
         }
-        const answer=await invoke(message)
+        const reply=solo?await discussProjects(w,solo,message,invoke,fn=>run.perform('查询已有项目',fn)):{text:await invoke(message)}
+        const answer=reply.text
         const changed=await collect()
         edit(()=>{
           run.finish('done')
@@ -262,7 +264,7 @@ export function useSessionActions({w,edit,running,setRunning,loadProject,notify,
             }else channel.messages.push({from:agent,text:applyReview(request,task,stage,agent,answer)})
             return
           }
-          channel.messages.push({from:agent,text:answer})
+          channel.messages.push({from:agent,...reply})
           if(request&&task&&stage?.kind==='修复'){
             repaired(request,task,stage,answer,changed||!!turn.resume)
           }else if(request&&task&&task.kind!=='设计'&&(turn.execute||changed)){
