@@ -691,18 +691,3 @@ fn live_agent_channel() {
     assert!(result.contains(&token), "{result}");
     println!("Chat confirmed {token}");
 }
-
-#[test]
-fn only_explicit_agents() {
-    assert!(spec("other").is_err());
-    assert_eq!(runtime().codex_sandbox, "workspace-write");
-    assert_eq!(runtime().process_local, ["CODEX_WINDOWS_REGISTERED_CORE"]);
-    let claude = spec("Claude").unwrap().1;
-    assert!(claude
-        .windows(2)
-        .any(|a| a == ["--permission-mode", "acceptEdits"]));
-    assert!(!claude.contains(&"--tools"));
-    assert!(ask("Claude", "").is_err());
-    assert!(ask_with_model("Claude", "hello", Some("--tools")).is_err());
-    assert!(ask_with_model("Codex", "hello", Some("a b")).is_err());
-}

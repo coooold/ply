@@ -19,11 +19,17 @@ function verify(r,t) {
 test('确认修订使旧验收失效，沿真实依赖依次恢复', () => {
   const {w,r,api,exporter,integration} = setup()
   for (const task of [api, exporter, integration]) verify(r,task)
+  take(r,exporter)
+  openTask(w,0,api)
   take(r,api)
   api.draft[0] = 'export const format = 2'
   const before = structuredClone(w)
   assert.throws(() => release(r,api), /确认修订/)
   assert.deepEqual(w,before)
+  assert.throws(()=>release(r,api,true),/请先交还/)
+  assert.ok(exporter.draft)
+  assert.equal(api.rev,1)
+  release(r,exporter)
   release(r,api,true)
   assert.deepEqual(affected(r,api),[api,exporter,integration])
   assert.equal(api.phase,'审查')
@@ -38,34 +44,6 @@ test('确认修订使旧验收失效，沿真实依赖依次恢复', () => {
   verify(r,exporter)
   verify(r,integration)
   assert.equal(r.tasks.filter(done).length,3)
-})
-
-test('恢复需求不解除依赖阻塞，暂停不影响另一需求', () => {
-  const {w,r,api,integration} = setup()
-  const another = request('创建归档','tools')
-  w.requests.push(another)
-  r.paused = true
-  assert.throws(() => advance(r,api),/阻塞/)
-  assert.equal(state(another,another.tasks[0]),'可执行')
-  r.paused = false
-  assert.equal(state(r,api),'可执行')
-  assert.equal(state(r,integration),'等待依赖')
-})
-
-test('切换任务保留草稿，存在下游写入时阻止上游修订', () => {
-  const {w,r,api,exporter} = setup()
-  verify(r,api)
-  take(r,exporter)
-  openTask(w,0,api)
-  assert.ok(exporter.draft)
-  take(r,api)
-  api.draft[0] += '\n// 更新说明'
-  assert.throws(() => release(r,api,true),/请先交还/)
-  assert.equal(api.rev,1)
-  release(r,exporter)
-  release(r,api,true)
-  assert.equal(api.rev,2)
-  assert.equal(exporter.rev,2)
 })
 
 test('绑定 Git 的任务只接受当前版本的真实运行结果', () => {

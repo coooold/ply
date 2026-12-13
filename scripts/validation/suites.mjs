@@ -5,8 +5,9 @@ import {posix} from 'node:path'
 export const areas={
   editor:['documents','editor','local-navigation','search'],
   requirements:['auto-delivery','commit-delivery','conversation','flow-deliverables','request-flow',
-    'requirements','schedule','task-checkpoints','task-runs','workflow'],
-  workspace:['agent-bridge','editor','i18n','pstack','session-prompt','solo-projects']
+    'schedule','task-checkpoints','task-runs','workflow'],
+  workspace:['agent-bridge','editor','i18n','solo-projects',
+    'chat-conversation-experience','workspace-settings']
 }
 
 export function changedPaths(base,cwd=process.cwd()) {

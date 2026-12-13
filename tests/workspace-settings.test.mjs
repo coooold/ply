@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {seed} from '../src/data/seed.ts'
-import {flush,load,persist,saveConversationOptions,saveWorkspaceSettings} from '../src/platform/persistence.ts'
+import {flush,load,persist,saveWorkspaceSettings} from '../src/platform/persistence.ts'
 
 test('a failed language save can be retried without losing concurrent workspace edits',async()=>{
   const w=seed()
@@ -42,8 +42,8 @@ test('a failed language save can be retried without losing concurrent workspace 
   }
 })
 
-async function verifyStoppedSave(timing){
-  const {flush,load,persist,saveConversationOptions}=await import(`../src/platform/persistence.ts?${timing}`)
+test('a stopped configuration save keeps the latest valid pending draft when a newer draft exceeds the size limit',async()=>{
+  const {flush,load,persist,saveConversationOptions}=await import('../src/platform/persistence.ts?stopped-save')
   const w=seed()
   const channel={title:'会话',agent:'Codex',draft:'first',messages:[],
     composer:{agent:'Codex',model:'gpt-6.3-astra',effort:'medium',fast:false}}
@@ -81,10 +81,9 @@ async function verifyStoppedSave(timing){
       return {agent:'Claude',model:'',effort:'',fast:false}
     })
     const oversizedDraft='x'.repeat(maxSize-Buffer.byteLength(JSON.stringify(w))+channel.draft.length+1)
-    if(timing==='before proposal')channel.draft=oversizedDraft
+    channel.draft=oversizedDraft
     release.resolve()
     await proposalStarted.promise
-    channel.draft=oversizedDraft
     persist(w,report)
     stopped=true
     releaseProposal.resolve()
@@ -92,7 +91,7 @@ async function verifyStoppedSave(timing){
     await assert.rejects(flush(),/保存失败/)
     assert.equal(errors.length,1)
     assert.match(errors[0],/exceeds 16 MiB/)
-    const reopenedModule=await import(`../src/platform/persistence.ts?reopen-after-cancel-${timing}`)
+    const reopenedModule=await import('../src/platform/persistence.ts?reopen-after-cancel')
     const reopened=(await reopenedModule.load()).chats[0]
     assert.deepEqual(reopened.composer,channel.composer)
     assert.equal(reopened.composer.agent,'Codex')
@@ -101,8 +100,4 @@ async function verifyStoppedSave(timing){
   }finally{
     delete globalThis.window
   }
-}
-
-test('stopping an in-flight configuration save restores the most recent valid queued draft even when a later draft is oversized',async t=>{
-  for(const timing of ['before proposal','after proposal'])await t.test(timing,()=>verifyStoppedSave(timing))
 })

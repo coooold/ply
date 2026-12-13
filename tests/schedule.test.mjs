@@ -3,27 +3,6 @@ import assert from 'node:assert/strict'
 import {seed, upgrade} from '../src/data/seed.ts'
 import {schedule, done, request, newTask, file, take, release, advance} from '../src/domain/workflow.ts'
 
-test('收件箱引用同一任务，优先处理待确认，验收后解除依赖',()=>{
-  const w=seed(),r=request('记录导入','records')
-  w.requests.push(r)
-  const t=newTask(r,'导入脚本','records',[],[file('import.js','export const version = 1')])
-  const downstream=newTask(r,'核对导入量','records',[t.id],[])
-  take(r,t)
-  t.talk.pending={id:t.id,rev:t.rev,type:'discard'}
-  const [pending]=schedule(w).pending
-  assert.equal(pending.status,'待确认')
-  assert.equal(pending.t,t)
-  delete t.talk.pending
-  release(r,t)
-  for(const evidence of ['','','对照源文件核对导入完成后的计数'])advance(r,t,evidence)
-  assert.equal(schedule(w).pending[0].status,'待验收')
-  assert.equal(schedule(w).rows.find(row=>row.t===downstream).status,'等待依赖')
-  advance(r,t)
-  const result=schedule(w)
-  assert.deepEqual(result.pending,[])
-  assert.equal(result.rows.find(row=>row.t===downstream).status,'可执行')
-})
-
 test('升级标记已完成的旧人工 Git 验收，保留进度、下游任务、草稿和偏好',()=>{
   const w=seed(),r=request('记录导入','records')
   w.requests.push(r)

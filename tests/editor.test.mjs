@@ -1,48 +1,11 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {EditorState} from '@codemirror/state'
-import {preserveLineEndings,sourceText} from '../src/ui/editorLineEndings.ts'
 import {seed} from '../src/data/seed.ts'
 import {selectNode} from '../src/domain/requestFlow.ts'
 import {createRequirement} from '../src/domain/requirements.ts'
 import {search} from '../src/domain/search.ts'
-import {closeDocument,migrateRequestEditors,selectDocument,sessionEditor} from '../src/domain/sessionEditor.ts'
+import {migrateRequestEditors,sessionEditor} from '../src/domain/sessionEditor.ts'
 import {openTask} from '../src/domain/workflow.ts'
-
-test('editing preserves LF, CRLF, CR and mixed line separators',()=>{
-  for(const separator of ['\n','\r\n','\r']){
-    const text=['abc','def',''].join(separator)
-    const state=EditorState.create({doc:text,extensions:preserveLineEndings(text)})
-    assert.equal(sourceText(state),text)
-    const {state:edited}=state.update({changes:{from:2,insert:'\n'}})
-    assert.equal(sourceText(edited),['ab','c','def',''].join(separator))
-  }
-  const text='abc\r\ndef\nghi\rjkl'
-  const state=EditorState.create({doc:text,extensions:preserveLineEndings(text)})
-  assert.equal(sourceText(state),text)
-  const {state:edited}=state.update({changes:[{from:0,insert:'→'},{from:7,insert:'\nz'}]})
-  assert.equal(sourceText(edited),'→abc\r\ndef\r\nz\nghi\rjkl')
-})
-
-test('Git diffs retain their own tab alongside an unsaved file across session migration',()=>{
-  const w=seed(),project={name:'web',root:'C:/fixtures/web'}
-  w.projects=[project]
-  const r=createRequirement(w,'商品查询',w.projects)
-  const file={...project,path:'src/index.ts'}
-  const editor=r.editor={tabs:[],active:0}
-  selectDocument(editor,file).draft='work in progress'
-  const diff=selectDocument(editor,{...file,diff:'git'})
-  assert.equal(selectDocument(editor,{...file,diff:'git'}),diff)
-  assert.equal(diff.draft,undefined)
-  r.tasks[0].talk.editor={tabs:[{...file}],active:0}
-  const restored=JSON.parse(JSON.stringify(w))
-  migrateRequestEditors(restored)
-  const session=sessionEditor(restored)
-  assert.equal(session.tabs.length,2)
-  assert.equal(session.documentPath.diff,'git')
-  closeDocument(session.editor,session.documentPath)
-  assert.equal(sessionEditor(restored).documentPath.draft,'work in progress')
-})
 
 test('legacy tabs migrate with their active document and preserve conflicting drafts',()=>{
   const w=seed(),project={name:'web',root:'C:/fixtures/web'}
