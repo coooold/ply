@@ -61,7 +61,7 @@ export function NewRequest(){
     select(prev=>[...prev,p]);setInput('');fail('')
   }
   function close(){if(!locked)modal(null)}
-  function submit(){
+  function submit(autoDeliver=false){
     if(locked)return
     const selection=name&&!duplicate?[...chosen,pending]:chosen
     if(!brief.trim())return fail('请填写需求内容或链接。')
@@ -72,10 +72,13 @@ export function NewRequest(){
       try{
         const flow=selection.length?await prepareGitFlow(w,selection,mode,merge,running):undefined
         let created:Request
-        if(!edit(()=>{created=createRequirement(w,brief,selection,flow)}))return
+        if(!edit(()=>{
+          created=createRequirement(w,brief,selection,flow)
+          if(autoDeliver)created.autoDeliver=true
+        }))return
         modal(null)
         if(flow&&mode!=='worktree')for(const p of flow.workspaces)void loadProject(p.workspaceRoot,true).catch(()=>{})
-        void plan(created!)
+        if(!autoDeliver)void plan(created!)
       }catch(e){fail(e instanceof Error?e.message:String(e))}
     })
   }
@@ -114,20 +117,27 @@ export function NewRequest(){
         <fieldset className="git-mode" disabled={!linked}>
           <legend>开发方式</legend>
           <div>{(Object.keys(workflowNames) as GitMode[]).map(value=><label key={value}>
-            <input type="radio" name="workflow" checked={mode===value} onChange={()=>{chooseMode(value);fail('')}}/>{workflowNames[value]}
+            <input type="radio" name="workflow" checked={mode===value} onChange={()=>{
+              if((mode==='branch')!==(value==='branch'))setMerge(false)
+              chooseMode(value)
+              fail('')
+            }}/>{workflowNames[value]}
           </label>)}</div>
           <small>{!linked?'关联 Git 项目后可选择开发方式。':mode==='default'?'在各项目原目录切换到默认分支，直接开发。':
             mode==='branch'?'从各自的默认分支创建新分支，在原目录切换并开发。':
             <>从默认分支创建新分支和工作树，原目录保持不变。<br/>{treePath}</>}</small>
-          {linked&&mode!=='default'&&<label><input type="checkbox" checked={merge} onChange={e=>setMerge(e.target.checked)}/>完成开发后合并到默认分支</label>}
-          {linked&&mode!=='default'&&<small>完成开发后，右键点击需求，在「工作空间配置」中确认{merge?'合并已提交的改动':'保留分支，不合并'}，届时仍可更改。</small>}
+          {linked&&mode!=='default'&&<label><input type="checkbox" checked={merge} onChange={e=>setMerge(e.target.checked)}/>{mode==='branch'?'全部开发任务验收后自动合并到默认分支':'完成开发后合并到默认分支'}</label>}
+          {linked&&mode!=='default'&&<small>{mode==='branch'&&merge?'自动交付会提交本需求的方案与已验收改动，再合并到默认分支。':
+            `完成开发后，可在需求的「工作空间配置」中${merge?'合并已提交的改动':'确认保留分支'}。`}</small>}
         </fieldset>
-        <p className="note">{w.settings.planner} 将根据需求内容{primary?'和关联项目':''}生成方案。{primary?'方案保存在主项目的 .ply2/requirements/〈需求 ID〉/ 目录。':'方案暂存于工作区，关联项目后写入主项目。'}</p>
+        <p className="note">{w.settings.planner} 将根据需求内容{primary?'和关联项目':''}生成方案。{linked?'选择「自动交付」后会继续开发、审查和测试，通过后自动验收并归档。':'方案暂存于工作区，关联项目后写入主项目。'}</p>
         {error&&<p role="alert" className="amber">{error}</p>}
       </div>
       <div className="row bottom">
         <button type="button" className="btn" disabled={locked} onClick={close}>取消</button>
-        <button disabled={locked||!brief.trim()} className="primary">{locked?'准备中…':'创建需求'}</button>
+        <button disabled={locked||!brief.trim()} className={linked?'btn':'primary'}>{locked?'准备中…':'创建需求'}</button>
+        {linked&&<button type="button" className="primary" disabled={locked||!brief.trim()} onClick={()=>submit(true)}
+          title="生成方案、按依赖开发，审查和测试通过后自动验收并归档">自动交付</button>}
       </div>
     </form>
   </dialog>

@@ -54,6 +54,13 @@ try{
   assert.match(changedRow, /待审\\\|复核/)
   assert.deepEqual(changedRows,originalRows,'表格单元格改动保留其他行及原对齐线')
 
+  await button(page,'整列居中').click()
+  const centered=await saveFile()
+  assert.match(centered,/\|\s*:-+\s*\|\s*:-+:\s*\|/)
+  assert.equal(centered.replace(/\|\s*:-+\s*\|\s*:-+:\s*\|/,'| :--- | ---: |'),changedTable,'对齐只改分隔行')
+  await body.press('Control+z')
+  assert.equal(await saveFile(),changedTable)
+
   await button(body,'编辑图表').click()
   const diagram=body.locator('.ply-mermaid-source')
   await diagram.waitFor()

@@ -45,5 +45,9 @@ export function useProjects(w:Workspace){
     restore()
   },[request,chat,JSON.stringify(roots)])
 
-  return {projects,remember,load}
+  function forget(removed:string[]){
+    for(const root of removed)loading.current.delete(root)
+    setProjects(prev=>prev.filter(project=>!removed.includes(project.root)))
+  }
+  return {projects,remember,load,forget}
 }

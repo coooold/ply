@@ -2,6 +2,14 @@ import {request,type GitFlow,type Request,type Workspace} from './workflow.ts'
 import type {FlowDefinition} from './flowDefinition.ts'
 
 export type Association={name:string,root?:string}
+
+export function removeRequirement(w:Workspace,request:Request){
+  const index=w.requests.indexOf(request)
+  if(index<0)return
+  w.requests.splice(index,1)
+  if(index<w.active)w.active--
+  else if(index===w.active)w.active=Math.max(0,Math.min(index,w.requests.length-1))
+}
 export type Plan={title:string,goal:string,criteria:string[],implementation:string,verification:string[]}
 
 export function requirementLink(brief:string){
@@ -53,8 +61,8 @@ export function createRequirement(w:Workspace,input:string,selection:Association
   return r
 }
 
-export function planPrompt(r:Request,content:string){
-  return '请根据以下需求拟定简体中文产品方案和技术方案。首个项目为主项目，说明其他项目的协作范围。列出具体、可验证的验收条件和测试步骤。只返回 JSON 对象，格式为 {"title":"简短标题","goal":"产品目标与用户场景","criteria":["验收条件"],"implementation":"实现思路与项目分工","verification":["验证步骤"]}。请结合关联项目的实际情况分析以下 JSON 中的需求资料。如果内容仅为登录页或无法判断需求，返回 {"error":"未获取需求正文"}。\n'+JSON.stringify({projects:r.projects,content})
+export function planPrompt(r:Request,content:string,context?:string){
+  return '请根据以下需求拟定简体中文产品方案和技术方案。首个项目为主项目，说明其他项目的协作范围。列出具体、可验证的验收条件和测试步骤。只返回 JSON 对象，格式为 {"title":"简短标题","goal":"产品目标与用户场景","criteria":["验收条件"],"implementation":"实现思路与项目分工","verification":["验证步骤"]}。请结合关联项目的实际情况分析以下 JSON 中的需求资料。如果内容仅为登录页或无法判断需求，返回 {"error":"未获取需求正文"}。\n'+JSON.stringify({projects:r.projects,content,context:context||undefined})
 }
 
 export function parsePlan(reply:string):Plan{

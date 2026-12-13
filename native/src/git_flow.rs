@@ -11,6 +11,9 @@ use std::{
 
 use crate::repository;
 
+mod deletion;
+pub use deletion::delete;
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -41,6 +44,19 @@ pub struct ProjectWorkspace {
     pub default_branch: String,
     pub branch: String,
     pub mode: Mode,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MergeConflict {
+    workspace: ProjectWorkspace,
+    files: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum MergeResult {
+    Merged,
+    Conflict { conflicts: Vec<MergeConflict> },
 }
 
 pub struct Prepared {
@@ -272,7 +288,15 @@ pub(crate) fn check_idle(root: &Path) -> Result<(), String> {
             .try_exists()
             .map_err(|error| error.to_string())?
         {
-            return Err(format!("{}：请先结束正在进行的 Git 操作", root.display()));
+            let action = if operation == "MERGE_HEAD" {
+                "合并"
+            } else {
+                "操作"
+            };
+            return Err(format!(
+                "{}：请先结束正在进行的 Git {action}",
+                root.display()
+            ));
         }
     }
     Ok(())
@@ -781,13 +805,53 @@ pub fn finish(
     workspaces: &[ProjectWorkspace],
     merge_to_default: bool,
 ) -> Result<(), String> {
+    match finish_workspaces(requirement_id, workspaces, merge_to_default, None)? {
+        MergeResult::Merged => Ok(()),
+        MergeResult::Conflict { conflicts } => Err(conflicts
+            .iter()
+            .map(|conflict| {
+                format!(
+                    "{}：合并到 {} 会产生冲突，请先处理冲突",
+                    conflict.workspace.project_root.display(),
+                    conflict.workspace.default_branch
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")),
+    }
+}
+
+pub fn auto_merge(
+    requirement_id: &str,
+    workspaces: &[ProjectWorkspace],
+    expected_heads: Option<&[String]>,
+) -> Result<MergeResult, String> {
+    if workspaces
+        .iter()
+        .any(|workspace| workspace.mode != Mode::Branch)
+    {
+        return Err("自动合并仅适用于独立分支".into());
+    }
+    finish_workspaces(requirement_id, workspaces, true, expected_heads)
+}
+
+fn finish_workspaces(
+    requirement_id: &str,
+    workspaces: &[ProjectWorkspace],
+    merge_to_default: bool,
+    expected_heads: Option<&[String]>,
+) -> Result<MergeResult, String> {
     let feature = feature_branch(requirement_id)?;
     if workspaces.is_empty() {
         return Err("找不到需求对应的 Git 工作区".into());
     }
+    if expected_heads.is_some_and(|heads| heads.len() != workspaces.len()) {
+        return Err("缺少需求分支的交付版本".into());
+    }
     let mut repositories = HashSet::new();
     let mut merges = Vec::new();
-    for workspace in workspaces {
+    let mut conflicts = Vec::new();
+    for (index, workspace) in workspaces.iter().enumerate() {
         verify_workspace(requirement_id, &feature, workspace, &mut repositories)?;
         let root = &workspace.project_root;
         let path = &workspace.workspace_root;
@@ -797,6 +861,12 @@ pub fn finish(
         if source.branch.as_deref() != Some(expected) {
             return Err(format!(
                 "{}：当前分支已变化，请切回 {expected}",
+                path.display()
+            ));
+        }
+        if expected_heads.is_some_and(|heads| heads[index] != source.head) {
+            return Err(format!(
+                "{}：需求分支版本已变化，请重新核对交付",
                 path.display()
             ));
         }
@@ -830,15 +900,24 @@ pub fn finish(
                     "--write-tree",
                     "--name-only",
                     "--no-messages",
+                    "-z",
                     &base,
                     &source.head,
                 ],
             )?;
             if output.status.code() == Some(1) {
-                return Err(format!(
-                    "{}：合并到 {default} 会产生冲突，请先处理冲突",
-                    root.display()
-                ));
+                let files = output
+                    .stdout
+                    .split(|byte| *byte == 0)
+                    .skip(1)
+                    .filter(|entry| !entry.is_empty())
+                    .map(|entry| String::from_utf8_lossy(entry).into_owned())
+                    .collect();
+                conflicts.push(MergeConflict {
+                    workspace: workspace.clone(),
+                    files,
+                });
+                continue;
             }
             if !output.status.success() {
                 return Err(git_error(root, &output));
@@ -853,6 +932,10 @@ pub fn finish(
         });
     }
 
+    if !conflicts.is_empty() {
+        return Ok(MergeResult::Conflict { conflicts });
+    }
+
     let mut merged = Vec::new();
     for merge in merges {
         if let Err(error) = merge.apply() {
@@ -864,7 +947,7 @@ pub fn finish(
         }
         merged.push(merge.workspace.project_root.display().to_string());
     }
-    Ok(())
+    Ok(MergeResult::Merged)
 }
 
 impl Merge<'_> {
@@ -1202,6 +1285,176 @@ mod tests {
     }
 
     #[test]
+    fn deletes_only_the_demand_worktree_and_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = repo(dir.path(), "one");
+        let prepared = prepare(
+            dir.path(),
+            "req-1",
+            Mode::Worktree,
+            std::slice::from_ref(&project),
+        )
+        .unwrap();
+        let other = prepare(
+            dir.path(),
+            "req-2",
+            Mode::Worktree,
+            std::slice::from_ref(&project),
+        )
+        .unwrap();
+        let worktree = &prepared.workspaces[0].workspace_root;
+        let other_worktree = &other.workspaces[0].workspace_root;
+        commit(worktree, "feature.txt", "feature");
+        fs::write(worktree.join("untracked.txt"), "discarded").unwrap();
+        fs::write(other_worktree.join("untracked.txt"), "retained").unwrap();
+        fs::write(project.root.join("untracked.txt"), "retained").unwrap();
+        let initial_default = branch_head(&project.root, "main").unwrap();
+
+        delete("req-1", &prepared.workspaces).unwrap();
+        delete("req-1", &prepared.workspaces).unwrap();
+        assert!(!worktree.exists());
+        assert!(!worktree.parent().unwrap().exists());
+        assert!(branch_head(&project.root, "ply2/req-1").unwrap().is_none());
+        assert_eq!(branch_head(&project.root, "main").unwrap(), initial_default);
+        for root in [&project.root, other_worktree] {
+            assert_eq!(
+                fs::read_to_string(root.join("untracked.txt")).unwrap(),
+                "retained"
+            );
+        }
+        assert!(branch_head(&project.root, "ply2/req-2").unwrap().is_some());
+    }
+
+    #[test]
+    fn clears_the_git_registration_of_an_already_missing_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = repo(dir.path(), "one");
+        let prepared = prepare(
+            dir.path(),
+            "req-1",
+            Mode::Worktree,
+            std::slice::from_ref(&project),
+        )
+        .unwrap();
+        let missing = &prepared.workspaces[0].workspace_root;
+        let preserved = dir.path().join("preserved");
+        fs::rename(missing, &preserved).unwrap();
+
+        delete("req-1", &prepared.workspaces).unwrap();
+        assert!(!missing.exists());
+        assert!(preserved.join("base.txt").exists());
+        assert!(branch_head(&project.root, "ply2/req-1").unwrap().is_none());
+    }
+
+    #[test]
+    fn protects_shared_in_place_files_and_leaves_default_checkouts_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = repo(dir.path(), "one");
+        let prepared = prepare(
+            dir.path(),
+            "req-1",
+            Mode::Branch,
+            std::slice::from_ref(&project),
+        )
+        .unwrap();
+        commit(&project.root, "feature.txt", "feature");
+        let draft = project.root.join("draft.txt");
+        fs::write(&draft, "shared draft").unwrap();
+        let conflicting = project.root.join("feature.txt");
+        fs::write(&conflicting, "uncommitted edit").unwrap();
+        assert!(delete("req-1", &prepared.workspaces).is_err());
+        assert_eq!(
+            checkout(&project.root).unwrap().branch.as_deref(),
+            Some("ply2/req-1")
+        );
+        assert_eq!(fs::read_to_string(&draft).unwrap(), "shared draft");
+        assert_eq!(
+            fs::read_to_string(&conflicting).unwrap(),
+            "uncommitted edit"
+        );
+
+        fs::write(&conflicting, "feature").unwrap();
+        delete("req-1", &prepared.workspaces).unwrap();
+        assert_eq!(
+            checkout(&project.root).unwrap().branch.as_deref(),
+            Some("main")
+        );
+        assert!(branch_head(&project.root, "ply2/req-1").unwrap().is_none());
+        assert!(!conflicting.exists());
+        assert_eq!(fs::read_to_string(&draft).unwrap(), "shared draft");
+
+        let default = prepare(
+            dir.path(),
+            "req-2",
+            Mode::Default,
+            std::slice::from_ref(&project),
+        )
+        .unwrap();
+        fs::write(&draft, "retained").unwrap();
+        delete("req-2", &default.workspaces).unwrap();
+        assert_eq!(
+            checkout(&project.root).unwrap().branch.as_deref(),
+            Some("main")
+        );
+        assert_eq!(fs::read_to_string(&draft).unwrap(), "retained");
+    }
+
+    #[test]
+    fn leaves_an_external_checkout_of_the_requirement_branch_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = repo(dir.path(), "one");
+        let prepared = prepare(
+            dir.path(),
+            "req-1",
+            Mode::Branch,
+            std::slice::from_ref(&project),
+        )
+        .unwrap();
+        switch(&project.root, "main").unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        git(
+            &project.root,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("add"),
+                elsewhere.as_os_str(),
+                OsStr::new("ply2/req-1"),
+            ],
+        )
+        .unwrap();
+
+        assert!(delete("req-1", &prepared.workspaces)
+            .unwrap_err()
+            .contains("其他工作树"));
+        assert!(elsewhere.join("base.txt").exists());
+        assert!(branch_head(&project.root, "ply2/req-1").unwrap().is_some());
+        assert_eq!(
+            checkout(&project.root).unwrap().branch.as_deref(),
+            Some("main")
+        );
+    }
+
+    #[test]
+    fn preflights_all_worktree_paths_before_deleting_any() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = [repo(dir.path(), "one"), repo(dir.path(), "two")];
+        let prepared = prepare(dir.path(), "req-1", Mode::Worktree, &projects).unwrap();
+        let first = &prepared.workspaces[0].workspace_root;
+        let replaced = &prepared.workspaces[1].workspace_root;
+        fs::rename(replaced, dir.path().join("moved")).unwrap();
+        fs::create_dir(replaced).unwrap();
+        let data = replaced.join("unrelated.txt");
+        fs::write(&data, "retained").unwrap();
+
+        assert!(delete("req-1", &prepared.workspaces).is_err());
+        assert!(first.join("base.txt").exists());
+        assert_eq!(fs::read_to_string(data).unwrap(), "retained");
+        for project in &projects {
+            assert!(branch_head(&project.root, "ply2/req-1").unwrap().is_some());
+        }
+    }
+
+    #[test]
     fn rollback_removes_unused_worktrees_and_preserves_ignored_files() {
         let dir = tempfile::tempdir().unwrap();
         let projects = [repo(dir.path(), "one"), repo(dir.path(), "two")];
@@ -1271,6 +1524,72 @@ mod tests {
         for (project, old_head) in projects.iter().zip(old_heads) {
             assert_eq!(checkout(&project.root).unwrap().head, old_head);
             check_clean(&project.root).unwrap();
+        }
+    }
+
+    #[test]
+    fn automatic_branch_merge_waits_for_resolved_and_committed_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = [repo(dir.path(), "one"), repo(dir.path(), "two")];
+        let prepared = prepare(dir.path(), "req-1", Mode::Branch, &projects).unwrap();
+        let [first, second] = projects.each_ref().map(|project| &project.root);
+        let conflicting_file = "合并 冲突.txt";
+        commit(first, "feature.txt", "first project feature");
+        commit(second, conflicting_file, "feature version");
+        switch(second, "main").unwrap();
+        commit(second, conflicting_file, "default version");
+        activate("req-1", &prepared.workspaces).unwrap();
+        let initial_default = branch_head(first, "main").unwrap();
+
+        fs::write(second.join("draft.txt"), "uncommitted work").unwrap();
+        let dirty = auto_merge("req-1", &prepared.workspaces, None).unwrap_err();
+        assert!(dirty.contains("未提交"), "{dirty}");
+        fs::remove_file(second.join("draft.txt")).unwrap();
+        let MergeResult::Conflict { conflicts } =
+            auto_merge("req-1", &prepared.workspaces, None).unwrap()
+        else {
+            panic!("expected a merge conflict");
+        };
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].workspace.project_root, *second);
+        assert_eq!(conflicts[0].workspace.branch, "ply2/req-1");
+        assert_eq!(conflicts[0].files, [conflicting_file]);
+        assert_eq!(branch_head(first, "main").unwrap(), initial_default);
+        check_clean(second).unwrap();
+
+        assert!(git(second, ["merge", "--no-commit", "--no-ff", "main"]).is_err());
+        fs::write(second.join(conflicting_file), "combined version").unwrap();
+        git(second, ["add", "--", conflicting_file]).unwrap();
+        assert!(auto_merge("req-1", &prepared.workspaces, None)
+            .unwrap_err()
+            .contains("正在进行的 Git 合并"));
+        git(second, ["commit", "--no-edit"]).unwrap();
+
+        let expected_heads = [first, second].map(|root| checkout(root).unwrap().head);
+        let changed_heads = [initial_default.clone().unwrap(), expected_heads[1].clone()];
+        assert!(
+            auto_merge("req-1", &prepared.workspaces, Some(&changed_heads))
+                .unwrap_err()
+                .contains("需求分支版本已变化")
+        );
+        assert_eq!(branch_head(first, "main").unwrap(), initial_default);
+        assert!(matches!(
+            auto_merge("req-1", &prepared.workspaces, Some(&expected_heads)).unwrap(),
+            MergeResult::Merged
+        ));
+        assert_eq!(
+            git(first, ["show", "main:feature.txt"]).unwrap(),
+            "first project feature"
+        );
+        assert_eq!(
+            git(second, ["show", &format!("main:{conflicting_file}")]).unwrap(),
+            "combined version"
+        );
+        for root in [first, second] {
+            assert_eq!(
+                checkout(root).unwrap().branch.as_deref(),
+                Some("ply2/req-1")
+            );
         }
     }
 }

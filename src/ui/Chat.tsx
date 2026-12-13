@@ -1,12 +1,15 @@
 import {agents,efforts,models,supportsFast,type Agent,type AgentOptions,type Effort} from '../domain/agents.ts'
 import {ChatDirectory} from './ChatDirectory'
 import {ChatLog,StopButton} from './ChatLog'
+import {ChatInsights} from './ChatInsights'
 import {useComposerPopover} from './useComposerPopover'
 import {useEffect,useRef,useState} from 'react'
 import {ArrowUp,ChevronDown,MessageSquare,Paperclip,Zap} from 'lucide-react'
 import type {ChatAttachment} from '../domain/chatAttachments.ts'
 import {label} from '../domain/workflow.ts'
 import {newRequestInput} from '../domain/conversation.ts'
+import {executionContext,soloContext} from '../domain/chatContext.ts'
+import {runScope} from '../domain/taskRuns.ts'
 import {defaultsFor} from './sessionActions'
 import {useApp} from './context'
 import {Attachments,readAttachment} from './ChatAttachments'
@@ -26,6 +29,11 @@ export function Chat(){
   const upload=useRef<HTMLInputElement>(null)
   const [reading,read]=useState(0)
   const active=running.find(job=>job.channel===channel)
+  const task=!solo&&!node?t:undefined
+  const primary=task&&runScope({request:r,task,channel,title:label(task)}).find(project=>
+    project.root&&!w.projects?.some(registered=>registered.root===project.root&&registered.folder))?.root
+  const references=solo?soloContext(w,solo):node?executionContext(w,r,node.id):task?
+    executionContext(w,r,task,task.scopedProject&&r.primaryRoot!==primary):[]
   const defaults=(agent:Agent)=>defaultsFor(channel,agent)
   const options=channel.composer??defaults(channel.agent)
   const modelChoices=models[options.agent]
@@ -77,7 +85,10 @@ export function Chat(){
       {node&&!current&&<small className="green">流程已完成</small>}
     </div>
     <ChatDirectory/>
-    <RunControls channel={channel}/>
+    <div className="chat-controls">
+      <RunControls channel={channel}/>
+      <ChatInsights key={title} channel={channel} run={active?.run} references={references}/>
+    </div>
     <ChatLog channel={channel} run={active?.run} node={!!node} insert={insert}/>
     <div className="compose" aria-busy={reading>0}>
       <Attachments items={channel.attachments} remove={id=>edit(()=>{

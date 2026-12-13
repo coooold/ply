@@ -26,6 +26,9 @@
 .task-changes-controls button{min-height:25px;padding:3px 6px}
 .task-changes-controls button svg{width:13px;height:13px}
 .task-changes-spacer{flex:1}
+.task-checkpoint-controls{display:flex;gap:8px;padding:5px 8px;border-bottom:1px solid var(--line);background:var(--panel)}
+.task-checkpoint-controls select{min-width:0;flex:1}
+.task-checkpoint-controls button{flex:none}
 .task-change-notice{
   flex:none;
   max-height:20%;
@@ -117,6 +120,7 @@
 .task-change-comment-card,.task-change-commit-history article{display:grid;gap:4px;padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:var(--panel)}
 .task-change-comment-card .task-change-comment-link{display:block;flex:1;min-width:0;padding:2px 0;text-align:left;overflow:hidden;text-overflow:ellipsis;color:var(--blue)}
 .task-change-comment-card .task-change-comment-link:disabled{color:var(--dim)}
+.task-change-comment-card:focus{outline:1px solid var(--blue);outline-offset:-1px}
 .task-change-comment-card code{display:block;white-space:pre;overflow:auto;padding:3px 6px;background:var(--bg);user-select:text}
 .task-change-comment-card p,.task-change-commit-history article{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .task-change-select-list{display:grid;gap:6px;margin:4px 0}

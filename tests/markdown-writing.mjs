@@ -5,6 +5,7 @@ import {button,chooseProject,projectFixture,projectTree,readDisk} from './fixtur
 
 const fixture=projectFixture('writing',{
   'draft.md':'','table.md':'','blocks.md':'',
+  'diagram.md':'开头\n\n~~~mermaid\nflowchart LR\n  A --> B\n~~~\n\n## 结论\n',
   'find.md':'# 发布说明\n\n先**发布**，再归档。\n\n| 项目 | 状态 |\n| --- | --- |\n| A | 发布 |\n\n~~~mermaid\nflowchart LR\n  A[上传] --> B[发布]\n~~~'
 })
 const browser=await launchBrowser()
@@ -50,7 +51,17 @@ try{
   assert.equal(await rows.count(),3)
   assert.equal(await rows.first().locator('th').count(),2)
   await press('Control+y')
-  assert.match(await save('table.md'),/审查\s*\|\s*140\s*\|\s*小王/)
+  await body.getByText('140',{exact:true}).click()
+  await click('整列右对齐')
+  await body.getByText('小赵',{exact:true}).click()
+  await paste('"小赵\n复核"\t完成')
+  const tableText=await save('table.md')
+  assert.match(tableText,/审查\s*\|\s*140\s*\|\s*小王/)
+  assert.match(tableText,/小赵<br>复核/)
+  await page.reload()
+  await body.getByText('320',{exact:true}).waitFor()
+  assert.equal(await rows.nth(2).locator('td').nth(2).locator('br').count(),1)
+  assert.ok(await rows.evaluateAll(list=>list.every(row=>getComputedStyle(row.cells[1]).textAlign==='right')))
 
   await open('draft.md')
   const menu=page.getByRole('listbox',{name:'插入内容'})
@@ -70,6 +81,10 @@ try{
   await href.fill('https://example.com/next')
   await href.press('Enter')
   assert.equal(await body.locator('a').getAttribute('href'),'https://example.com/next')
+  assert.ok(await body.evaluate(el=>el===document.activeElement),'应用链接后可立即继续输入')
+  await press('Control+k')
+  await button(page,'移除链接').waitFor()
+  await press('Escape')
   await body.press('Control+End')
   await press('Enter')
   await press('Control+k')
@@ -78,7 +93,7 @@ try{
   await body.locator('a').filter({hasText:'https://example.com/new'}).waitFor()
   await body.press('Control+End')
   await press('Enter')
-  await type('/table')
+  await page.keyboard.type('/table')
   await menu.getByRole('option',{name:'表格',exact:true}).click()
   assert.equal(await rows.count(),3)
   assert.doesNotMatch(await save('draft.md'),/\/table/)
@@ -141,6 +156,13 @@ try{
   await open('draft.md')
   assert.equal(await search.count(),0)
   assert.equal(await body.locator('.md-match').count(),0)
+  await open('find.md')
+  assert.equal(await body.locator('.md-match').count(),0,'重新打开文件不残留查找高亮')
+  await open('diagram.md')
+  await click('编辑图表')
+  await click('完成编辑')
+  assert.equal(await button(page,'保存').isDisabled(),true,'只查看图表源码不应修改文档')
+  assert.equal(await body.locator(':scope > p').count(),1,'图表与标题之间不插入空段')
   assert.deepEqual(errors,[])
   console.log('PASS Markdown 连续输入、斜杠菜单、电子表格粘贴、链接、图表、代码和跨格式查找替换')
 }finally{await browser.close()}

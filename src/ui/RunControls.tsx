@@ -1,9 +1,13 @@
-import {useState} from 'react'
+import {Delivery} from './Delivery'
+import {matchesVersion,reviewTask,testTask} from '../domain/automation.ts'
+import {defaultsFor} from './sessionActions'
+import {snapshot} from '../platform/taskChanges.ts'
+import {useEffect,useState} from 'react'
 import {ChevronDown,ChevronUp,FileDiff,Play,X} from 'lucide-react'
 import {useApp} from './context'
 import {advance,waiting,done,get,label,reject,needsProjectTests,recordRun,type Thread,type Task} from '../domain/workflow.ts'
 import {attachmentError} from '../domain/chatAttachments.ts'
-import {blocked,targets} from '../domain/taskRuns.ts'
+import {blocked,inbox,targets,visit} from '../domain/taskRuns.ts'
 import {openTaskSession} from '../domain/sessionEditor.ts'
 import {usePlanning} from './usePlanning'
 import {send as decide} from '../domain/conversation.ts'
@@ -11,15 +15,38 @@ import {projectOperation,runTests,type Runner} from '../platform/projects'
 import './run-controls.css'
 
 export function RunControls({channel}:{channel:Thread}){
-  const {w,r,t,edit}=useApp()
+  const {w,r,t,edit,send}=useApp()
   const task=w.chat<0&&r&&!r.activeNode?t:undefined
   return <div className="run-controls">
+    {w.chat<0&&r?.autoDeliver&&<DeliveryProgress channel={channel}/>}
+    {w.chat<0&&r?.gitFlow?.mergeError&&<div className="run-row"><span className="amber" title={r.gitFlow.mergeError}>{r.gitFlow.mergeError}</span><button onClick={()=>document.querySelector<HTMLElement>('.sidebar-request:has(.current-request) .project-links')?.showPopover()}>处理合并</button></div>}
     {w.chat<0&&r?.planError&&<PlanIssue/>}
     {channel.awaitingReply&&<div className="run-row"><span className="amber" title={channel.awaitingReply}>等待你的回复</span>
-      <button onClick={()=>edit(()=>{delete channel.awaitingReply})}>标为已处理</button></div>}
-    {task&&<TaskBar key={w.active+'-'+task.id+'-'+task.rev} task={task}/>}
-    {w.chat<0&&r?.activeNode==='plan'&&<PlanButton/>}
+      {r?.autoDeliver&&r.activeNode&&w.chat<0?<button onClick={()=>void send(channel,'请根据当前项目和已有回复重新核对阻塞项，条件满足后继续推进。')}>重新核对</button>:
+        <button onClick={()=>edit(()=>{delete channel.awaitingReply})}>标为已处理</button>}</div>}
+    {task&&<TaskBar key={w.active+'-'+task.id} task={task}/>}
+    {w.chat<0&&r?.activeNode==='plan'&&!r.autoDeliver&&<PlanButton/>}
     <QueueControls channel={channel}/>
+  </div>
+}
+function DeliveryProgress({channel}:{channel:Thread}){
+  const {r,w,edit,running}=useApp()
+  const tasks=r.tasks.filter(t=>t.kind!=='设计')
+  const completed=tasks.filter(done).length
+  const issue=inbox(w).find(item=>item.request===r)
+  const active=tasks.filter(t=>t.talk.active)
+  const node=r.flow?.definition.nodes.find(n=>n.id===r.flow?.current)
+  const progress=tasks.length?' · '+completed+'/'+tasks.length:''
+  const pending=r.gitFlow?.autoMerge&&r.gitFlow.merge&&!r.gitFlow.completed
+  const status=r.paused?'已暂停':issue?((issue.task?'T'+issue.task.id+' · ':'')+issue.reason):
+    r.needsPlan?(running.some(job=>job.channel===r.talk)?'生成方案中':'等待执行'):
+    completed<tasks.length?(active.length?active.map(t=>'T'+t.id+' '+(t.talk.active?.turn.quality?.kind??t.phase)).join('、'):'等待执行'):
+    node?.title??(pending?'等待合并':r.gitFlow?.completed==='merged'?'已合并':'已归档')
+  return <div className="run-row">
+    <span role="status" className={issue||r.paused?'amber':!node&&!pending?'green':'blue'} title={issue?.title||status}>自动交付{progress} · {status}</span>
+    {r.paused?<button onClick={()=>edit(()=>{r.paused=false})}>恢复需求</button>:
+      issue&&issue.channel!==channel?<button onClick={()=>edit(()=>visit(w,issue))}>去处理</button>:null}
+    <Delivery/>
   </div>
 }
 function PlanIssue(){
@@ -35,6 +62,7 @@ function PlanButton(){
   const {r,enqueuePlan}=useApp()
   return r.tasks.some(t=>t.kind==='开发')?<div className="run-row">
     <span>开发计划 · {r.tasks.filter(t=>t.kind==='开发'&&done(t)).length} / {r.tasks.filter(t=>t.kind==='开发').length} 已验收</span>
+    <Delivery/>
     <button className="blue" onClick={()=>enqueuePlan(r)}><Play/>按依赖执行</button>
   </div>:null
 }
@@ -59,14 +87,14 @@ function QueueControls({channel:c}:{channel:Thread}){
     {open&&queue.map((turn,i)=><div className="run-row queued-turn" key={turn.id}>
       <span title={turn.text}>{turn.options.agent} · {turn.text||turn.attachments?.[0]?.name}</span>
       {i>0&&<button title="提前执行" aria-label="提前执行" onClick={()=>edit(()=>{queue.splice(i,1);queue.unshift(turn)})}><ChevronUp/></button>}
-      <button title="移回输入框" onClick={()=>edit(()=>{
+      {!turn.quality&&<button title="移回输入框" onClick={()=>edit(()=>{
         const merged=[...new Map([...c.attachments??[],...turn.attachments??[]].map(a=>[a.id,a])).values()]
         const error=attachmentError(merged)
         if(error)throw Error(error)
         queue.splice(i,1)
         c.draft=[c.draft,turn.text].filter(Boolean).join('\n')
         if(merged.length)c.attachments=merged
-      })}>编辑</button>
+      })}>编辑</button>}
       <button aria-label="取消排队" title="取消排队" onClick={()=>edit(()=>{queue.splice(i,1)})}><X/></button>
     </div>)}
   </>
@@ -76,6 +104,7 @@ function TaskBar({task:t}:{task:Task}){
   const {r,w,edit,showChanges,viewingChanges,send,exclusive}=useApp()
   const [mode,setMode]=useState<'test'|'reject'|''>('')
   const [note,setNote]=useState('')
+  useEffect(()=>{setMode('');setNote('')},[t.rev])
   const deps=waiting(r,t)
   const idle=!t.talk.active&&!t.talk.queue?.length&&!r.paused&&!deps.length&&!t.draft&&!t.talk.pending&&!t.talk.hold
   const review=t.phase==='审查',testing=t.phase==='测试',accepting=t.phase==='验收'
@@ -87,10 +116,26 @@ function TaskBar({task:t}:{task:Task}){
       edit(()=>{decide(w,command);t.talk.draft=previous})
     })
   }
+  const developer=t.talk.composer??defaultsFor(t.talk,t.talk.agent)
   function next(){
+    if(accepting&&t.changes?.some(f=>!f.commit)){
+      const rev=t.rev
+      void exclusive(async()=>{
+        const roots=[...new Set(t.changes!.filter(f=>!f.commit).map(f=>f.root))]
+        const files=(await Promise.all(roots.map(root=>snapshot(root)))).flat()
+        if(t.rev!==rev||t.phase!=='验收')return
+        if(!matchesVersion(t,files)){
+          edit(()=>{t.changesError='文件已改变，请重新关联变更并审查。'})
+          return
+        }
+        edit(()=>advance(r,t))
+      })
+      return
+    }
     edit(()=>{
       if(!t.files.length&&!t.changes?.length&&!t.result)t.result=[...t.talk.messages].reverse().find(m=>m.from==='Codex'||m.from==='Claude')?.text
       advance(r,t)
+      if(review&&t.changes?.length&&t.kind==='开发'&&r.automation?.tests!==false)testTask(t,developer)
     })
   }
   function test(runner:Runner){
@@ -103,12 +148,15 @@ function TaskBar({task:t}:{task:Task}){
   return <>
     <div className="run-row">
       <span title={t.evidence||t.reason||t.result}>{t.phase} · v{t.rev}{r.paused?' · 已暂停':''}</span>
+      {t.kind!=='设计'&&!r.autoDeliver&&<Delivery/>}
       {t.kind!=='设计'&&<button aria-label="任务变更" aria-pressed={viewingChanges===t}
         onClick={()=>showChanges(viewingChanges===t?undefined:t)}><FileDiff/>变更 {t.changes?.length||0}</button>}
       {t.talk.pending?<><button onClick={()=>handle('取消')}>取消</button><button className="blue" onClick={()=>handle('确认')}>
         {t.talk.pending.type==='release'?'确认交还':'确认放弃'}</button></>:
         t.draft?<><button onClick={()=>handle('放弃编辑')}>放弃编辑</button><button className="blue" onClick={()=>handle('交还并送审')}>交还并送审</button></>:null}
       {idle&&<>
+        {review&&!!t.changes?.length&&!t.changesError&&<button onClick={()=>edit(()=>reviewTask(r,t,developer,0,true))}>自动审查</button>}
+        {testing&&!!t.changes?.length&&<button onClick={()=>edit(()=>testTask(t,developer))}>自动测试</button>}
         {review||testing||accepting?<button onClick={()=>setMode('reject')}>退回</button>:null}
         {testing&&needsProjectTests(t)?<><button onClick={()=>test('node')}>Node 测试</button><button onClick={()=>test('cargo')}>Cargo 测试</button></>:
         testing?<button className="blue" onClick={()=>setMode('test')}>登记测试</button>:
@@ -117,9 +165,12 @@ function TaskBar({task:t}:{task:Task}){
         <button className="blue" onClick={()=>void send(t.talk,'请根据需求方案完成当前任务，验证改动并说明结果。',undefined,true)}><Play/>执行任务</button>}
       </>}
     </div>
+    {t.talk.active?.turn.quality&&!r.autoDeliver&&<div className="run-row"><span className="blue">正在自动{t.talk.active.turn.quality.kind} · {t.talk.active.turn.quality.kind==='测试'?'本地项目':t.talk.active.turn.options.agent}</span></div>}
+    {t.changesError&&<div className="run-row"><span title={t.changesError} className="amber">{t.changesError}</span><button onClick={()=>showChanges(t)}>核对变更</button></div>}
+    {idle&&t.reason&&(review||testing)&&<div className="run-row"><span title={t.reason} className="amber">{t.reason}</span><button onClick={()=>void send(t.talk,'根据以下反馈修复并验证当前任务。\n'+t.reason,undefined,true)}>交给 Agent 修复</button></div>}
     {!!deps.length&&!t.talk.queue?.length&&<div className="run-row"><small>等待验收</small>{deps.map(dep=><button className="amber" key={dep.id} title={label(dep)}
       onClick={()=>edit(()=>openTaskSession(w,w.active,get(r,dep.id)))}>T{dep.id}</button>)}</div>}
-    {t.run?.rev===t.rev&&!t.run.passed&&<details><summary className="amber">测试失败</summary><pre>{t.run.output}</pre></details>}
+    {t.run?.rev===t.rev&&<details><summary className={t.run.passed?'green':'amber'}>{t.run.passed?'测试通过':'测试失败'} · {t.run.runner}</summary><pre>{t.run.output}</pre></details>}
     {accepting&&<div className="run-row"><span title={t.evidence}>v{t.rev} 审查通过 · {t.evidence}</span></div>}
     {idle&&mode&&<form className="run-row" onSubmit={e=>{
       e.preventDefault()

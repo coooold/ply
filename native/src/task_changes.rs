@@ -1,8 +1,8 @@
 use crate::git_flow::{
     check_idle, check_root, commit_head, git, git_command, git_path, symbolic_ref,
 };
-use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{ambient_authority, fs::Dir};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -357,7 +357,9 @@ fn collect_changes(
         let before_version = before.version();
         let before = before.before(scratch)?;
         let (after, after_version) = after.after(scratch, &directory, path)?;
-        let after_bytes = (checkpoint && matches!(*mode, "100644" | "100755") && text(&after).is_none())
+        let after_bytes = (checkpoint
+            && matches!(*mode, "100644" | "100755")
+            && (text(&before).is_none() || text(&after).is_none() || *old_mode == "160000"))
             .then(|| STANDARD.encode(&after));
         let (before, after, binary) = match (text(&before), text(&after)) {
             (Some(before), Some(after)) if ![old_mode, mode].contains(&&"160000") => {
@@ -497,6 +499,25 @@ pub fn commit_files(
     message: &str,
     files: &[FileChange],
 ) -> Result<String, String> {
+    commit_selected(root, root_label, message, files, false)
+}
+
+pub fn commit_delivery_files(
+    root: &Path,
+    root_label: &str,
+    message: &str,
+    files: &[FileChange],
+) -> Result<String, String> {
+    commit_selected(root, root_label, message, files, true)
+}
+
+fn commit_selected(
+    root: &Path,
+    root_label: &str,
+    message: &str,
+    files: &[FileChange],
+    delivery: bool,
+) -> Result<String, String> {
     if files.is_empty() || message.trim().is_empty() {
         return Err("请选择要提交的文件并填写提交说明".into());
     }
@@ -537,7 +558,14 @@ pub fn commit_files(
         index: Some(&scan_index),
         objects: Some(&objects),
     };
-    let captured = collect_changes(&working, &scan, &checkout, root_label, Some(&selected), false)?;
+    let captured = collect_changes(
+        &working,
+        &scan,
+        &checkout,
+        root_label,
+        Some(&selected),
+        false,
+    )?;
     let current = captured
         .iter()
         .map(|entry| (entry.file.path.as_str(), &entry.file))
@@ -608,6 +636,32 @@ pub fn commit_files(
         Err(error) => return Err(io_error(error)),
     }
     let mut original_stage = staging(&real)?;
+    if delivery {
+        let staged = working.run(
+            &["diff", "--cached", "--name-only", "--no-renames", "-z"],
+            None,
+        )?;
+        for path in nul_entries(&staged) {
+            let file = captured
+                .iter()
+                .find(|entry| entry.file.path.as_bytes() == path);
+            let matches = file.is_some_and(|entry| {
+                let actual = original_stage.get(path);
+                if entry.mode == "000000" {
+                    actual.is_none()
+                } else {
+                    let expected = format!("{} {} 0", entry.mode, entry.oid);
+                    actual.is_some_and(|items| items.len() == 1 && items[0] == expected.as_bytes())
+                }
+            });
+            if !matches {
+                return Err(format!(
+                    "{} 的暂存内容与已验收改动不一致，请先核对。",
+                    utf8(path)?
+                ));
+            }
+        }
+    }
     apply_entries(&real, &captured)?;
     let mut updated_stage = staging(&real)?;
     for path in &selected {
@@ -829,6 +883,31 @@ mod tests {
     }
 
     #[test]
+    fn delivery_keeps_staged_content_that_differs_from_the_accepted_file() {
+        let repo = Repo::new();
+        repo.write("selected.txt", "base\n");
+        repo.git(&["add", "selected.txt"]);
+        repo.git(&["commit", "-m", "initial"]);
+        let head = repo.git(&["rev-parse", "HEAD"]);
+
+        repo.write("selected.txt", "staged by user\n");
+        repo.git(&["add", "selected.txt"]);
+        repo.write("selected.txt", "accepted by task\n");
+        let files = repo.changes();
+        let error = commit_delivery_files(&repo.root, "my root", "delivery", &files).unwrap_err();
+        assert!(error.contains("暂存内容与已验收改动不一致"), "{error}");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(repo.git(&["show", ":selected.txt"]), "staged by user");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "MM selected.txt");
+
+        repo.git(&["add", "selected.txt"]);
+        let commit = commit_delivery_files(&repo.root, "my root", "delivery", &files).unwrap();
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), commit);
+        assert_eq!(repo.git(&["show", "HEAD:selected.txt"]), "accepted by task");
+        assert!(repo.git(&["status", "--porcelain"]).is_empty());
+    }
+
+    #[test]
     fn first_commit_keeps_other_staged_files_and_rejects_stale_binary_contents() {
         let repo = Repo::new();
         repo.write("other.txt", "staged\n");
@@ -895,6 +974,80 @@ mod tests {
         repo.commit(&selected).unwrap();
         assert_eq!(repo.git(&["show", "HEAD:normalized.txt"]), "updated");
         assert_eq!(repo.git(&["show", ":staged.txt"]), "staged");
+    }
+
+    #[test]
+    fn restores_only_round_files_and_preserves_preexisting_work_and_index() {
+        use serde_json::json;
+
+        let repo = Repo::new();
+        repo.write(".gitattributes", "*.txt text eol=crlf\n");
+        repo.write("tracked.txt", "original\r\n");
+        fs::create_dir(repo.root.join("nested")).unwrap();
+        repo.write("nested/deleted.txt", "restore me\r\n");
+        repo.write("binary.bin", [0, 1, 2]);
+        repo.write("other", "original");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-m", "initial"]);
+        repo.write("binary.bin", [0, 1, 3]);
+        repo.write("other", "staged");
+        repo.git(&["add", "other"]);
+        let earlier = capture(&repo.root, "my root", true).unwrap();
+
+        repo.write("tracked.txt", "changed\r\n");
+        repo.write("binary.bin", [0, 1, 4]);
+        repo.write("untracked", "discard me");
+        fs::remove_file(repo.root.join("nested/deleted.txt")).unwrap();
+        fs::remove_dir(repo.root.join("nested")).unwrap();
+        let later = capture(&repo.root, "my root", true).unwrap();
+        let files = later
+            .iter()
+            .filter(|file| file.path != "other")
+            .map(|after| {
+                let previous = earlier.iter().find(|file| file.path == after.path);
+                let before = match previous {
+                    Some(file) => json!({
+                        "present": file.status != Status::Deleted, "text": file.after,
+                        "version": file.after_version, "bytes": file.after_bytes,
+                    }),
+                    None => json!({
+                        "present": after.status != Status::Added, "text": after.before,
+                        "version": after.before_version, "fromHead": true,
+                    }),
+                };
+                serde_json::from_value(json!({
+                "root": after.root, "path": after.path, "branch": after.branch, "head": after.head,
+                "restore": before, "expected": {
+                    "present": after.status != Status::Deleted, "text": after.after,
+                    "version": after.after_version, "bytes": after.after_bytes,
+                },
+            })).unwrap()
+            })
+            .collect::<Vec<RestoreFile>>();
+        let roots = BTreeMap::from([("my root".to_owned(), repo.root.clone())]);
+        repo.write("tracked.txt", "external edit\r\n");
+        assert!(restore(&roots, &files).unwrap_err().contains("tracked.txt"));
+        assert_eq!(fs::read(repo.root.join("binary.bin")).unwrap(), [0, 1, 4]);
+        assert_eq!(
+            fs::read_to_string(repo.root.join("tracked.txt")).unwrap(),
+            "external edit\r\n"
+        );
+        assert!(!repo.root.join("nested").exists());
+
+        repo.write("tracked.txt", "changed\r\n");
+        restore(&roots, &files).unwrap();
+        assert_eq!(fs::read(repo.root.join("binary.bin")).unwrap(), [0, 1, 3]);
+        assert_eq!(
+            fs::read_to_string(repo.root.join("tracked.txt")).unwrap(),
+            "original\r\n"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.root.join("nested/deleted.txt")).unwrap(),
+            "restore me\r\n"
+        );
+        assert!(!repo.root.join("untracked").exists());
+        assert_eq!(repo.git(&["show", ":other"]), "staged");
+        assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "1");
     }
 
     #[test]

@@ -4,6 +4,7 @@ import {label,type DocumentPath,type Workspace} from './workflow.ts'
 import {matchSearch,parseLocation} from './searchMatch.ts'
 import {byScore,ContentIndex,inScope,projectKey} from './searchContent.ts'
 import {requestPlanPath} from './planFiles.ts'
+import {nodeReached} from './flowDefinition.ts'
 
 export const categories=['全部','类与类型','文件','符号','文本','需求与会话','操作'] as const
 export type Category=typeof categories[number]
@@ -11,6 +12,7 @@ export type SearchQuery={category:Category,value:string,scope:string,caseSensiti
 export type Hit={
   title:string,kind:string,score:number,ranges?:[number,number][],detail?:string,
   index?:number,id?:number,line?:number,character?:number,chat?:number,panel?:Workspace['panel'],
+  node?:string,message?:number,comment?:string,
   settings?:'settings'|'schedule'|'codePrefs'|'chatPrefs'|'skillPrefs'|'mcpPrefs'|'lspPrefs'|'queue',
   action?:'newRequest'|'newChat',source?:Pick,document?:DocumentPath
 }
@@ -87,12 +89,40 @@ export function searchNames(w:Workspace,files:SearchFile[],options:SearchQuery){
     const match=matchSearch(q,hit.title,hit.kind+' · '+aliases.replaceAll(' ',' · '))
     if(match)hits.push({...hit,...match})
   }
+  const historyPattern=q?new RegExp(q.replace(/\s+/g,' ').replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'iu'):undefined
+  function history(text:string,hit:Omit<Hit,'score'|'title'>){
+    if(!historyPattern)return
+    const content=text.replace(/\s+/g,' ').trim()
+    const match=historyPattern.exec(content)
+    if(!match)return
+    const start=Math.max(0,match.index-28)
+    const end=Math.min(content.length,Math.max(start+100,match.index+match[0].length))
+    const prefix=start?'…':''
+    const from=match.index-start+prefix.length
+    hits.push({...hit,title:prefix+content.slice(start,end)+(end<content.length?'…':''),
+      ranges:[[from,from+match[0].length]],score:content===match[0]?870:800})
+  }
   if(!slash&&(category==='需求与会话'||(!scope&&all))){
     w.requests.forEach((r,index)=>{
       add({kind:'需求',title:r.title,index})
-      r.tasks.forEach(t=>add({kind:'任务',title:label(t)+' · '+r.title,id:t.id,index},t.project))
+      r.tasks.forEach(t=>{
+        const title=label(t)+' · '+r.title
+        add({kind:'任务',title,id:t.id,index},t.project)
+        if(!historyPattern)return
+        t.talk.messages.forEach((entry,message)=>history(entry.text,{kind:'历史消息',index,id:t.id,message,detail:title+' · '+entry.from}))
+        t.changeComments?.forEach(entry=>history(entry.text,{kind:'审查评论',index,id:t.id,comment:entry.id,
+          detail:title+' · v'+entry.version+' · '+entry.path+':'+entry.line}))
+      })
+      if(historyPattern&&r.flow)for(const node of r.flow.definition.nodes){
+        if(!nodeReached(r.flow,node.id))continue
+        r.flow.sessions[node.id]?.messages.forEach((entry,message)=>history(entry.text,{kind:'历史消息',index,
+          node:node.id,message,detail:node.title+' · '+r.title+' · '+entry.from}))
+      }
     })
-    w.chats.forEach((c,chat)=>add({kind:'会话',title:c.title,chat}))
+    w.chats.forEach((c,chat)=>{
+      add({kind:'会话',title:c.title,chat})
+      if(historyPattern)c.messages.forEach((entry,message)=>history(entry.text,{kind:'历史消息',chat,message,detail:c.title+' · '+entry.from}))
+    })
   }
   if((all&&(!scope||slash))||category==='操作'){
     for(const panel of ['需求与任务','项目文件','收件箱'] as const)add({kind:'面板',title:panel,panel})

@@ -22,6 +22,6 @@ export function restoreCheckpoint(files:import('../domain/checkpoints.ts').Check
   return invoke<void>('restore_task_checkpoint',{files})
 }
 
-export async function commitFiles(root:string,message:string,files:FileChange[]):Promise<string>{
-  return invoke<string>('commit_task_changes',{root,message,files})
+export async function commitFiles(root:string,message:string,files:FileChange[],delivery=false):Promise<string>{
+  return invoke<string>('commit_task_changes',{root,message,files,...(delivery?{delivery}:{})})
 }

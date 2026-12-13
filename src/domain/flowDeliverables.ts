@@ -48,6 +48,8 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
     if(typeof name!=='string'||!name.trim())throw Error('请填写任务名称。')
     if(typeof project!=='string'||!names.includes(project))throw Error('请选择需求关联的项目。')
     if(!Array.isArray(deps)||!deps.every(taskId))throw Error('前置任务须使用任务编号。')
+    if(r.autoDeliver&&deps.some(id=>r.tasks.some(t=>t.id===id&&t.kind==='设计')))
+      throw Error('方案已随任务提供，deps 只填写有执行依赖的开发任务编号。')
     if(parentId!==undefined&&parentId!==null&&!taskId(parentId))throw Error('上级任务须使用任务编号。')
     return {name:name.trim(),project,deps:[...new Set<number>(deps)],parentId}
   })

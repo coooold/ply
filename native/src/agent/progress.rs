@@ -438,7 +438,9 @@ fn emit_usage(event: &Value, claude: bool, progress: &mut impl FnMut(Value)) {
     let cache_write = source[write_key].as_u64();
     let input = source["input_tokens"].as_u64().map(|input| {
         if claude {
-            input.saturating_add(cache_read.unwrap_or(0)).saturating_add(cache_write.unwrap_or(0))
+            input
+                .saturating_add(cache_read.unwrap_or(0))
+                .saturating_add(cache_write.unwrap_or(0))
         } else {
             input
         }
@@ -449,7 +451,10 @@ fn emit_usage(event: &Value, claude: bool, progress: &mut impl FnMut(Value)) {
         ("outputTokens", source["output_tokens"].as_u64()),
         ("cacheReadTokens", cache_read),
         ("cacheWriteTokens", cache_write),
-        ("reasoningTokens", source["reasoning_output_tokens"].as_u64()),
+        (
+            "reasoningTokens",
+            source["reasoning_output_tokens"].as_u64(),
+        ),
     ] {
         if let Some(count) = count {
             usage.insert(key.into(), json!(count));

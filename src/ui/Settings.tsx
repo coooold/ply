@@ -121,7 +121,7 @@ export function Settings({initial,saving,setSaving}:{initial:number,saving:boole
       <h4>并行执行</h4>
       {field('limit','最大并发数','同时运行的方案生成与会话请求数',Array.from({length:16},(_,i)=>i+1),' 个任务')}
       <p className="note" aria-live="polite">
-        正在运行 {running.filter(job=>!job.readingLink).length} 个请求。调整上限不会中断已有请求。
+        正在运行 {running.filter(job=>!job.readingLink&&!job.testing).length} 个请求。调整上限不会中断已有请求。
       </p>
       <h4>新需求</h4>
       {field('planner','默认 Agent','补充需求、产品方案与技术方案',agents)}
@@ -182,7 +182,7 @@ export function Queue(){
   const queued=targets(w).filter(item=>item.channel.queue?.length)
   return <>
     <div className="queue">
-      {running.map(({channel,agent,readingLink},i)=>{
+      {running.map(({channel,agent,readingLink,testing},i)=>{
         const row=jobs.rows.find(x=>x.t.talk===channel)
         const owner=w.requests.find(r=>Object.values(r.flow?.sessions??{}).some(session=>session===channel))
         const node=owner?.flow?.definition.nodes.find(n=>owner.flow!.sessions[n.id]===channel)
@@ -197,7 +197,7 @@ export function Queue(){
             else if(chat>=0)w.chat=chat
           })
           modal(null)
-        }}><span>{title}<small>{owner?.title??row?.r.title??(request>=0?'生成方案':'独立会话')}</small></span><small>{agent}</small><b className="blue">{readingLink?'读取链接':'运行中'}</b></button>
+        }}><span>{title}<small>{owner?.title??row?.r.title??(request>=0?'生成方案':'独立会话')}</small></span><small>{testing?'本地':agent}</small><b className="blue">{testing?'自动测试':readingLink?'读取链接':'运行中'}</b></button>
       })}
       {queued.map((item,i)=><button key={'q'+i} type="button" className="line" onClick={()=>{
         edit(()=>visit(w,item));modal(null)

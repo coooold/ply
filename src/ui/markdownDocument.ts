@@ -151,7 +151,11 @@ function preserveBlockLines(node:DocumentNode,original:DocumentNode,value:string
     original.forEach((row,_,index)=>oldRows.set(row,rows[index===0?0:index+1]))
     node.forEach((row,_,index)=>{
       const rowIndex=index===0?0:index+1
-      if(original.maybeChild(index)?.eq(row))updated[rowIndex]=rows[rowIndex]
+      // Column alignment is written only on the separator line.
+      const prior=original.maybeChild(index)
+      const sameCells=prior&&prior.childCount===row.childCount&&
+        row.content.content.every((cell,i)=>cell.content.eq(prior.child(i).content))
+      if(sameCells)updated[rowIndex]=rows[rowIndex]
       else if(oldRows.has(row))updated[rowIndex]=oldRows.get(row)!
     })
     let alignmentChanged=false

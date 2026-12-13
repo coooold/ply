@@ -10,6 +10,3 @@
 .run-controls pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .run-controls details{padding:6px 12px}
 .queued-turn{color:var(--dim)}
-.sidebar-inbox .pending{overflow-y:auto}
-.sidebar-inbox .todo .row>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sidebar-inbox .todo small{flex:none}

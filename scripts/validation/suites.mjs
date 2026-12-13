@@ -17,8 +17,8 @@ export const areas = {
     scenarios: ['large-file-tree','editor-unsaved','editor-save-conflict','workspace-restore']
   },
   requirements: {
-    matches: /^(requirements|request-flow|parallel-plans|task-|chat-|projects-)/,
-    paths: /^src\/(domain\/(flow|plan|request|requirements|task|conversation|chat)|ui\/(Chat|chat|NewRequest|Task|task|useChat|usePlanning|sessionActions)|platform\/(planStorage|taskChanges))/,
+    matches: /^(requirements|request-flow|parallel-plans|task-|chat-|projects-|auto-|automation|repair-resume)/,
+    paths: /^src\/(domain\/(auto|flow|plan|request|requirements|task|conversation|chat)|ui\/(Chat|chat|Delivery|RunControls|NewRequest|Task|task|useAutoMerge|useChat|usePlanning|sessionActions)|application\/commitDelivery|platform\/(planStorage|taskChanges|autoTests))/,
     extra: ['layout','session-workspace','bridge','ui'],
     scenarios: ['agent-running','agent-failed','requirement-paused','dependency-blocked','multiple-projects']
   },

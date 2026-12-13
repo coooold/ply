@@ -1,6 +1,6 @@
 import type {Editor,NodeViewRenderer,NodeViewRendererProps} from '@tiptap/core'
 import CodeBlock from '@tiptap/extension-code-block'
-import {TextSelection,type Transaction} from '@tiptap/pm/state'
+import {Selection,TextSelection,type Transaction} from '@tiptap/pm/state'
 import {loadMermaid} from './loadMermaid'
 import './markdown-diagrams.css'
 
@@ -20,16 +20,18 @@ function mermaidLanguage(language:unknown){
   return typeof language==='string'&&/^mermaid(?:\s|$)/i.test(language.trim())
 }
 
-function paragraphAfterDiagram(tr:Transaction,position:number){
+function exitDiagram(tr:Transaction,position:number){
   const block=tr.doc.nodeAt(position)
   if(!block)return false
   const after=position+block.nodeSize,$after=tr.doc.resolve(after)
-  const paragraph=tr.doc.type.schema.nodes.paragraph
-  if($after.nodeAfter?.type!==paragraph){
-    const index=$after.index()
-    if(!$after.parent.canReplaceWith(index,index,paragraph))return false
-    tr.insert(after,paragraph.create())
+  const next=Selection.findFrom($after,1)
+  if(next){
+    tr.setSelection(next).scrollIntoView()
+    return true
   }
+  const paragraph=tr.doc.type.schema.nodes.paragraph,index=$after.index()
+  if(!$after.parent.canReplaceWith(index,index,paragraph))return false
+  tr.insert(after,paragraph.create())
   tr.setSelection(TextSelection.create(tr.doc,after+1)).scrollIntoView()
   return true
 }
@@ -111,7 +113,7 @@ function diagramView({editor,node,getPos}:NodeViewRendererProps){
   toggle.onclick=()=>{
     const position=getPos()
     if(expanded&&editor.isEditable&&typeof position==='number'){
-      if(editor.commands.command(({tr})=>paragraphAfterDiagram(tr,position))){
+      if(editor.commands.command(({tr})=>exitDiagram(tr,position))){
         showSource(false)
         editor.view.focus()
       }
@@ -342,7 +344,7 @@ export const MarkdownCodeBlock=CodeBlock.extend({
         const {$from,$to}=this.editor.state.selection
         if(!this.editor.isEditable||$from.parent.type!==this.type||$to.parent!==$from.parent||
           !mermaidLanguage($from.parent.attrs.language))return false
-        return this.editor.commands.command(({tr})=>paragraphAfterDiagram(tr,$from.before()))
+        return this.editor.commands.command(({tr})=>exitDiagram(tr,$from.before()))
       }
     }
   },

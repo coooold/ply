@@ -1,3 +1,4 @@
+import type {Automation,QualityStep,QualityRecord,Contract} from './automation.ts'
 import type {ChatAttachment} from './chatAttachments.ts'
 import type {FileChange} from '../platform/taskChanges.ts'
 import type {PlanningEvent} from './planning.ts'
@@ -28,22 +29,25 @@ export type ChatStep = {id:string,title:string,detail?:string,status:'running'|'
 export type ChatUsage = {inputTokens?:number,outputTokens?:number,cacheReadTokens?:number,cacheWriteTokens?:number,reasoningTokens?:number,costUsd?:number}
 export type ChatRound = {startedAt:number,finishedAt?:number,outcome?:'done'|'failed'|'stopped',usage?:ChatUsage}
 export type ChatTrace = {agent:Agent,model?:string,steps:ChatStep[],rounds?:ChatRound[],startedAt?:number,duration:number,outcome:'done'|'failed'|'stopped',partial?:string}
-export type ChatContextReference = {kind:'方案'|'上游成果',label:string,path?:string,version?:number}
+export type ChatContextReference = {kind:'方案'|'上游成果'|'项目知识'|'接口约定',label:string,path?:string,version?:number}
 export type QueuedTurn = {
+  deferredNode?:{snapshot:string,answer:string}
   id:string, at:number, text:string, options:AgentOptions, attachments?:ChatAttachment[],
-  retryOf?:number, automatic?:boolean, execute?:boolean, resume?:boolean
+  retryOf?:number, automatic?:boolean, execute?:boolean, resume?:boolean, quality?:QualityStep
 }
 export type Checkpoint = {turn:QueuedTurn,index:number,started:number,scope:string,baseline?:FileChange[],steps?:ChatStep[],rounds?:ChatRound[],partial?:string}
 export type TaskChange=FileChange & {base:string,baseVersion?:string,commit?:string}
 export type TaskChangeComment={id:string,version:number,root:string,path:string,side:'old'|'new',line:number,code:string,text:string,sentAt?:string,resolved?:boolean}
 export type TaskChangeCommit={root:string,hash:string,paths:string[],message:string,at:string}
-export type ChatMessage = {attachments?:ChatAttachment[],context?:ChatContextReference[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number}
+export type ChatMessage = {quality?:QualityStep['kind'],attachments?:ChatAttachment[],context?:ChatContextReference[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number}
 export type Thread = {
+  deliveryScheduled?:boolean
   awaitingReply?:string, queue?:QueuedTurn[], active?:Checkpoint, interrupted?:Checkpoint, hold?:'失败'|'中断'|'已停止',
   nativeSession?:{id:string,agent:Agent,scope:string}, attachments?:ChatAttachment[],
   editor?:EditorState,pending?:{id:number,rev:number,type:'discard'|'release',draft?:string,scope?:string},agent:Agent, model?:string, composer?:AgentOptions, draft:string, messages:ChatMessage[]}
 export type TestRun = {rev:number,at:string,runner:string,passed:boolean,output:string}
 export type Task = {
+  qualityLog?:QualityRecord[]
   changeCheckpoints?:import('./checkpoints.ts').TaskCheckpoint[]
   changes?:TaskChange[],changesError?:string,changeComments?:TaskChangeComment[],changeCommits?:TaskChangeCommit[]
   scopedProject?:boolean, result?:string
@@ -59,8 +63,12 @@ export type GitMode='default'|'branch'|'worktree'
 export type GitWorkspace={
   projectId:string, projectRoot:string, workspaceRoot:string, defaultBranch:string, branch:string, mode:GitMode
 }
-export type GitFlow={id:string, mode:GitMode, workspaces:GitWorkspace[], merge:boolean, completed?:'merged'|'kept'}
+export type GitMergeConflict={workspace:GitWorkspace,files:string[]}
+export type GitFlow={id:string, mode:GitMode, workspaces:GitWorkspace[], merge:boolean, autoMerge?:boolean, completed?:'merged'|'kept',mergeError?:string,mergeConflicts?:GitMergeConflict[],deliveryHeads?:Record<string,string>}
 export type Request = {
+  autoDeliver?:boolean
+  automation?:Automation
+  contracts?:Contract[]
   id?:string
   editor?:EditorState
   flow?:RequestFlow
@@ -83,6 +91,7 @@ export type SavedProject = {name:string,root:string,folder?:boolean}
 export type ChatProject = {name:string,root?:string}
 export type SoloChat = Thread & {title:string, projects?:ChatProject[]}
 export type Workspace = {
+  knowledge?:Record<string,string>
   editor?:EditorState
   projects?:SavedProject[]
   schema:1, mode:Mode, requests:Request[], active:number, chat:number,
@@ -103,6 +112,7 @@ export function newTask(r:Request,name:string,project:string,deps:number[],files
   const t:Task={id:nextTaskId(r),name,project,deps:[...new Set(deps)],files,kind,phase:kind==='测试'?'审查':kind,
     talk:{...thread(r.talk.agent),model:r.talk.model},rev:1,view:files.length?0:'diff',tabs:files.map((_,i)=>i)}
   r.tasks.push(t)
+  if(kind!=='设计')reopenDelivery(r)
   r.lastTaskId=t.id
   return t
 }
@@ -144,6 +154,9 @@ export function schedule(w:Workspace){
 }
 export function affected(r:Request,t:Task){
   const ids=new Set([t.id])
+  // The generated implementation consumes both design documents, even though
+  // design tasks are not executable dependencies in the development queue.
+  if(r.autoDeliver&&t.kind==='设计')for(const item of r.tasks)if(item.kind!=='设计')ids.add(item.id)
   let size
   do {
     size=ids.size
@@ -161,6 +174,7 @@ export function take(r:Request,t:Task){
 export const changed=(t:Task)=>!!t.draft&&t.files.some((f,i)=>f.text!==t.draft![i])
 function invalidateVersion(t:Task){
   t.rev++; delete t.talk.pending;delete t.result
+  if(t.talk.queue?.some(q=>q.quality))t.talk.queue=t.talk.queue.filter(q=>!q.quality)
   delete t.review;delete t.test;delete t.accepted;delete t.evidence;delete t.reason
   t.phase=t.kind==='测试'?'审查':t.kind
   t.view=t.files.length?0:'diff'
@@ -171,8 +185,23 @@ export function checkInvalidation(r:Request,t:Task){
   if(locked)throw Error('请先交还 '+label(locked)+' 的草稿')
   return scope
 }
+function reopenDelivery(r:Request){
+  const flow=r.flow
+  if(!r.autoDeliver||!flow||!flow.results.plan)return
+  if(flow.current!=='review'&&flow.current!=='archive'&&flow.current!==null)return
+  flow.current='review'
+  for(const id of ['review','archive']){
+    delete flow.results[id]
+    const channel=flow.sessions[id]
+    if(!channel)continue
+    channel.deliveryScheduled=false
+    if(channel.queue)channel.queue=channel.queue.filter(turn=>!turn.automatic||turn.resume)
+  }
+}
 export function invalidate(r:Request,t:Task){
-  for(const task of checkInvalidation(r,t))invalidateVersion(task)
+  const scope=checkInvalidation(r,t)
+  if(scope.some(done))reopenDelivery(r)
+  for(const task of scope)invalidateVersion(task)
 }
 export function localSources(r:Request,t:Task){
   return t.files.map(f=>r.documents?.find(d=>d.name===t.project&&d.root===t.copyFrom&&d.path===f.path)?.source??f)

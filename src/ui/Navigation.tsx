@@ -9,6 +9,7 @@ import {movePlanTask, planChildrenByParent, removePlanTask} from '../domain/plan
 import {requestScope} from '../domain/directories.ts'
 import {useApp, type LiveJob} from './context'
 import {ProjectLinks} from './ProjectLinks'
+import {DeleteRequirement} from './DeleteRequirement'
 import {useSidebarMenu} from './SidebarMenu'
 import './navigation.css'
 
@@ -80,7 +81,7 @@ function threadStatus(channel: Thread, running: LiveJob[], paused = false) {
 
 function Status({text}: {text: string}) {
   if (!text) return null
-  return <small className={'sidebar-thread-state ' + (text === '运行中' ? 'blue' : 'amber')}>{text}</small>
+  return <small className={'sidebar-thread-state ' + (text === '运行中' ? 'blue' : text === '已完成' ? 'green' : 'amber')}>{text}</small>
 }
 
 function Arrow({open}: {open: boolean}) {
@@ -209,6 +210,7 @@ function PlanTree({request, index, current, statuses, rename}: {request: Request
 
 function RequestTree({request, index, statuses, rename}: {request: Request, index: number, statuses: Map<Task, string>, rename: Rename}) {
   const {w, r, t, edit, running,enqueuePlan} = useApp()
+  const [deleting, setDeleting] = useState(false)
   const {menu} = useSidebarMenu()
   const active = w.chat < 0 && request === r
   const open = !request.folded
@@ -231,7 +233,8 @@ function RequestTree({request, index, statuses, rename}: {request: Request, inde
       {label: '工作空间配置', icon: Settings2, run: () => showProjects(row)},
       request.tasks.some(item=>item.kind==='开发') && {label:'按依赖执行',icon:Play,run:()=>enqueuePlan(request)},
       !planning && {label: paused ? '恢复需求' : '暂停需求', icon: paused ? Play : Pause, run: togglePause},
-      !planning && {label: '重命名需求', icon: Pencil, run: () => rename(request)}
+      !planning && {label: '重命名需求', icon: Pencil, run: () => rename(request)},
+      {label: '删除需求', icon: Trash2, separate: true, run: () => setDeleting(true)}
     ])}>
       <button className="sidebar-icon sidebar-request-caret" aria-expanded={open} aria-label={(open ? '收起 ' : '展开 ') + request.title}
         title={(open ? '收起 ' : '展开 ') + request.title} onClick={toggle}><Arrow open={open}/></button>
@@ -244,60 +247,75 @@ function RequestTree({request, index, statuses, rename}: {request: Request, inde
       {paused && <button className="sidebar-icon amber" onClick={togglePause}
         aria-label="恢复需求" title={'恢复 ' + request.title}><Play aria-hidden="true"/></button>}
     </div>
+    {deleting && <DeleteRequirement request={request} close={() => setDeleting(false)}/>}
     {open && <RequestFlow request={request} active={active}>
       <PlanTree request={request} index={index} current={active && !request.activeNode ? t : undefined} statuses={statuses} rename={rename}/>
     </RequestFlow>}
   </section>
 }
 
-function SidebarStatus({pending}: {pending: number}) {
-  const {w, r, t, projects, running, edit, modal} = useApp()
+function SidebarStatus({rename}: {rename: Rename}) {
+  const {w, r, t, projects, running, edit, modal, showChanges} = useApp()
   const {menu, copy} = useSidebarMenu()
+  const taskMenu = useTaskMenu(rename)
   const task = w.chat < 0 && r ? t : undefined
   const file = task?.files[typeof task.view === 'number' ? task.view : 0]
   const primary = w.chats[w.chat]?.projects?.[0] ?? (w.chat < 0 && r ? requestScope(r)[0] : undefined)
   const expected = task && r.gitFlow?.workspaces[0]?.branch
   const actual = projects.find(project => project.root === primary?.root)?.branch
   const mismatch = expected && actual && expected !== actual
-  const branch = [primary?.name, mismatch ? '需切换到 '+expected : actual || expected || file?.branch].filter(Boolean).join(' · ')
-  function showInbox() {
-    edit(() => {w.panel = '收件箱'; w.hideInbox = false})
-    document.getElementById('workspace-inbox-toggle')?.focus()
+  const branch = actual || expected || file?.branch
+  const context = [primary?.name, mismatch ? '需切换到 ' + expected : branch].filter(Boolean).join(' · ') || w.settings.workspace
+  const active = running.filter(job => !job.readingLink && !job.testing).length
+  const items = inbox(w)
+  const expanded = items.length > 0 && !w.hideInbox
+
+  function openItem(item: typeof items[number]) {
+    edit(() => visit(w, item))
+    showChanges(item.task && ['待反馈', '变更待核对', '待审查'].includes(item.reason) && item.task.kind !== '设计' ? item.task : undefined)
   }
-  const branchName = actual || expected || file?.branch
-  return <footer className="sidebar-status" aria-label="工作区状态" {...menu('工作区状态', () => [
-    {label: '查看运行队列', icon: Play, run: () => modal('queue')},
-    {label: '打开收件箱', icon: Inbox, run: showInbox},
-    {label: '设置', icon: Settings2, run: () => modal('settings')},
-    branchName ? copy('复制分支名称', branchName) : copy('复制工作区名称', w.settings.workspace),
-    primary?.root ? copy('复制项目路径', primary.root) : false
-  ])}>
+
+  return <footer className="sidebar-status" aria-label="工作区状态">
+    <section className="sidebar-inbox">
+      <div className="row">
+        {items.length ? <button id="workspace-inbox-toggle" aria-expanded={expanded}
+          aria-controls={expanded ? 'workspace-inbox-items' : undefined}
+          onClick={() => edit(() => {w.hideInbox = expanded})}>
+          <Arrow open={expanded}/>收件箱 <span className="amber">{items.length}</span>
+        </button> : <span id="workspace-inbox-toggle" tabIndex={-1}><Inbox aria-hidden="true"/>收件箱 0</span>}
+        <button title="查看运行队列" aria-label="正在运行的 Agent" onClick={() => modal('queue')}>运行 {active} / {w.limit}</button>
+      </div>
+      {expanded && <div id="workspace-inbox-items" className="pending">
+        {items.map((item, index) => <button className="todo" key={index}
+          title={[item.request?.title, item.title, item.reason].filter(Boolean).join(' · ')}
+          {...(item.task ? taskMenu(w.requests.indexOf(item.request!), item.task) : {})}
+          onClick={() => openItem(item)}>
+          <span className="row"><span>{item.title}</span><small className="amber">{item.reason}</small></span>
+          {item.request && <small>{item.request.title}</small>}
+        </button>)}
+      </div>}
+    </section>
     <div className="row">
-      {branch && <GitBranch aria-hidden="true"/>}
-      <span className={mismatch?'amber':''} title={mismatch?'当前为 '+actual+'。右键点击需求，在「工作空间配置」中切换到 '+expected:branch || w.settings.workspace}>{branch || w.settings.workspace}</span>
-    </div>
-    <div className="row">
-      <button title="正在运行的 Agent" aria-label="正在运行的 Agent" onClick={() => modal('queue')}><Play/>运行 {running.filter(job => !job.readingLink).length} / {w.limit}</button>
-      <button className={pending ? 'amber' : ''} onClick={showInbox}><Inbox/>{pending} 待处理</button>
-      <button title="设置 (⌘ / Ctrl + ,)" aria-label="设置" onClick={() => modal('settings')}><Settings2/></button>
+      <div className={'row sidebar-context' + (mismatch ? ' amber' : '')} tabIndex={0}
+        title={mismatch ? context + '（当前为 ' + actual + '）。右键点击需求，在「工作空间配置」中切换分支' : context}
+        {...menu('工作区状态', () => [
+          branch ? copy('复制分支名称', branch) : copy('复制工作区名称', w.settings.workspace),
+          primary?.root ? copy('复制项目路径', primary.root) : false
+        ])}>
+        {branch && <GitBranch aria-hidden="true"/>}
+        <span>{context}</span>
+      </div>
+      <button title="设置 (⌘ / Ctrl + ,)" aria-label="设置" onClick={() => modal('settings')}><Settings2 aria-hidden="true"/></button>
     </div>
   </footer>
 }
 
 export function Navigation() {
-  const {w, edit, modal, jobs, running,showChanges} = useApp()
+  const {w, edit, modal, jobs, running} = useApp()
   const [renaming, rename] = useState<NamedItem>()
   const {menu, copy} = useSidebarMenu()
-  const taskMenu = useTaskMenu(rename)
-  const openInbox = !w.hideInbox
   const statuses = new Map(jobs.rows.map(({r,t,status}) => [t,
     t.talk.active?'运行中':status==='等待依赖'?status:threadStatus(t.talk,running,r.paused)||(status==='可执行'?t.phase:status)]))
-  const pending=inbox(w)
-  function openItem(item:typeof pending[number]){
-    edit(()=>visit(w,item))
-    showChanges(item.task&&['待反馈','变更待核对','待审查'].includes(item.reason)&&item.task.kind!=='设计'?item.task:undefined)
-  }
-  const toggleInbox = () => edit(() => {w.hideInbox = openInbox})
   const toggleChats = () => edit(() => {w.hideChats = !w.hideChats})
   const addChat = () => edit(() => {
     w.chats.unshift({...thread(w.settings.chat), title: '新会话'})
@@ -343,23 +361,7 @@ export function Navigation() {
         <ArrowLeft aria-hidden="true"/><span>返回工作区</span></button>}
       {w.requests.map((request, index) => <RequestTree key={index} request={request} index={index} statuses={statuses} rename={rename}/>)}
     </div>
-    <section className="sidebar-inbox">
-      <button id="workspace-inbox-toggle" className="line sectionTitle" aria-expanded={openInbox} aria-controls={openInbox ? 'workspace-inbox-items' : undefined}
-        onClick={toggleInbox} {...menu('收件箱', () => [
-          {label: openInbox ? '收起收件箱' : '展开收件箱', icon: openInbox ? ChevronRight : ChevronDown, run: toggleInbox},
-          pending.length > 0 && {label: '打开首个待办', icon: Inbox, run: () => openItem(pending[0])}
-        ])}>
-        <Arrow open={openInbox}/><span>收件箱</span><small className={pending.length ? 'amber' : ''}>{pending.length}</small>
-      </button>
-      {openInbox && <div id="workspace-inbox-items" className="pending">
-        {pending.map((item,index) => <button className="todo" key={index} title={[item.request?.title,item.title,item.reason].filter(Boolean).join(' · ')}
-          {...(item.task?taskMenu(w.requests.indexOf(item.request!),item.task):{})}
-          onClick={()=>openItem(item)}><span className="row"><span>{item.title}</span><small className="amber">{item.reason}</small></span>
-          <small>{item.request?.title||'独立会话'}</small></button>)}
-        {!pending.length && <p className="muted">暂无待处理事项</p>}
-      </div>}
-    </section>
-    <SidebarStatus pending={pending.length}/>
+    <SidebarStatus rename={rename}/>
     {renaming && <RenameDialog item={renaming} close={() => rename(undefined)}/>}
   </aside>
 }

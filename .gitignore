@@ -1,9 +1,21 @@
+# Dependencies and local tooling
 node_modules/
 .cache/
-.offline.cjs
-*.log
+/.offline.cjs
+
+# Build output and packages
 dist/
 target/
-src-tauri/gen/
-artifacts/
+/src-tauri/gen/
+/artifacts/
+*.tsbuildinfo
+
+# Test output and logs
+/coverage/
+/playwright-report/
+/test-results/
+*.log
+
+# OS metadata
 .DS_Store
+Thumbs.db

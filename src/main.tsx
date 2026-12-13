@@ -17,10 +17,12 @@ import {SidebarMenus} from './ui/SidebarMenu'
 import {Chat} from './ui/Chat'
 import {TaskChanges} from './ui/TaskChanges'
 import {recoverRuns} from './domain/taskRuns.ts'
+import {useAutoMerge} from './ui/useAutoMerge'
+import {AutomaticPlanning} from './ui/usePlanning'
 import {useSessionActions} from './ui/sessionActions'
 import {Editor} from './ui/Editor'
 import {Dialogs} from './ui/Dialogs'
-import {Context,type Modal,type LiveJob} from './ui/context'
+import {Context,type Modal,type LiveJob,type HistoryJump} from './ui/context'
 import {appearance} from './ui/Settings'
 import './style.css'
 import './preferences.css'
@@ -29,9 +31,10 @@ import './projects.css'
 function App({initial}:{initial:Workspace}){
   const w=initial
   const [viewingChanges,showChanges]=useState<Task>()
+  const [historyJump,setHistoryJump]=useState<HistoryJump>()
   const [running,setRunning]=useState<LiveJob[]>([])
   const [available,setAvailable]=useState<AgentAvailability>()
-  const {projects,remember,load:loadProject}=useProjects(w)
+  const {projects,remember,load:loadProject,forget:forgetProjects}=useProjects(w)
   const session=sessionEditor(w)
   const {documentPath,editor}=session
   const project=projects.find(p=>p.root===documentPath?.root)
@@ -149,8 +152,10 @@ function App({initial}:{initial:Workspace}){
   const actions=useSessionActions({w,edit,running,setRunning,loadProject,notify,locked})
   const changesOpen=viewingChanges&&viewingChanges===t&&!solo&&!r.activeNode
   useEffect(()=>{if(!changesOpen&&viewingChanges)showChanges(undefined)},[changesOpen,viewingChanges])
-  const controller={...actions,showChanges,viewingChanges,w,r,t,jobs,edit,modal,initialBrief,notify,projects,connect,refresh,loadProject,preview,...session,jump,openDocument,locked,exclusive,running,setRunning,available}
+  const controller={...actions,forgetProjects,showChanges,viewingChanges,historyJump,setHistoryJump,w,r,t,jobs,edit,modal,initialBrief,notify,projects,connect,refresh,loadProject,preview,...session,jump,openDocument,locked,exclusive,running,setRunning,available}
+  useAutoMerge(controller)
   return <Context.Provider value={controller}>
+    <AutomaticPlanning/>
     <main inert={locked} onContextMenu={event=>{
       if (getComputedStyle(event.target as Element).userSelect==='none') event.preventDefault()
     }}>

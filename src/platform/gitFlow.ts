@@ -1,4 +1,4 @@
-import type {GitFlow,GitMode,GitWorkspace,Request,Workspace} from '../domain/workflow.ts'
+import type {GitFlow,GitMergeConflict,GitMode,GitWorkspace,Request,Workspace} from '../domain/workflow.ts'
 import type {Association} from '../domain/requirements.ts'
 import {flush,invoke} from './persistence'
 import {projectsBusy,requestThreads} from '../domain/directories.ts'
@@ -27,7 +27,7 @@ export async function prepareGitFlow(w:Workspace,selection:Association[],mode:Gi
   }
   await flush()
   const workspaces=await invoke<GitWorkspace[]>('prepare_git_flow',{id,mode,roots,switchBlockers})
-  return {id,mode,workspaces,merge:mode!=='default'&&merge}
+  return {id,mode,workspaces,merge:mode!=='default'&&merge,...(mode==='branch'&&merge?{autoMerge:true}:{})}
 }
 
 export async function verifyGitFlow(r:Request){
@@ -41,4 +41,11 @@ export async function changeGitFlow(w:Workspace,flow:GitFlow,action:'activate'|'
   await flush()
   if(action==='activate')await invoke('activate_git_flow',{id,workspaces})
   else await invoke('finish_git_flow',{id,workspaces,merge:action==='merge'})
+}
+
+export async function autoMergeGitFlow(w:Workspace,flow:GitFlow,expectedHeads?:string[]){
+  const {id,workspaces}=flow
+  checkDrafts(w,workspaces.flatMap(ws=>[ws.workspaceRoot,ws.projectRoot]))
+  await flush()
+  return invoke<{status:'merged'}|{status:'conflict',conflicts:GitMergeConflict[]}>('auto_merge_git_flow',{id,workspaces,expectedHeads})
 }

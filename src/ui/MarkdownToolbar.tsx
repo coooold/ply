@@ -2,7 +2,8 @@ import {useEffect,useLayoutEffect,useReducer,useRef,useState} from 'react'
 import {getMarkRange,type ChainedCommands,type Editor} from '@tiptap/core'
 import {Table,TableCell,TableHeader,TableKit} from '@tiptap/extension-table'
 import {Plugin} from '@tiptap/pm/state'
-import {Bold,Code,CodeXml,Columns2,Ellipsis,Italic,Link2,List,ListOrdered,ListTodo,Minus,Plus,Quote,Redo2,Rows2,
+import {isInTable,selectedRect} from '@tiptap/pm/tables'
+import {AlignCenter,AlignLeft,AlignRight,Bold,Code,CodeXml,Columns2,Ellipsis,Italic,Link2,List,ListOrdered,ListTodo,Minus,Plus,Quote,Redo2,Rows2,
   Search,Strikethrough,Table2,Trash2,Undo2,Unlink2,Workflow,type LucideIcon} from 'lucide-react'
 import {insertMermaid} from './markdownDiagrams'
 import './markdown-toolbar.css'
@@ -10,18 +11,19 @@ import './markdown-toolbar.css'
 const table = Table.extend({
   addProseMirrorPlugins(){
     return [...(this.parent?.()??[]),new Plugin({
-      appendTransaction(transactions,_oldState,state){
+      appendTransaction(transactions,oldState,state){
         if(!transactions.some(transaction=>transaction.docChanged))return null
         const {table,tableHeader,tableCell}=state.schema.nodes
         const tr=state.tr
         // Markdown uses the first row as the header and stores alignment per column.
         state.doc.descendants((node,tablePos)=>{
-          if(node.type!==table)return
+          if(node.type!==table)return !node.isTextblock
+          if(tablePos<oldState.doc.content.size&&oldState.doc.nodeAt(tablePos)===node)return false
           const header=node.firstChild!
           node.forEach((row,rowOffset,rowIndex)=>{
             row.forEach((cell,cellOffset,column)=>{
               const type=rowIndex===0?tableHeader:tableCell
-              const align=header.maybeChild(column)?.attrs.align??cell.attrs.align
+              const align=header.maybeChild(column)?.attrs.align??null
               if(cell.type!==type||align!==cell.attrs.align){
                 tr.setNodeMarkup(tablePos+rowOffset+cellOffset+2,type,{...cell.attrs,align})
               }
@@ -70,6 +72,11 @@ const tableActions:Tool[]=[
   {label:'添加列',icon:Columns2,modifier:'add',run:chain=>chain.addColumnAfter()},
   {label:'删除列',icon:Columns2,modifier:'remove',minWidth:166,run:chain=>chain.deleteColumn()},
   {label:'删除表格',icon:Trash2,minWidth:166,run:chain=>chain.deleteTable()}
+]
+const alignments=[
+  {label:'整列左对齐',icon:AlignLeft,align:'left'},
+  {label:'整列居中',icon:AlignCenter,align:'center'},
+  {label:'整列右对齐',icon:AlignRight,align:'right'}
 ]
 const levels=[1,2,3,4,5,6] as const
 const apple=/Mac|iPhone|iPad/.test(navigator.platform)
@@ -175,7 +182,7 @@ export function MarkdownToolbar({editor,onFind}:{editor:Editor,onFind?:()=>void}
     return ()=>document.removeEventListener('pointerdown',dismiss)
   },[hasPopover])
 
-  const inTable=editor.isActive('table')
+  const inTable=isInTable(editor.state)
   const heading=levels.find(level=>editor.isActive('heading',{level}))
   const can=editor.can()
   const action=({run,mark,...item}:Tool,minWidth=item.minWidth):Action=>({
@@ -191,20 +198,21 @@ export function MarkdownToolbar({editor,onFind}:{editor:Editor,onFind?:()=>void}
       setPopover({...link,href,invalid:true})
       return
     }
-    const chain=editor.chain().focus()
+    const chain=editor.chain()
     if(link.editing)chain.extendMarkRange('link')
     chain.setLink({href})
     if(!link.editing&&editor.state.selection.empty){
       chain.insertContent({type:'text',text:href}).unsetMark('link')
     }
-    chain.run()
+    chain.scrollIntoView().run()
+    editor.view.focus()
     setPopover(undefined)
   }
 
   function closePopover(){
     setPopover(undefined)
     if(moreOpen)more.current?.querySelector('button')?.focus()
-    else editor.commands.focus()
+    else editor.view.focus()
   }
 
   const linkAction:Action={label:'链接',icon:Link2,shortcut:'K',minWidth:inTable?202:0,
@@ -224,7 +232,20 @@ export function MarkdownToolbar({editor,onFind}:{editor:Editor,onFind?:()=>void}
   ]
   const find:Action[]=onFind?[{label:'在文档中查找',icon:Search,shortcut:'F',minWidth:inTable?370:482,
     run:()=>{setPopover(undefined);onFind()}}]:[]
-  const groups=inTable?[tableActions.map(item=>action(item)),inline,history,find]:[inline,blocks.map(item=>action(item)),insert,history,find]
+  const columns=inTable?selectedRect(editor.state):undefined
+  const headers=columns?columns.map.map.slice(columns.left,columns.right).map(offset=>columns.tableStart+offset):[]
+  const alignment:Action[]=alignments.map(({label,icon,align})=>({
+    label,icon,minWidth:414,
+    active:headers.every(pos=>(editor.state.doc.nodeAt(pos)?.attrs.align??'left')===align),
+    run:()=>{
+      setPopover(undefined)
+      editor.chain().focus().command(({tr})=>{
+        for(const pos of headers)tr.setNodeAttribute(pos,'align',align)
+        return true
+      }).run()
+    }
+  }))
+  const groups=inTable?[tableActions.map(item=>action(item)),alignment,inline,history,find]:[inline,blocks.map(item=>action(item)),insert,history,find]
   const paragraphInOverflow=!inTable&&width<216
   const visible=(item:Action)=>width>=(item.minWidth??0)
   const overflow=groups.flat().filter(item=>!visible(item))
@@ -279,7 +300,8 @@ export function MarkdownToolbar({editor,onFind}:{editor:Editor,onFind?:()=>void}
         }}/>
       <button type="button" className="markdown-link-apply" disabled={!link.href.trim()} onClick={applyLink}>应用</button>
       {link.editing&&<ToolButton action={{label:'移除链接',icon:Unlink2,run:()=>{
-        editor.chain().focus().extendMarkRange('link').unsetLink().run()
+        editor.chain().extendMarkRange('link').unsetLink().run()
+        editor.view.focus()
         setPopover(undefined)
       }}}/>}
       {link.invalid&&<span role="status">此链接地址无法应用</span>}

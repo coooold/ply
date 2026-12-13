@@ -97,14 +97,20 @@ export function inbox(w:Workspace){
     const {request:r,task:t,channel}=item
     if(channel.active)return []
     const status=t?state(r!,t):''
-    const reason=t&&r?.tasks[0]===t&&r.planError?'方案生成异常':
+    const reason=t&&r?.gitFlow?.mergeError&&r.tasks.find(x=>x.kind==='开发')===t?'合并待处理':
+      t&&r?.tasks[0]===t&&r.planError?'方案生成异常':
       channel.hold?('执行'+channel.hold):
       channel.awaitingReply?'待回复':
+      t?.changesError?'变更待核对':
+      channel.queue?.some(q=>q.quality)?'':
+      r?.autoDeliver&&channel.queue?.length&&!t?.draft&&!channel.pending&&!blocked(item)?'':
+      r?.autoDeliver&&!channel.queue?.length&&!r.paused&&(
+        (t?.phase==='开发'&&status==='可执行')||
+        (item.node===r.flow?.current&&channel.deliveryScheduled&&!channel.messages.length))?'待执行':
       ['人工接管','待确认','待验收'].includes(status)?status:
       t&&status==='可执行'&&t.phase==='审查'?'待审查':
       t&&status==='可执行'&&t.phase==='测试'?(t.run?.rev===t.rev&&!t.run.passed?'测试失败':'待测试'):
       t?.changeComments?.some(c=>c.version===t.rev&&!c.resolved&&!c.sentAt)?'待反馈':
-      t?.changesError?'变更待核对':
       t&&channel.queue?.length&&t.scopedProject&&blocked(item).startsWith('等待关联')?'项目待关联':''
     return reason?[{...item,reason}]:[]
   })

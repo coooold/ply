@@ -3,7 +3,7 @@ import {Editor} from '@tiptap/core'
 import {CodeXml,SquarePen} from 'lucide-react'
 import {MarkdownToolbar} from './MarkdownToolbar'
 import {MarkdownInsert} from './MarkdownInsert'
-import {MarkdownFind,findHighlight,type FindRequest} from './MarkdownFind'
+import {MarkdownFind,clearFindHighlights,findHighlight,type FindRequest} from './MarkdownFind'
 import {pasteMarkdown} from './markdownPaste'
 import {extensions,markdownWriter,parseMarkdown} from './markdownDocument'
 import './markdown-editor.css'
@@ -37,12 +37,12 @@ export function MarkdownEditor(props:Props){
   const {scope,path,text,writable,focusEmpty}=props
   const host=useRef<HTMLDivElement>(null)
   const [active,setActive]=useState<MarkdownDocument>()
-  const [search,find]=useState<FindRequest>()
+  const [search,find]=useState<FindRequest & {owner:Editor}>()
   function openFind(replace=false){
     if(!active)return
     const {doc,selection}=active.editor.state
     const {from,to}=selection
-    find({query:to-from<=120?doc.textBetween(from,to,' '):'',replace})
+    find({owner:active.editor,query:to-from<=120?doc.textBetween(from,to,' '):'',replace})
   }
   const change=useRef(props.onChange)
   useLayoutEffect(()=>{change.current=props.onChange})
@@ -81,6 +81,8 @@ export function MarkdownEditor(props:Props){
     return ()=>{
       active.scroll=container.scrollTop
       editor.off('update',update)
+      // The cached editor keeps plugin state across unmounts.
+      clearFindHighlights(editor)
       editor.unmount()
     }
   },[active,focusEmpty])
@@ -92,7 +94,7 @@ export function MarkdownEditor(props:Props){
     openFind(key==='h')
   }}>
     {active?.writable&&<MarkdownToolbar key={active.editor.instanceId} editor={active.editor} onFind={()=>openFind()}/>}
-    {active&&search&&<MarkdownFind editor={active.editor} request={search} close={()=>find(undefined)}/>}
+    {search&&search.owner===active?.editor&&<MarkdownFind editor={search.owner} request={search} close={()=>find(undefined)}/>}
     <div className="markdown-scroll" ref={host}/>
     {active?.writable&&<MarkdownInsert key={'insert-'+active.editor.instanceId} editor={active.editor}/>}
   </div>

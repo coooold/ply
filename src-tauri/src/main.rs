@@ -13,6 +13,7 @@ mod language_tools;
 mod pstack;
 mod requirement_link;
 mod storage;
+mod checkpoints;
 mod workflow;
 use requirement_link::read_requirement_link;
 
@@ -538,6 +539,9 @@ fn main() {
             workflow::verify_git_flow,
             workflow::activate_git_flow,
             workflow::finish_git_flow,
+            workflow::delete_requirement,
+            workflow::auto_merge_git_flow,
+            checkpoints::restore_task_checkpoint,
             workflow::snapshot_task_changes,
             workflow::commit_task_changes,
             workflow::run_auto_tests,

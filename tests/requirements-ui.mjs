@@ -51,6 +51,12 @@ try{
         if(window.conflict)throw Error('合并到 main 会产生冲突')
         return
       }
+      if(method==='auto_merge_git_flow'){
+        if(sessionStorage.autoMerge==='dirty')throw Error('请先处理未提交或未跟踪的文件')
+        if(sessionStorage.autoMerge==='conflict')return {status:'conflict',conflicts:[{workspace:args.workspaces[0],files:['src/订单 导出.ts']}]}
+        return {status:'merged'}
+      }
+      if(method==='snapshot_task_changes')return []
       if(method==='read_project')return {path:args.path,head:'abc123',branch:'ply2/'+JSON.parse(sessionStorage.workspace).requests[1].gitFlow.id,text:'value',base:''}
       if(method==='write_project')return
       if(method==='read_requirement_link'){
@@ -58,6 +64,7 @@ try{
         return '<script>window.untrusted=1</script><article>仅导出当前地区的订单</article>'
       }
       if(method==='ask'){
+        if(args.prompt.includes('解决与默认分支的 Git 合并冲突'))return '已暂存冲突处理结果。'
         const result=JSON.stringify({title:'订单导出',goal:'按地区导出订单',criteria:['仅导出当前地区'],implementation:'按地区过滤',verification:['核对 CSV 记录']})
         if(args.prompt.includes('延迟'))return new Promise(resolve=>window.reply=()=>resolve(result))
         return result
@@ -191,6 +198,72 @@ try{
   await page.waitForFunction(()=>JSON.parse(sessionStorage.workspace).requests.length===4&&!JSON.parse(sessionStorage.workspace).requests.at(-1).needsPlan)
   assert.deepEqual((await saved()).requests.at(-1).projects,[])
   assert.doesNotMatch(await markdown.innerText(),/undefined/)
+
+  const accepted=await page.evaluate(()=>{
+    const snapshot=JSON.parse(sessionStorage.workspace)
+    const request=snapshot.requests[2]
+    const task={id:3,name:'地区导出',project:'网站',deps:[],kind:'开发',phase:'开发',rev:1,files:[],view:'diff',tabs:[],talk:{agent:'Claude',model:'sonnet',draft:'',messages:[]}}
+    delete request.gitFlow.completed
+    request.gitFlow.merge=true
+    request.gitFlow.autoMerge=true
+    request.tasks.push(task)
+    request.lastTaskId=task.id
+    sessionStorage.workspace=JSON.stringify(snapshot)
+    return {phase:'已验收',review:1,test:1,accepted:1}
+  })
+  await page.reload()
+  await openRequestWorkspace(page,'订单导出（2）')
+  assert.equal(await page.evaluate(()=>window.calls.some(call=>call.method==='auto_merge_git_flow')),false)
+  await page.evaluate(status=>{
+    const snapshot=JSON.parse(sessionStorage.workspace)
+    const task=snapshot.requests[2].tasks.at(-1)
+    Object.assign(task,status)
+    const turn={id:'pending-test',at:Date.now(),text:'排队任务',options:{agent:'Claude',model:'sonnet',effort:'medium'}}
+    task.talk.queue=[turn]
+    task.talk.hold='中断'
+    task.talk.interrupted={turn,index:0,started:Date.now(),scope:'["C:/web"]'}
+    sessionStorage.workspace=JSON.stringify(snapshot)
+  },accepted)
+  await page.reload()
+  await openRequestWorkspace(page,'订单导出（2）')
+  assert.equal(await page.evaluate(()=>window.calls.some(call=>call.method==='auto_merge_git_flow')),false)
+  await page.evaluate(()=>{
+    const snapshot=JSON.parse(sessionStorage.workspace)
+    const {talk}=snapshot.requests[2].tasks.at(-1)
+    delete talk.queue
+    delete talk.hold
+    delete talk.interrupted
+    delete snapshot.requests[2].gitFlow.autoMerge
+    sessionStorage.workspace=JSON.stringify(snapshot)
+    sessionStorage.autoMerge='dirty'
+  })
+  await page.reload()
+  await openRequestWorkspace(page,'订单导出（2）')
+  assert.equal(await page.evaluate(()=>window.calls.some(call=>call.method==='auto_merge_git_flow')),false)
+  await click('启用验收后自动合并')
+  await page.getByRole('alert').filter({hasText:'请提交需求分支的改动后重试'}).waitFor()
+  assert.equal(await page.evaluate(()=>window.calls.filter(call=>call.method==='auto_merge_git_flow').length),1)
+  await page.evaluate(()=>{sessionStorage.autoMerge='conflict'})
+  await click('重试合并')
+  await page.getByText('src/订单 导出.ts',{exact:true}).waitFor()
+  await click('创建冲突处理任务')
+  await page.waitForFunction(()=>window.calls.some(call=>call.method==='ask'&&call.args.prompt.includes('解决与默认分支的 Git 合并冲突')))
+  const repair=await page.evaluate(()=>window.calls.find(call=>call.method==='ask'&&call.args.prompt.includes('解决与默认分支的 Git 合并冲突')).args)
+  assert.equal(repair.directories.cwd,'C:/web')
+  assert.match(repair.prompt,/ply2\/.+defaultBranch.*main.*src\/订单 导出\.ts/s)
+  await page.waitForFunction(()=>{
+    const task=JSON.parse(sessionStorage.workspace).requests[2].tasks.at(-1)
+    return task.name==='处理合并冲突'&&task.phase!=='开发'&&!task.talk.active
+  })
+  assert.equal((await saved()).requests[2].gitFlow.completed,undefined)
+  await page.evaluate(status=>{
+    const snapshot=JSON.parse(sessionStorage.workspace)
+    Object.assign(snapshot.requests[2].tasks.at(-1),status)
+    sessionStorage.workspace=JSON.stringify(snapshot)
+    sessionStorage.autoMerge='ready'
+  },accepted)
+  await page.reload()
+  await page.waitForFunction(()=>JSON.parse(sessionStorage.workspace).requests[2].gitFlow.completed==='merged')
   assert.deepEqual(errors,[])
-  console.log('PASS 可选项目、多项目顺序、链接、默认模型、Git 目录限制、三种开发方式、合并与保留、工作树读写、方案调度、草稿隔离、主目录设置')
+  console.log('PASS 可选项目、多项目顺序、链接、默认模型、Git 目录限制、三种开发方式、合并与保留、自动合并与冲突任务、工作树读写、方案调度、草稿隔离、主目录设置')
 }finally{await browser.close()}

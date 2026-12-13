@@ -2,6 +2,7 @@ import {useLayoutEffect,useMemo,useRef,useState,type KeyboardEvent} from 'react'
 import {Box,Braces,CaseSensitive,FileCode2,Inbox,ListChecks,ListTree,MessageSquare,PanelsTopLeft,Search,Settings2,TextSearch,WholeWord,X} from 'lucide-react'
 import {categories,fileKey,projectKey,type Category,type Hit,type SearchQuery} from '../domain/search'
 import {get,openTask,thread} from '../domain/workflow'
+import {selectNode} from '../domain/requestFlow'
 import {openTaskSession} from '../domain/sessionEditor'
 import {useApp} from './context'
 import {useSearch} from './useSearch'
@@ -10,13 +11,13 @@ import './global-search.css'
 const placeholders:Record<Category,string>={
   全部:'搜索文件、符号、需求、任务和视图',文件:'输入文件名或路径，可在末尾加 :行:列',
   类与类型:'搜索类、接口、枚举和类型',符号:'搜索函数、字段或类名.方法名',
-  文本:'在文件中搜索文本',需求与会话:'搜索需求、任务编号、任务名称和会话',操作:'搜索操作、设置和视图'
+  文本:'在文件中搜索文本',需求与会话:'搜索需求、任务、历史消息和审查评论',操作:'搜索操作、设置和视图'
 }
 const pageSize=100
 const initial:SearchQuery={value:'',category:'全部',scope:'',limit:pageSize}
 
 function identity(h:Hit){
-  return JSON.stringify([h.kind,h.title,h.document&&fileKey(h.document),h.line,h.character,h.index,h.id,h.chat])
+  return JSON.stringify([h.kind,h.title,h.document&&fileKey(h.document),h.line,h.character,h.index,h.id,h.chat,h.node,h.message,h.comment])
 }
 
 function Icon({hit}:{hit:Hit}){
@@ -26,14 +27,14 @@ function Icon({hit}:{hit:Hit}){
     if(['函数','方法','构造方法','远程过程'].includes(hit.kind))return <Braces className="purple"/>
     return <Box className="green"/>
   }
-  if(hit.chat!==undefined)return <MessageSquare/>
+  if(hit.chat!==undefined||hit.message!==undefined||hit.comment!==undefined)return <MessageSquare/>
   if(hit.index!==undefined)return <ListChecks/>
   if(hit.settings)return <Settings2/>
   return hit.panel==='收件箱'?<Inbox/>:<PanelsTopLeft/>
 }
 
-function highlight({ranges,title,document}:Hit){
-  if(!document||!ranges?.length)return title
+function highlight({ranges,title}:Hit){
+  if(!ranges?.length)return title
   const parts=[]
   let offset=0
   for(const [from,to] of ranges){
@@ -44,7 +45,7 @@ function highlight({ranges,title,document}:Hit){
 }
 
 export function GlobalSearch(){
-  const {w,r,modal,edit,openDocument}=useApp()
+  const {w,r,modal,edit,openDocument,showChanges,setHistoryJump}=useApp()
   const [options,setOptions]=useState(initial)
   const [selected,select]=useState('')
   const {category,value,scope,caseSensitive,wholeWord}=options
@@ -89,6 +90,9 @@ export function GlobalSearch(){
     if(h.document){openDocument(h.document,h.line,h.character);return}
     if(h.settings){modal(h.settings);return}
     if(h.action==='newRequest'){modal('newRequest');return}
+    const req=h.index===undefined?undefined:w.requests[h.index]
+    const task=h.id===undefined||!req?undefined:get(req,h.id)
+    const channel=h.chat!==undefined?w.chats[h.chat]:h.node?req?.flow?.sessions[h.node]:task?.talk
     if(edit(()=>{
       if(h.panel){
         w.panel=h.panel
@@ -103,12 +107,22 @@ export function GlobalSearch(){
       }
       if(h.chat!==undefined){w.chat=h.chat;w.panel='需求与任务';w.hideChats=false}
       if(h.index!==undefined){
-        const req=w.requests[h.index]
         w.panel='需求与任务'
-        if(h.id!==undefined)openTaskSession(w,h.index,get(req,h.id))
-        else openTask(w,h.index,get(req,req.selected))
+        if(h.node)selectNode(w,req!,h.node)
+        else if(task)openTaskSession(w,h.index,task)
+        else openTask(w,h.index,get(req!,req!.selected))
       }
-    }))close()
+    })){
+      if(h.message!==undefined&&channel){
+        showChanges()
+        setHistoryJump({channel,message:h.message})
+      }
+      if(h.comment!==undefined&&task){
+        setHistoryJump({task,comment:h.comment})
+        showChanges(task)
+      }
+      close()
+    }
   }
   function more(){
     setOptions({...options,limit:options.limit+pageSize})

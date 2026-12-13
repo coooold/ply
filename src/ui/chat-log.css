@@ -123,6 +123,10 @@
   background: var(--line);
 }
 .chat-steps svg {margin-top: 3px}
+.chat-steps time {display: block; color: var(--dim); text-align: right; font-variant-numeric: tabular-nums}
+.chat-activity-detail {padding-bottom: 5px; font-size: 12px}
+.chat-activity-detail section {padding: 4px 0; border-top: 1px solid var(--line)}
+.messages :is(.chat-question,.chat-system,.chat-reply):focus {outline: 1px solid var(--blue); outline-offset: 3px}
 .chat-steps li[data-status=running] :is(svg, small) {color: var(--blue)}
 .chat-steps li[data-status=done] svg {color: var(--green)}
 .chat-steps code {

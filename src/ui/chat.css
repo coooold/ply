@@ -1,8 +1,33 @@
 .chat.session-chat {
-  grid-template-rows: 35px 30px minmax(0, 1fr) auto;
+  grid-template-rows: 35px 30px auto minmax(0, 1fr) auto;
   border-inline: 0;
   caret-color: var(--blue);
 }
+
+.chat-insights {padding: 0 10px; border-bottom: 1px solid var(--line); font-size: 12px}
+.chat-insights summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  width: fit-content;
+  cursor: pointer;
+  color: var(--dim);
+}
+.chat-insights summary:hover {color: var(--blue)}
+.chat-insights summary svg {width: 12px; height: 12px}
+.chat-insights[open] summary svg:last-child {transform: rotate(180deg)}
+.chat-insights-body {max-height: min(225px, 30vh); overflow: auto; overscroll-behavior: contain}
+.chat-insights-body section {padding: 7px 0; border-top: 1px solid var(--line)}
+.chat-insights-body p {margin: 4px 0 0}
+.chat-agent-usage {margin-top: 3px}
+.chat-usage {display: flex; flex-wrap: wrap; gap: 3px 10px; font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums}
+.chat-reference-list {list-style: none; margin: 3px 0; padding: 0; overflow-wrap: anywhere}
+.chat-reference-list small {color: var(--dim)}
+.chat-reference-list code {display: block; color: var(--dim); font-size: 11px}
+.chat-execution {display: grid; width: 100%; text-align: left; justify-content: stretch; padding: 3px 4px; margin-top: 2px}
+.chat-execution span {overflow: hidden; white-space: nowrap; text-overflow: ellipsis}
+.chat-execution small {color: var(--dim); font-variant-numeric: tabular-nums}
 
 .session-chat .chatHead {
   padding-inline: 12px;

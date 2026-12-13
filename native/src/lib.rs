@@ -165,6 +165,17 @@ impl Store {
         tx.commit().map_err(|e| e.to_string())
     }
 
+    pub fn forget_worktrees(&self, roots: &[String]) -> Result<(), String> {
+        let tx = self.0.unchecked_transaction().map_err(|e| e.to_string())?;
+        for root in roots {
+            tx.execute("DELETE FROM project_authorizations WHERE root=?1", [root])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM legacy_projects WHERE root=?1", [root])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
     pub fn load(&self, name: &str) -> Result<Option<Snapshot>, String> {
         if name != "local" {
             return Err("工作区名称无效".into());

@@ -1,9 +1,10 @@
 import {ArrowDown,Check,ChevronRight,CircleAlert,Copy,LoaderCircle,MessageSquareQuote,Pencil,RotateCcw,Square} from 'lucide-react'
 import {Fragment,useEffect,useLayoutEffect,useMemo,useRef,useState,useSyncExternalStore} from 'react'
-import type {ChatStep,ChatTrace,Thread} from '../domain/workflow.ts'
+import type {ChatContextReference,ChatStep,ChatTrace,Thread} from '../domain/workflow.ts'
 import type {ChatAttachment} from '../domain/chatAttachments.ts'
 import {Attachments} from './ChatAttachments'
 import {ChatMarkdown} from './ChatMarkdown'
+import {elapsed,References,Usage} from './ChatInsights'
 import type {ChatRun} from './ChatRun'
 import {useApp} from './context'
 import './chat-log.css'
@@ -30,14 +31,10 @@ function Step({step}:{step:ChatStep}){
   return <li data-status={step.status}>
     <Icon aria-hidden="true"/>
     <div>{step.title}{step.detail&&<code>{step.detail}</code>}</div>
-    <small>{labels[step.status]}</small>
+    <small>{labels[step.status]}{step.startedAt!==undefined&&<time>{'+'+elapsed(step.startedAt)}</time>}</small>
   </li>
 }
 
-function elapsed(ms:number){
-  const s=Math.max(0,Math.floor(ms/1000))
-  return s>=60?Math.floor(s/60)+' 分 '+s%60+' 秒':s+' 秒'
-}
 function Timer({run}:{run:ChatRun}){
   const [now,tick]=useState(Date.now)
   useEffect(()=>{
@@ -46,27 +43,35 @@ function Timer({run}:{run:ChatRun}){
   },[])
   return <small aria-live="off">{elapsed(now-run.started)}</small>
 }
-function Activity({trace,run,onExpand}:{trace?:ChatTrace,run?:ChatRun,onExpand:()=>void}){
+function Activity({trace,run,references,onExpand,local}:{local?:boolean,trace?:ChatTrace,run?:ChatRun,references?:ChatContextReference[],onExpand:()=>void}){
   const [open,toggle]=useState(false)
   useRun(run)
   const steps=run?.actions??trace!.steps
   const current=steps.filter(step=>step.status==='running').at(-1)
   const failed=steps.filter(step=>step.status==='failed').length
   const text=run?.text||trace?.partial
+  const rounds=run?.rounds??trace?.rounds??[]
   const status=run?(run.stopping?'正在停止':current?.title||(text?'正在回复':'等待回复')):
     trace!.outcome==='failed'?'执行失败':trace!.outcome==='stopped'?'已停止':''
   const summary=[status,steps.length?steps.length+' 项操作':'',failed?failed+' 项失败':''].filter(Boolean).join(' · ')
+  const expandable=steps.length>0||rounds.length>0||!!references?.length
   return <div className="chat-activity" data-outcome={trace?.outcome??'running'}>
     <div className="activity-line">
-      <b>{run?.agent??trace!.agent}</b>
+      <b title={local?'本地项目测试':run?.model??trace?.model}>{local?'本地测试':run?.agent??trace!.agent}</b>
       {run&&<LoaderCircle className="chat-spinner" aria-hidden="true"/>}
-      {steps.length>0?<button type="button" aria-expanded={open} title={current?.detail||summary}
+      {expandable?<button type="button" aria-expanded={open} title={current?.detail||summary||'执行详情'}
         onClick={()=>{if(!open)onExpand();toggle(!open)}}>
-        <span>{summary}</span><ChevronRight aria-hidden="true"/>
+        <span>{summary||'执行详情'}</span><ChevronRight aria-hidden="true"/>
       </button>:<span>{summary}</span>}
       {run?<Timer run={run}/>:<small>{trace!.duration<1000?'不足 1 秒':elapsed(trace!.duration)}</small>}
     </div>
-    {open&&<ol className="chat-steps" aria-label="操作记录">{steps.map(step=><Step key={step.id} step={step}/>)}</ol>}
+    {open&&<div className="chat-activity-detail">
+      {steps.length>0&&<ol className="chat-steps" aria-label="操作记录">{steps.map(step=><Step key={step.id} step={step}/>)}</ol>}
+      {rounds.length>0&&<section aria-label="本次执行用量">
+        <small>{rounds.length} 轮 CLI 调用</small><Usage rounds={rounds}/>
+      </section>}
+      {!!references?.length&&<section aria-label="本次引用"><References items={references}/></section>}
+    </div>}
     {text&&<ChatMarkdown text={text}/>}
   </div>
 }
@@ -90,8 +95,10 @@ function CopyMessage({text}:{text:string}){
 
 type LogProps={channel:Thread,run?:ChatRun,node:boolean,insert:(text:string,quote:boolean,attachments?:ChatAttachment[])=>void}
 export function ChatLog({channel,run,node,insert}:LogProps){
-  const {retry}=useApp()
+  const {retry,historyJump,setHistoryJump}=useApp()
   const log=useRef<HTMLDivElement>(null),body=useRef<HTMLDivElement>(null)
+  const target=useRef<HTMLElement>(null)
+  const jump=historyJump&&'channel' in historyJump&&historyJump.channel===channel?historyJump:undefined
   const following=useRef(true)
   const lastTop=useRef(0)
   const [away,setAway]=useState(false)
@@ -112,6 +119,13 @@ export function ChatLog({channel,run,node,insert}:LogProps){
     return ()=>observer.disconnect()
   },[channel])
   useLayoutEffect(()=>{if(run)latest()},[run])
+  useLayoutEffect(()=>{
+    if(!jump||!target.current)return
+    following.current=false
+    target.current.focus({preventScroll:true})
+    target.current.scrollIntoView({block:'center'})
+    setHistoryJump()
+  },[jump,setHistoryJump])
   function scroll(){
     const el=log.current!
     // A queued scroll event may run after the next chunk has already made the log taller.
@@ -131,7 +145,7 @@ export function ChatLog({channel,run,node,insert}:LogProps){
           const {from,text,trace}=message
           const live=run?.question===message?run:undefined
           if(from==='我')return <Fragment key={i}>
-            <section className="chat-question">
+            <section className="chat-question" tabIndex={-1} ref={jump?.message===i?element=>{target.current=element}:undefined}>
               <div className="chat-question-content">
                 {text&&<p className="bubble">{text}</p>}
                 <Attachments items={message.attachments}/>
@@ -141,12 +155,12 @@ export function ChatLog({channel,run,node,insert}:LogProps){
                 <button type="button" title="重新编辑" aria-label="重新编辑" onClick={()=>insert(text,false,message.attachments)}><Pencil aria-hidden="true"/></button>
               </div>
             </section>
-            {(live||trace)&&<Activity run={live} trace={trace} onExpand={()=>{following.current=false}}/>}
+            {(live||trace)&&<Activity local={message.quality==='测试'||message.quality==='验收'} run={live} trace={trace} references={message.context} onExpand={()=>{following.current=false}}/>}
           </Fragment>
           const last=i===messages.length-1
           const previous=messages[i-1]
           const system=from==='系统'
-          return <div key={i} className={system?'chat-system':'chat-reply'}>
+          return <div key={i} className={system?'chat-system':'chat-reply'} tabIndex={-1} ref={jump?.message===i?element=>{target.current=element}:undefined}>
             {system?<><small>系统</small><p>{text}</p></>:<>
               {previous?.trace?.agent!==from&&(!run||run.question!==previous)&&<b>{from}</b>}
               <ChatMarkdown text={text}/>
@@ -156,7 +170,7 @@ export function ChatLog({channel,run,node,insert}:LogProps){
               {!system&&<button type="button" title="引用回复" aria-label="引用回复" onClick={()=>insert(text,true)}>
                 <MessageSquareQuote aria-hidden="true"/>
               </button>}
-              {!node&&!run&&last&&!system&&outcome==='done'&&<button type="button" title="重新生成" aria-label="重新生成"
+              {!node&&!run&&last&&!system&&!previous?.quality&&outcome==='done'&&<button type="button" title="重新生成" aria-label="重新生成"
                 onClick={()=>void retry(channel,lastQuestion)}><RotateCcw aria-hidden="true"/></button>}
             </div>
           </div>

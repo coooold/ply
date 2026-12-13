@@ -35,6 +35,7 @@ export async function openDesktop(page,{injectConflict=false}={}){
         sessionStorage.setItem(revisionKey,String(revision+1))
         return revision+1
       }
+      if(method==='run_auto_tests')return {runner:'',passed:false,output:'没有找到可自动执行的测试',unavailable:true}
       if(method==='agent_availability')return {Codex:true,Claude:true}
       if(method==='save_chat_image'){
         sessionStorage.setItem(key+'.image.'+args.id,args.data)
@@ -63,6 +64,8 @@ export async function openDesktop(page,{injectConflict=false}={}){
         return projectFiles().filter(file=>file.root===args.root&&args.paths.includes(file.path))
           .map(({path,text})=>({path,text}))
       }
+      if(method==='snapshot_task_changes')return projectFiles().filter(f=>f.root===args.root&&f.text!==f.base)
+        .map(f=>({root:f.root,path:f.path,head:f.head,branch:f.branch,before:f.base??'',after:f.text,status:'modified'}))
       if(method==='read_project'){
         const current=projectFiles().find(file=>file.root===args.root&&file.path===args.path)
         if(current){

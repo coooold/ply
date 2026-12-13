@@ -29,7 +29,7 @@ try{
     const original=bridge.invoke
     bridge.Channel=class {}
     bridge.invoke=async(method,args)=>{
-      if(method==='ask'&&args.events){
+      if(method==='ask'&&args.events&&args.pstack!=='initial'){
         args.events.onmessage({type:'ready'})
         return new Promise((resolve,reject)=>{window.pending={...args,resolve,reject}})
       }
@@ -126,15 +126,25 @@ try{
   await emit({type:'text',text:query})
   assert.doesNotMatch(await log.innerText(),/get_workflow/)
   await emit({...start,status:'done'})
+  await emit({type:'usage',usage:{inputTokens:400,outputTokens:30}})
   await finish(query)
   await page.waitForFunction(()=>window.pending.prompt.includes('get_workflow')&&JSON.parse(window.pending.prompt.split('\n').at(-1)).outputs.length)
   await emit({...start,title:'搜索内容',status:'failed'})
-  await finish(JSON.stringify({message:'请确认范围',calls:[]}))
+  await finish({result:{Ok:JSON.stringify({message:'请确认范围',calls:[]})},
+    events:[[1,{type:'usage',usage:{inputTokens:700,outputTokens:22,cacheReadTokens:120}}]]})
   await log.getByText('请确认范围',{exact:true}).waitFor()
   await toggle.click()
   await log.getByText('读取需求流程',{exact:true}).waitFor()
   assert.equal(await log.locator('.chat-steps li').count(),3)
   assert.equal(await log.locator('.chat-steps li[data-status=failed]').count(),1)
+  const usage=log.getByRole('region',{name:'本次执行用量'})
+  await usage.getByText('输入 1,100 tokens',{exact:true}).waitFor()
+  await usage.getByText('输出 52 tokens',{exact:true}).waitFor()
+  await usage.getByText('缓存读取 120 tokens · 1/2 轮',{exact:true}).waitFor()
+  const nodeTrace=Object.values((await savedWorkspace(page)).requests[0].flow.sessions)
+    .flatMap(channel=>channel.messages).find(message=>message.text==='请执行「产品方案设计」节点。').trace
+  assert.deepEqual(nodeTrace.rounds.map(round=>round.usage.inputTokens),[400,700])
+  assert.ok(nodeTrace.steps.every(step=>step.finishedAt>=step.startedAt))
   assert.equal(await button('重新生成').count(),0)
   assert.ok(await page.locator('.chat-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth))
   await page.screenshot({path:'.cache/chat-node.png'})

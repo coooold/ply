@@ -1,10 +1,27 @@
-import {requestDirectories} from '../domain/directories.ts'
+import {guidance} from '../domain/automation.ts'
+import {useEffect} from 'react'
+import {projectsBusy,requestDirectories} from '../domain/directories.ts'
+import {readyTurns} from '../domain/taskRuns.ts'
 import {canFillPlans,fillPlans,parsePlan,planPrompt,requirementLink} from '../domain/requirements.ts'
 import type {Request} from '../domain/workflow.ts'
 import {ask,invoke} from '../platform/persistence'
 import {useApp} from './context'
+import {ChatRun} from './ChatRun'
 import {verifyGitFlow} from '../platform/gitFlow'
 import {syncPlans} from '../application/planActions.ts'
+
+// A newly created request can be waiting for a slot when the app closes.
+export function AutomaticPlanning(){
+  const {w,running,locked}=useApp()
+  const plan=usePlanning()
+  useEffect(()=>{
+    if(locked||running.length>=w.limit||readyTurns(w,running).length)return
+    const next=w.requests.find(r=>r.autoDeliver&&r.primaryRoot&&!r.paused&&!r.planError&&canFillPlans(r)&&
+      !projectsBusy(w,running,r.projectRoots?.filter((p):p is string=>!!p)??[r.primaryRoot]))
+    if(next)void plan(next)
+  })
+  return null
+}
 
 async function linkedContent(url:string){
   const source=await invoke<string>('read_requirement_link',{url})
@@ -28,15 +45,20 @@ export function usePlanning(){
     const link=requirementLink(r.brief!)
     if(running.length>=w.limit){fail('并发已满，需求已保存。');return}
     const read=!!link&&!supplement
-    setRunning(prev=>[...prev,{channel,agent:channel.agent,readingLink:read}])
+    const run=new ChatRun({from:'我',text:r.brief!},channel.agent)
+    setRunning(prev=>[...prev,{channel,agent:channel.agent,readingLink:read,run}])
     try{
       const content=supplement||(link?await linkedContent(link.href):r.brief!)
+      run.check()
+      if(r.autoDeliver&&r.paused)return
       if(r.paused||!canFillPlans(r))throw Error('需求已暂停或方案已变更。')
       if(read)setRunning(prev=>prev.map(job=>job.channel===channel?{...job,readingLink:false}:job))
       if(content.length>7000)notify('需求正文较长，本次生成使用前 7000 个字符。')
       await verifyGitFlow(r)
-      const result=await ask(channel.agent,planPrompt(r,content.slice(0,7000)),channel.model,requestDirectories(r),{pstack:'initial'})
+      if(r.autoDeliver&&r.paused)return
+      const result=await run.ask(live=>ask(channel.agent,planPrompt(r,content.slice(0,7000),guidance(w,r)),channel.model,requestDirectories(r),{pstack:'initial'},live),true)
       const plan=parsePlan(result)
+      if(r.autoDeliver&&r.paused)return
       if(r.paused||!canFillPlans(r))throw Error('需求已暂停或方案已变更、修订，已保留现有内容。')
 
       if(edit(()=>fillPlans(w,r,plan))&&r.primaryRoot){
@@ -49,6 +71,7 @@ export function usePlanning(){
       fail('方案未生成。'+(error instanceof Error?error.message:String(error)))
     }finally{
       setRunning(prev=>prev.filter(job=>job.channel!==channel))
+      run.settle()
     }
   }
 }

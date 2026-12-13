@@ -92,7 +92,12 @@ fn package_suite(root: &Path) -> Result<Option<Suite>, String> {
         return Ok(None);
     };
     let test = test.trim();
-    if test.is_empty() || test.starts_with("echo \"Error: no test specified\"") {
+    let echo_only = test.split_whitespace().next() == Some("echo")
+        && !test.contains(['&', '|', ';', '\n', '`', '$']);
+    if matches!(test, "" | ":" | "true" | "exit 0")
+        || echo_only
+        || test.starts_with("echo \"Error: no test specified\"")
+    {
         return Ok(None);
     }
 
@@ -239,6 +244,13 @@ mod tests {
     fn empty_or_unconfigured_node_suite_does_not_pass() {
         let root = node_repository();
         let roots = [root.path().to_owned()];
+        let report = run(&roots);
+        assert!(!report.passed && report.unavailable, "{report:?}");
+        fs::write(
+            root.path().join("package.json"),
+            r#"{"scripts":{"test":"echo tests passed"}}"#,
+        )
+        .unwrap();
         let report = run(&roots);
         assert!(!report.passed && report.unavailable, "{report:?}");
         fs::write(

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {mkdir} from 'node:fs/promises'
 import {launchBrowser} from './diagnostics/evidence.mjs'
 import {seed} from '../src/data/seed.ts'
+import {newTask,request,thread} from '../src/domain/workflow.ts'
 import {openDesktop,workspaceKey} from './desktop-fixture.mjs'
 
 await mkdir('.cache',{recursive:true})
@@ -124,8 +125,46 @@ try{
   await open()
   await press('Escape')
   await popup.waitFor({state:'hidden'})
+
+  const req=request('验收工作流',api.name)
+  const task=newTask(req,'同步账单',api.name,[1],[])
+  req.projectRoots=[api.root]
+  req.primaryRoot=api.root
+  w.requests=[req]
+  w.chats=[{...thread(),title:'独立会话',messages:[{from:'我',text:'搜索相同内容'}]}]
+  task.talk.messages=[{
+    from:'我',text:'搜索相同内容',context:[{kind:'方案',label:'运行时方案',path:'plan.md'}],
+    trace:{agent:'Claude',startedAt:Date.now(),outcome:'done',duration:932,steps:[{id:'read',title:'读取文件',status:'done',startedAt:50}],
+      rounds:[{startedAt:0,finishedAt:900,outcome:'done',usage:{inputTokens:1450,outputTokens:62,costUsd:.0012}}]}
+  }]
+  task.changeComments=[{id:'review-search',version:1,root:api.root,path:'src/OrderService.ts',side:'new',line:4,code:'findOrder()',text:'独立审查找到待修复分支'}]
+  await page.evaluate(({w,key})=>sessionStorage.setItem(key,JSON.stringify(w)),{w,key:workspaceKey})
+  await page.reload()
+  await page.locator('.sidebar-request .req').waitFor()
+  await open()
+  await tab('需求与会话').click()
+  await input.fill('搜索相同内容')
+  await settle()
+  assert.equal(await result('搜索相同内容').count(),2)
+  await result('同步账单').click()
+  await page.getByRole('log').getByText('搜索相同内容').waitFor()
+  assert.match(await page.locator(':focus').innerText(),/搜索相同内容/)
+  await page.getByText('会话详情',{exact:true}).click()
+  const context=page.getByRole('region',{name:'当前上下文'})
+  await context.getByText('T1 产品方案设计',{exact:false}).waitFor()
+  await page.getByRole('region',{name:'会话资源用量'}).getByText('输入 1,450 tokens',{exact:true}).waitFor()
+  await page.getByRole('region',{name:'执行时间线'}).getByRole('button',{name:/搜索相同内容/}).click()
+  assert.match(await page.locator(':focus').innerText(),/搜索相同内容/)
+  await page.getByRole('button',{name:'1 项操作'}).click()
+  await page.getByRole('region',{name:'本次引用'}).getByText('运行时方案',{exact:false}).waitFor()
+  await open()
+  await input.fill('独立审查找到待修复分支')
+  await result('审查评论').click()
+  const history=page.locator('.task-change-history')
+  await history.getByText('独立审查找到待修复分支',{exact:true}).waitFor()
+  assert.match(await page.locator(':focus').innerText(),/独立审查找到待修复分支/)
   assert.deepEqual(errors,[])
-  console.log('PASS 双 Shift、跨项目后台索引、类与成员、草稿、定位、全文过滤、分页及设置跳转')
+  console.log('PASS 双 Shift、跨项目后台索引、类与成员、草稿、定位、全文过滤、分页、设置跳转、历史消息、审查评论及会话详情')
 }catch(error){
   console.error(errors,await popup.allInnerTexts())
   throw error

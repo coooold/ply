@@ -63,6 +63,8 @@ try{
         sessionStorage.setItem(args.root+'/'+args.path,JSON.stringify(source))
         return source
       }
+      if(method==='snapshot_task_changes')return [{root:project.root,path:'src/value.ts',branch:project.branch,head:project.head,
+        status:'modified',before:'export const value = 0\n',after:window.disk}]
       if(method==='read_project')return {path:args.path,branch:project.branch,head:project.head,base:'export const value = 0\n',text:args.path==='README.md'?'说明':window.disk}
       if(method==='verify_project_files'||method==='write_project_files'){
         if(args.files.some(f=>f.expected!==(f.path==='README.md'?'说明':window.disk)))throw Error('磁盘文件已变化')
@@ -124,6 +126,7 @@ try{
   await page.keyboard.insertText('// second')
   await click('保存')
   await page.waitForFunction(()=>window.disk.includes('second'))
+  await page.waitForFunction(()=>JSON.parse(JSON.parse(localStorage.getItem('row.local')).data).requests[0].tasks[3].changes?.[0].after.includes('second'))
   await page.locator('.sidebar-task[data-task="3"]').click()
   assert.match(await editor.innerText(),/first.*second/s)
   await editor.press('Control+End')
@@ -135,6 +138,27 @@ try{
   await page.reload()
   assert.match(await editor.innerText(),/first.*second.*third/s)
   assert.equal((await storage()).requests[0].selected,3)
+  await page.evaluate(()=>{
+    const row=JSON.parse(localStorage.getItem('row.local'))
+    const data=JSON.parse(row.data),task=data.requests[0].tasks[2]
+    task.phase='已验收'
+    task.review=task.test=task.accepted=task.rev
+    task.evidence='手动验证常量取值'
+    row.data=JSON.stringify(data)
+    localStorage.setItem('row.local',JSON.stringify(row))
+  })
+  await page.reload()
+  await click('保存')
+  const impact=page.getByRole('dialog',{name:'修订影响'})
+  await impact.getByText(/1 项验收将失效/).waitFor()
+  await impact.getByRole('button',{name:'取消'}).click()
+  assert.equal((await storage()).requests[0].tasks[2].phase,'已验收')
+  assert.doesNotMatch(await page.evaluate(()=>window.disk),/third/)
+  assert.match(await editor.innerText(),/third/)
+  await click('保存')
+  await impact.getByRole('button',{name:'确认修订'}).click()
+  await page.waitForFunction(()=>window.disk.includes('third'))
+  await page.waitForFunction(()=>JSON.parse(JSON.parse(localStorage.getItem('row.local')).data).requests[0].tasks[2].accepted===undefined)
   assert.deepEqual(errors,[])
   console.log('PASS 项目、目录与文件菜单，同需求任务共享编辑草稿，拒绝按旧版本写回')
 }finally{await browser.close()}

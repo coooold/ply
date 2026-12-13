@@ -22,16 +22,13 @@ button.active,button.active:hover:not(:disabled){background:var(--select);color:
 .row,.line{display:flex;gap:8px;align-items:center;min-width:0}
 .row>span,.line>span,.chatHead b,.tabs span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 option{background:var(--panel)}
-.todo .row small{margin-left:auto}
 main{display:grid;min-height:0;grid-template-columns:clamp(190px,17vw,226px) max(400px,26vw) minmax(0,1fr)}
 aside,.chat{background:var(--panel)}
 aside{border-right:1px solid #111316;overflow:auto;min-height:0;padding:6px}
 .line{width:100%;justify-content:flex-start;padding:5px 7px;gap:6px}
 .line>span{flex:1;text-align:left}
 .muted{color:var(--dim);padding:4px 12px 10px}
-.pending,.recent{overflow:auto;max-height:16vh}
-.todo{display:block;text-align:left;width:100%;overflow:hidden;text-overflow:ellipsis;background:#292b31;padding:6px 9px;margin:3px 0}
-.todo>.row>small{flex:none}
+.recent{overflow:auto;max-height:16vh}
 .req{font-weight:600;color:white}
 .req small{font-weight:400}
 progress{height:3px;display:block;width:calc(100% - 16px);margin:2px 8px 6px;border:0;accent-color:var(--green)}

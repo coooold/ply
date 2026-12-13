@@ -69,6 +69,9 @@ export function removePlanTask(r:Request,task:Task){
 
   r.lastTaskId=Math.max(r.lastTaskId??0,task.id)
   r.tasks.splice(r.tasks.indexOf(task),1)
+  if(r.contracts)r.contracts=r.contracts.filter(c=>c.provider!==task.id).map(c=>({
+    ...c,consumers:c.consumers.filter(id=>id!==task.id)
+  })).filter(c=>c.consumers.length)
   r.planOrder=order.map(item=>item.id)
   for(const child of children)setParent(child,task.parentId)
 

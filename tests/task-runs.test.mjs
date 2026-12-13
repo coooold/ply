@@ -59,7 +59,9 @@ test('按项目并行，继承需求的任务独占涉及的工作树，暂停�
 test('运行中断以原任务为单位恢复，一次展示一个待办，队列不越过断点',()=>{
   const {w,first}=setup()
   const c=first.talk
-  c.active={turn:c.queue[0],index:0,scope:'["/api"]'}
+  c.active={turn:c.queue[0],index:0,scope:'["/api"]',started:10000,
+    steps:[{id:'progress',title:'读取文件',status:'running',startedAt:950}],
+    rounds:[{startedAt:100,finishedAt:900,outcome:'done',usage:{inputTokens:40,outputTokens:12}},{startedAt:940}]}
   c.active.turn.options={agent:'Codex'}
   c.messages.push({from:'我',text:'实现接口'})
   w.chats.push({...thread('Claude'),title:'独立会话',hold:'失败'})
@@ -69,6 +71,10 @@ test('运行中断以原任务为单位恢复，一次展示一个待办，队�
   assert.deepEqual(inbox(loaded).map(i=>i.reason),['执行失败','执行中断'])
   assert.ok(readyTurns(loaded,[]).every(item=>item.task?.id!==first.id))
   assert.ok(targets(loaded).find(item=>item.task?.id===first.id).channel.interrupted)
+  const trace=targets(loaded).find(item=>item.task?.id===first.id).channel.messages[0].trace
+  assert.deepEqual(trace.rounds.map(round=>[round.outcome,round.usage?.inputTokens]),[['done',40],['stopped',undefined]])
+  assert.equal(trace.steps[0].status,'unknown')
+  assert.equal(trace.duration,950)
 })
 
 test('变更归属保留任务开始前的草稿，忽略未触碰的文件，撤回后移除差异',()=>{

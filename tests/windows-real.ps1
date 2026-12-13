@@ -3,13 +3,18 @@ param(
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][ValidatePattern('^app\.ply2\.smoke[a-z0-9]+$')][string]$TestAppId,
     [string]$ResumeFixture,
-    [switch]$ProjectsOnly
+    [switch]$ProjectsOnly,
+    [switch]$AutoDelivery,
+    [switch]$MergeBranch,
+    [ValidateRange(30, 3600)][int]$DeliveryTimeoutSeconds = 900
 )
 
 # Run only an executable built with its own app.ply2.smoke… identifier.
 # The production executable and database must never be used here.
 $ErrorActionPreference = 'Stop'
 if ($ProjectsOnly -and $ResumeFixture) { throw 'Project checks require a fresh fixture' }
+if ($AutoDelivery -and ($ProjectsOnly -or $ResumeFixture)) { throw 'Automatic delivery requires a fresh fixture' }
+if ($MergeBranch -and !$AutoDelivery) { throw '-MergeBranch requires -AutoDelivery' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type @'
 using System;
@@ -91,6 +96,12 @@ test('Ply2 real Node runner loads the updated value', () => {
     Invoke-Git @('init','-q','-b','main') | Out-Null
     Invoke-Git @('config','core.autocrlf','false')
     Invoke-Git @('config','core.hooksPath',(Join-Path $fixture.FullName 'empty-hooks'))
+    if ($AutoDelivery) {
+        [IO.File]::WriteAllText((Join-Path $repo.FullName 'package.json'), '{"private":true,"scripts":{"test":"node --test --test-reporter=tap"}}' + "`n")
+        Invoke-Git @('config','user.name','Ply2 test')
+        Invoke-Git @('config','user.email','smoke@example.invalid')
+        Invoke-Git @('config','commit.gpgsign','false')
+    }
     Invoke-Git @('add','.')
     Invoke-Git @('-c','user.name=Ply2 test','-c','user.email=smoke@example.invalid','-c','commit.gpgsign=false','commit','-qm','Fixture baseline')
 } elseif ([IO.File]::ReadAllText($featureFile) -cne $after) {
@@ -105,6 +116,7 @@ $buttonType = [System.Windows.Automation.ControlType]::Button
 $editType = [System.Windows.Automation.ControlType]::Edit
 $invokePattern = [System.Windows.Automation.InvokePattern]::Pattern
 $togglePattern = [System.Windows.Automation.TogglePattern]::Pattern
+$selectionPattern = [System.Windows.Automation.SelectionItemPattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 
 function Wait-For([string]$Label, [scriptblock]$Read, [int]$Seconds = 12) {
@@ -141,6 +153,7 @@ function Invoke-Element($Element) {
     $pattern = $null
     if ($Element.TryGetCurrentPattern($invokePattern, [ref]$pattern)) { $pattern.Invoke(); return }
     if ($Element.TryGetCurrentPattern($togglePattern, [ref]$pattern)) { $pattern.Toggle(); return }
+    if ($Element.TryGetCurrentPattern($selectionPattern, [ref]$pattern)) { $pattern.Select(); return }
     throw "No supported action for $($Element.Current.Name)"
 }
 
@@ -213,6 +226,77 @@ db.close();
     if ($LASTEXITCODE -ne 0) { throw 'SQLite smoke assertions failed' }
 }
 
+function Assert-AutoDelivery([string]$Mode) {
+    $program = @'
+const { DatabaseSync } = require('node:sqlite');
+const { existsSync, readFileSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
+const { join } = require('node:path');
+const assert = require('node:assert/strict');
+const [database, brief, root, baseline, mode, timeout] = process.argv.slice(1);
+const deadline = performance.now() + Number(timeout) * 1000;
+const db = new DatabaseSync(database, { readOnly: true, timeout: 1000 });
+const read = db.prepare('SELECT data FROM workspaces WHERE name=?');
+const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+const nodes = ['product', 'technical', 'plan', 'review', 'archive'];
+const complete = task => task.phase === '已验收' && task.rev === task.review && task.rev === task.test && task.rev === task.accepted;
+let previous = '';
+function check() {
+  const request = JSON.parse(read.get('local')?.data ?? '{}').requests?.find(r => r.brief === brief);
+  const tasks = request?.tasks.filter(t => t.kind === '开发') ?? [];
+  const status = JSON.stringify({ node: request?.flow?.current, completedNodes: Object.keys(request?.flow?.results ?? {}),
+    tasks: tasks.map(t => ({ name: t.name, phase: t.phase, rev: t.rev, hold: t.talk.hold,
+      running: !!t.talk.active, queued: t.talk.queue?.length, reason: t.reason ?? t.changesError })),
+    planError: request?.planError, merge: request?.gitFlow?.completed, mergeError: request?.gitFlow?.mergeError });
+  if (status !== previous) {
+    console.log(status);
+    previous = status;
+  }
+  if (request?.flow?.current === null && tasks.length && tasks.every(complete) &&
+      (mode !== 'branch' || request.gitFlow?.completed === 'merged')) {
+    assert.equal(request.gitFlow.mode, mode);
+    for (const node of nodes) assert.ok(request.flow.results[node]?.trim(), `Missing result for ${node}`);
+    for (const task of tasks) {
+      assert.equal(task.run?.rev, task.rev);
+      assert.equal(task.run?.passed, true);
+      assert.match(task.run?.output, /Ply2 real Node runner loads the updated value/);
+      assert.ok(task.qualityLog?.some(entry => entry.rev === task.rev && entry.stage === '审查' && entry.passed && entry.by === 'Codex'));
+      assert.ok(task.talk.messages.some(message => message.trace?.agent === 'Codex' && message.trace.outcome === 'done'));
+    }
+    const source = readFileSync(join(root, 'value.mjs'), 'utf8');
+    assert.notEqual(source, git('show', `${baseline}:value.mjs`));
+    assert.ok(existsSync(join(root, 'verified-marker')), 'The real Node fixture did not run');
+    for (const file of ['package.json', 'value.test.mjs', '.gitignore']) {
+      assert.equal(readFileSync(join(root, file), 'utf8'), git('show', `${baseline}:${file}`), `${file} changed`);
+    }
+    const independentTest = execFileSync(process.execPath, ['--test', '--test-reporter=tap', 'value.test.mjs'], { cwd: root, encoding: 'utf8' });
+    assert.match(independentTest, /^# pass 1\r?$/m);
+    const head = git('rev-parse', 'HEAD').trim();
+    const checkout = request.gitFlow.workspaces[0].branch;
+    assert.equal(git('branch', '--show-current').trim(), checkout);
+    if (mode === 'branch') {
+      assert.equal(checkout, 'ply2/' + request.id);
+      assert.notEqual(head, baseline);
+      assert.equal(git('rev-parse', 'main').trim(), head, 'Default branch did not receive the accepted commit');
+      assert.ok(tasks.every(task => task.changeCommits?.some(commit => commit.hash === head)));
+      assert.equal(git('show', 'main:value.mjs'), source);
+      assert.equal(git('status', '--porcelain'), '');
+    } else assert.equal(checkout, 'main');
+    console.log(`PASS ${mode} · ${tasks.length} development task(s) · actual Codex, Node, SQLite and Git · ${head}`);
+    db.close();
+    return;
+  }
+  if (request?.planError || request?.gitFlow?.mergeError || tasks.some(task => task.talk.hold) || performance.now() > deadline) {
+    throw Error(`Automatic delivery did not finish: ${status}`);
+  }
+  setTimeout(check, 1000);
+}
+check();
+'@
+    & node -e $program $database $requirement $repo.FullName $head $Mode $DeliveryTimeoutSeconds
+    if ($LASTEXITCODE -ne 0) { throw 'Automatic delivery smoke assertions failed' }
+}
+
 function Start-TestApp {
     $previousProfile = $env:WEBVIEW2_USER_DATA_FOLDER
     $env:WEBVIEW2_USER_DATA_FOLDER = $profile.FullName
@@ -275,6 +359,26 @@ try {
             throw 'Ply2 did not switch to the configured storage directory'
         }
         Write-Host 'PASS native cancellation, Git root authorization, ordinary folder rejection, restart and storage migration'
+        return
+    }
+    if ($AutoDelivery) {
+        $requirement = "自动交付验收 $tag。请将 value.mjs 导出的 value 从 1 改为 2，保留现有导出。只需要一个开发任务。验收条件是现有 npm test 通过。保留现有测试文件、运行命令和忽略规则。"
+        Click-Web '添加本地项目'
+        Select-ProjectFolder
+        Click-Web '添加项目'
+        if (!(Find-WebItem '新建需求' $buttonType) -and (Find-WebItem '需求与任务' $buttonType)) { Click-Web '需求与任务' }
+        Click-Web '新建需求'
+        Enter-WebText '需求内容或链接' $requirement
+        if (!(Find-WebItem '自动交付' $buttonType) -and (Find-WebItem $repo.Name $buttonType)) { Click-Web $repo.Name }
+        if ($MergeBranch) {
+            Invoke-Element (Wait-For '独立分支' { Find-WebItem '独立分支' ([System.Windows.Automation.ControlType]::RadioButton) })
+            Invoke-Element (Wait-For '自动合并' { Find-WebItem '全部开发任务验收后自动合并到默认分支' ([System.Windows.Automation.ControlType]::CheckBox) })
+        }
+        Click-Web '自动交付'
+        $mode = if ($MergeBranch) { 'branch' } else { 'default' }
+        Write-Host "Submitted automatic delivery ($mode) with one click"
+        Wait-For 'isolated workspace database' { Test-Path -LiteralPath $database } | Out-Null
+        Assert-AutoDelivery $mode
         return
     }
     if (!$ResumeFixture) {

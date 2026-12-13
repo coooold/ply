@@ -4,7 +4,7 @@ import {deliverableTools} from './flowDeliverables.ts'
 import {requestPlanPath,requestPlanReferences} from './planFiles.ts'
 import {selectNodeDocument} from './sessionEditor.ts'
 import {planChildrenByParent} from './planTree.ts'
-import {get,nextTaskId,state,thread,type Request,type Task,type Workspace} from './workflow.ts'
+import {done,get,nextTaskId,state,thread,type Request,type Task,type Workspace} from './workflow.ts'
 
 type Args=Record<string,unknown>
 export type FlowTool={
@@ -49,6 +49,10 @@ function snapshot(r:Request){
     tasks:r.tasks.map(t=>({
       id:t.id,name:t.name,project:t.project,kind:t.kind,parentId:t.parentId,deps:t.deps,phase:t.phase,status:state(r,t),
       rev:t.rev,review:t.review,test:t.test,accepted:t.accepted,evidence:t.evidence,
+      ...(r.autoDeliver&&t.kind!=='设计'?{
+        result:t.result?.slice(-1500),changes:t.changes?.map(f=>({path:f.path,status:f.status,commit:f.commit})),
+        verification:t.qualityLog?.filter(entry=>entry.rev===t.rev).map(entry=>({...entry,summary:entry.summary.slice(-1200)}))
+      }:{}),
       files:t.files.map(f=>({path:artifactPath(r,t,f.path),text:t.kind==='设计'?f.text:undefined}))
     }))
   }
@@ -77,6 +81,11 @@ function advanceTool():FlowTool{
     parameters:{type:'object',properties:{summary:{type:'string',minLength:1}},required:['summary']},
     run:(r,{summary},node)=>{
       const flow=flowOf(r)
+      if(r.autoDeliver&&['plan','review','archive'].includes(node.id)){
+        const tasks=r.tasks.filter(t=>t.kind!=='设计')
+        if(!tasks.length)throw Error('请先用 create_tasks 创建可执行的开发任务。')
+        if(node.id!=='plan'&&!tasks.every(done))throw Error('仍有任务未通过当前版本验收。')
+      }
       const index=flow.definition.nodes.findIndex(candidate=>candidate.id===node.id)
       const next=flow.definition.nodes[index+1]
       flow.results[node.id]=String(summary).trim()
@@ -115,6 +124,7 @@ export function nodeCapability(r:Request,selectedNode:string,extensions:FlowTool
     if(initial!==JSON.stringify(snapshot(r)))throw Error('需求内容或流程已更新，请基于最新内容重试')
   }
   return {
+    snapshot:initial,
     preview(calls:ToolCall[]):Request{
       checkCurrent()
       const preview=structuredClone(r)

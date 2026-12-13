@@ -1,5 +1,5 @@
 #Requires -Version 7.0
-param([switch]$ProjectsOnly)
+param([switch]$ProjectsOnly,[switch]$AutoDelivery,[switch]$MergeBranch)
 # The full workflow calls Codex. Project-only checks use local fixtures without CLI requests.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -35,4 +35,4 @@ try {
 } finally {
     $env:CARGO_TARGET_DIR = $previousTarget
 }
-& ./tests/windows-real.ps1 -Exe $exe -TestAppId $identifier -ProjectsOnly:$ProjectsOnly
+& ./tests/windows-real.ps1 -Exe $exe -TestAppId $identifier -ProjectsOnly:$ProjectsOnly -AutoDelivery:$AutoDelivery -MergeBranch:$MergeBranch

@@ -5,7 +5,12 @@ use ply_store::{
     repository::Projects,
     task_changes::{self, FileChange},
 };
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use serde_json::Value;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tauri::State;
 
 #[tauri::command]
@@ -48,10 +53,15 @@ pub async fn commit_task_changes(
     root: String,
     message: String,
     files: Vec<FileChange>,
+    delivery: Option<bool>,
 ) -> Result<String, String> {
     with_projects(&state, move |projects| {
         let directory = projects.authorized_root(&root)?;
-        task_changes::commit_files(&directory, &root, &message, &files)
+        if delivery.unwrap_or(false) {
+            task_changes::commit_delivery_files(&directory, &root, &message, &files)
+        } else {
+            task_changes::commit_files(&directory, &root, &message, &files)
+        }
     })
     .await
 }
@@ -182,4 +192,248 @@ pub async fn finish_git_flow(
         git_flow::finish(&id, &workspaces, merge)
     })
     .await
+}
+
+fn entries(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+fn shared_projects<'a>(workspace: &'a Value, other_requests: &'a [&'a Value]) -> HashSet<&'a Path> {
+    let mut roots = HashSet::new();
+    let mut add = |value: &'a Value| {
+        if let Some(root) = value.as_str() {
+            roots.insert(Path::new(root));
+        }
+    };
+    for project in entries(&workspace["projects"])
+        .chain(entries(&workspace["chats"]).flat_map(|chat| entries(&chat["projects"])))
+    {
+        add(&project["root"]);
+    }
+    for request in other_requests {
+        add(&request["primaryRoot"]);
+        for root in entries(&request["projectRoots"]) {
+            add(root);
+        }
+        for task in entries(&request["tasks"]) {
+            add(&task["root"]);
+            add(&task["copyFrom"]);
+        }
+        for flow in entries(&request["gitFlow"]["workspaces"]) {
+            add(&flow["projectRoot"]);
+            add(&flow["workspaceRoot"]);
+        }
+    }
+    roots
+}
+
+#[tauri::command]
+pub async fn delete_requirement(
+    state: State<'_, Repositories>,
+    db: State<'_, Database>,
+    request_id: String,
+) -> Result<Vec<String>, String> {
+    let db = Arc::clone(db.inner());
+    with_projects(&state, move |projects| {
+        delete_saved_requirement(projects, &db, &request_id)
+    })
+    .await
+}
+
+fn delete_saved_requirement(
+    projects: &mut Projects,
+    db: &Database,
+    request_id: &str,
+) -> Result<Vec<String>, String> {
+    let snapshot = db
+        .lock()
+        .map_err(|error| error.to_string())?
+        .load("local")?
+        .ok_or("找不到要删除的需求")?;
+    let workspace: Value =
+        serde_json::from_str(&snapshot.data).map_err(|error| error.to_string())?;
+    let (matching, others): (Vec<_>, Vec<_>) = entries(&workspace["requests"])
+        .partition(|request| request["id"].as_str() == Some(request_id));
+    let [request] = matching.as_slice() else {
+        return Err("无法唯一确定要删除的需求".into());
+    };
+    let flow = &request["gitFlow"];
+    if flow.is_null() {
+        return Ok(Vec::new());
+    }
+    if flow["id"].as_str() != Some(request_id) {
+        return Err("需求与 Git 工作区的标识不一致".into());
+    }
+    let workspaces: Vec<ProjectWorkspace> =
+        serde_json::from_value(flow["workspaces"].clone()).map_err(|error| error.to_string())?;
+    let shared = shared_projects(&workspace, &others);
+    let workspaces: Vec<_> = workspaces
+        .into_iter()
+        .filter(|flow| {
+            flow.mode != Mode::Default
+                && (flow.mode != Mode::Worktree || !shared.contains(flow.workspace_root.as_path()))
+                && !others.iter().any(|request| {
+                    entries(&request["gitFlow"]["workspaces"]).any(|other| {
+                        other["projectRoot"].as_str().map(Path::new)
+                            == Some(flow.project_root.as_path())
+                            && [&other["branch"], &other["defaultBranch"]]
+                                .iter()
+                                .any(|branch| branch.as_str() == Some(flow.branch.as_str()))
+                    })
+                })
+        })
+        .collect();
+    let mut removed_roots = Vec::new();
+    for flow in &workspaces {
+        projects.authorized_root(flow.project_root.to_str().ok_or("无效的 Git 项目路径")?)?;
+        if flow.mode == Mode::Worktree {
+            let root = flow
+                .workspace_root
+                .to_str()
+                .ok_or("无效的 Git 工作树路径")?;
+            projects.verify_worktree_removal(root)?;
+            removed_roots.push(root.to_owned());
+        }
+    }
+    if !workspaces.is_empty() {
+        git_flow::delete(request_id, &workspaces)?;
+    }
+    if !removed_roots.is_empty() {
+        db.lock()
+            .map_err(|error| error.to_string())?
+            .forget_worktrees(&removed_roots)?;
+        projects.forget_worktrees(&removed_roots);
+    }
+    Ok(removed_roots)
+}
+
+#[tauri::command]
+pub async fn auto_merge_git_flow(
+    state: State<'_, Repositories>,
+    id: String,
+    workspaces: Vec<ProjectWorkspace>,
+    expected_heads: Option<Vec<String>>,
+) -> Result<git_flow::MergeResult, String> {
+    with_projects(&state, move |projects| {
+        authorize(projects, &workspaces)?;
+        git_flow::auto_merge(&id, &workspaces, expected_heads.as_deref())
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ply_store::Store;
+    use serde_json::json;
+    use std::{fs, process::Command, sync::Mutex};
+
+    fn git(root: &Path, args: &[&str]) -> std::process::Output {
+        Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn deletes_owned_worktree_and_authorization_and_preserves_shared_worktree() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let database = root.join("workspace.sqlite3");
+        let db = Arc::new(Mutex::new(Store::open(&database).unwrap()));
+        let mut projects = Projects::default();
+        let inputs: Vec<_> = (1..=2)
+            .map(|index| {
+                let path = root.join(format!("repo{index}"));
+                fs::create_dir(&path).unwrap();
+                assert!(git(&path, &["init", "-q", "-b", "main"]).status.success());
+                let commit = git(
+                    &path,
+                    &[
+                        "-c",
+                        "user.name=Ply2 Test",
+                        "-c",
+                        "user.email=ply2@example.test",
+                        "-c",
+                        "commit.gpgSign=false",
+                        "commit",
+                        "-qm",
+                        "Initial",
+                        "--allow-empty",
+                    ],
+                );
+                assert!(commit.status.success(), "{:?}", commit);
+                let listing = projects.preview(&path).unwrap();
+                projects
+                    .finish_with(&listing.root, true, |record| {
+                        db.lock().unwrap().remember_project(record)
+                    })
+                    .unwrap();
+                ProjectInput {
+                    id: format!("p{index}"),
+                    root: PathBuf::from(listing.root),
+                    switch_blocker: None,
+                }
+            })
+            .collect();
+        let request_id = "8ea12461-c641-4aa9-b59a-92c01e522fa1";
+        let prepared = git_flow::prepare(&root, request_id, Mode::Worktree, &inputs).unwrap();
+        projects
+            .register_worktrees(&prepared, |records| {
+                db.lock().unwrap().remember_worktrees(records)
+            })
+            .unwrap();
+        let [owned, shared] = prepared.workspaces.as_slice() else {
+            panic!("expected two prepared worktrees")
+        };
+        let owned_root = owned.workspace_root.to_str().unwrap().to_owned();
+        let shared_root = shared.workspace_root.to_str().unwrap();
+        let snapshot = json!({
+            "schema": 1,
+            "mode": "local",
+            "requests": [{
+                "id": request_id,
+                "gitFlow": {"id": request_id, "workspaces": prepared.workspaces},
+                "projectRoots": [owned_root, shared_root],
+            }],
+            "chats": [{"projects": [{"root": shared_root}]}],
+        });
+        db.lock()
+            .unwrap()
+            .save("local", 0, &snapshot.to_string())
+            .unwrap();
+        assert_eq!(
+            delete_saved_requirement(&mut projects, &db, request_id).unwrap(),
+            [owned_root.clone()]
+        );
+        assert!(!owned.workspace_root.exists());
+        assert!(shared.workspace_root.is_dir());
+        for (flow, expected) in [(owned, false), (shared, true)] {
+            let reference = format!("refs/heads/{}", flow.branch);
+            assert_eq!(
+                git(
+                    &flow.project_root,
+                    &["show-ref", "--verify", "--quiet", &reference]
+                )
+                .status
+                .success(),
+                expected
+            );
+        }
+        assert_eq!(
+            delete_saved_requirement(&mut projects, &db, request_id).unwrap(),
+            [owned_root.clone()]
+        );
+        assert!(projects.authorized_root(&owned_root).is_err());
+        assert!(projects.authorized_root(shared_root).is_ok());
+
+        drop(db);
+        let reopened = Store::open(database).unwrap();
+        let authorizations = reopened.project_authorizations().unwrap();
+        assert_eq!(authorizations.len(), 3);
+        let projects = Projects::with_authorizations(authorizations);
+        assert!(projects.authorized_root(&owned_root).is_err());
+        assert!(projects.authorized_root(shared_root).is_ok());
+    }
 }

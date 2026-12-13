@@ -1,14 +1,16 @@
-import {useMemo,useState} from 'react'
+import {useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {FileDiff,GitCommit,MessageSquare,Plus,RefreshCw,X} from 'lucide-react'
 import {projectsBusy,requestScope} from '../domain/directories.ts'
+import {checkpointDiff,checkpointRestore,finishCheckpointRestore} from '../domain/checkpoints.ts'
 import {markChanged} from '../domain/taskRuns.ts'
-import {label,type Request,type Task,type TaskChange,type TaskChangeComment} from '../domain/workflow.ts'
-import {commitFiles,snapshot,type FileChange} from '../platform/taskChanges'
+import {checkInvalidation,label,type Request,type Task,type TaskChange,type TaskChangeComment} from '../domain/workflow.ts'
+import {readFile} from '../platform/projects'
+import {commitFiles,restoreCheckpoint,snapshot,type FileChange} from '../platform/taskChanges'
 import {useApp} from './context'
 import {lineAnchor,taskDiff,type ChangeSide} from './taskChangesDiff'
 import './task-changes.css'
 
-type View='diff'|'comments'|'import'|'commit'
+type View='diff'|'comments'|'checkpoints'|'import'|'commit'
 type Anchor=Pick<TaskChangeComment,'side'|'line'|'code'>
 type ProjectRoot={root:string,name:string,projectRoot:string}
 
@@ -62,7 +64,7 @@ function CommentState({comment,version}:{comment:TaskChangeComment,version:numbe
   return <small className="amber">{comment.version===version?'待发送':'版本已更新'}</small>
 }
 
-function ChangesDiff({file,comments,version,addComment}:{file:TaskChange,comments:TaskChangeComment[],version:number,addComment:(anchor:Anchor,text:string)=>boolean}){
+function ChangesDiff({file,comments,version,addComment}:{file:TaskChange,comments:TaskChangeComment[],version:number,addComment?:(anchor:Anchor,text:string)=>boolean}){
   const diff=useMemo(()=>file.binary?undefined:taskDiff(file.before,file.after),[file])
   const [active,setActive]=useState<Anchor>()
   const [drafts,setDrafts]=useState<Record<string,string>>({})
@@ -93,8 +95,8 @@ function ChangesDiff({file,comments,version,addComment}:{file:TaskChange,comment
             <div className={'task-change-line '+row.kind}>
               <span className="task-change-line-number" aria-label={row.old===undefined?undefined:'原第 '+row.old+' 行'}>{row.old}</span>
               <span className="task-change-line-number" aria-label={row.new===undefined?undefined:'新第 '+row.new+' 行'}>{row.new}</span>
-              <button type="button" className="task-change-line-comment" aria-expanded={open} aria-label={'评论'+location(anchor.side,anchor.line)}
-                title={'评论'+location(anchor.side,anchor.line)} onClick={()=>setActive(open?undefined:anchor)}><Plus/></button>
+              {addComment?<button type="button" className="task-change-line-comment" aria-expanded={open} aria-label={'评论'+location(anchor.side,anchor.line)}
+                title={'评论'+location(anchor.side,anchor.line)} onClick={()=>setActive(open?undefined:anchor)}><Plus/></button>:<span/>}
               <span className="task-change-line-sign" aria-hidden="true">{row.kind==='add'?'+':row.kind==='remove'?'−':' '}</span>
               <code>{row.text}</code>
             </div>
@@ -103,7 +105,7 @@ function ChangesDiff({file,comments,version,addComment}:{file:TaskChange,comment
             </div>)}
             {open&&<form className="task-change-line-editor" onSubmit={event=>{
               event.preventDefault()
-              if(text.trim()&&addComment(anchor,text.trim())){
+              if(text.trim()&&addComment?.(anchor,text.trim())){
                 setDrafts(previous=>({...previous,[inputKey]:''}))
                 setActive(undefined)
               }
@@ -119,14 +121,24 @@ function ChangesDiff({file,comments,version,addComment}:{file:TaskChange,comment
   </article>
 }
 
-function CommentHistory({comments,version,projectName,showFile,toggleResolved}: {comments:TaskChangeComment[],version:number,
-  projectName:(root:string)=>string,showFile:(comment:TaskChangeComment)=>void,toggleResolved:(comment:TaskChangeComment)=>void}){
+function CommentHistory({comments,version,projectName,showFile,toggleResolved,focus}: {comments:TaskChangeComment[],version:number,
+  projectName:(root:string)=>string,showFile:(comment:TaskChangeComment)=>void,toggleResolved:(comment:TaskChangeComment)=>void,
+  focus?:{comment:string}}){
+  const {setHistoryJump}=useApp()
+  const target=useRef<HTMLElement>(null)
+  useLayoutEffect(()=>{
+    if(!target.current)return
+    target.current.focus({preventScroll:true})
+    target.current.scrollIntoView({block:'nearest'})
+    setHistoryJump()
+  },[focus,setHistoryJump])
   const versions=[...new Set(comments.map(comment=>comment.version))].sort((a,b)=>b-a)
   return <div className="task-change-history" aria-label="评论记录">
     {!versions.length&&<p className="muted">暂无行级评论。打开文件差异，在对应行添加评论。</p>}
     {versions.map(number=><section key={number} className="task-change-comment-version">
       <h3>v{number} <small>{number===version?'当前版本':'历史版本'}</small></h3>
-      {comments.filter(comment=>comment.version===number).map(comment=><article className="task-change-comment-card" key={comment.id}>
+      {comments.filter(comment=>comment.version===number).map(comment=><article className="task-change-comment-card" key={comment.id}
+        tabIndex={-1} ref={comment.id===focus?.comment?target:undefined}>
         <header><button type="button" className="task-change-comment-link" onClick={()=>showFile(comment)}
           disabled={number!==version} title={`${projectName(comment.root)} / ${comment.path}`}>
           {projectName(comment.root)} / {comment.path} · {location(comment.side,comment.line)}
@@ -149,8 +161,10 @@ function FileSelection({files,checked,toggle,projectName}:{files:FileChange[],ch
 }
 
 export function TaskChanges({request,task,onClose}:{request:Request,task:Task,onClose:()=>void}){
-  const {w,running,locked,exclusive,send,edit,loadProject}=useApp()
-  const [view,setView]=useState<View>('diff')
+  const {w,running,locked,exclusive,send,edit,loadProject,historyJump}=useApp()
+  const commentJump=historyJump&&'task' in historyJump&&historyJump.task===task?historyJump:undefined
+  const [view,setView]=useState<View>(commentJump?'comments':'diff')
+  useLayoutEffect(()=>{if(commentJump)setView('comments')},[commentJump])
   const [selected,select]=useState('')
   const [scanned,setScanned]=useState<FileChange[]>([])
   const [loading,setLoading]=useState(false)
@@ -159,6 +173,8 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
   const [message,setMessage]=useState('')
   const [error,setError]=useState('')
   const [result,setResult]=useState('')
+  const [roundId,setRound]=useState('')
+  const [roundSelection,selectRoundFile]=useState('')
   const changes=[...new Map(task.changes?.map(file=>[fileKey(file),file])).values()]
   const projects=projectRoots(request,task)
   const name=(root:string)=>projects.find(project=>project.root===root||project.projectRoot===root)?.name??root
@@ -168,6 +184,10 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
   const committable=changes.filter(change=>!change.commit)
   const associated=request.tasks.flatMap(item=>item.changes??[]).filter(change=>!change.commit)
   const importable=scanned.filter(file=>!associated.some(change=>fileKey(change)===fileKey(file)&&matches(file,change)))
+  const rounds=task.changeCheckpoints??[]
+  const round=rounds.find(item=>item.id===roundId)??rounds.at(-1)
+  const roundFiles=useMemo(()=>round?checkpointDiff(round):[],[round])
+  const roundFile=roundFiles.find(file=>fileKey(file)===roundSelection)??roundFiles[0]
 
   function switchView(next:View){
     setView(next)
@@ -270,6 +290,47 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
     else setMessage('')
   }
 
+  async function restoreRound(){
+    if(!round||round.restoredAt||locked)return
+    setError('')
+    setResult('')
+    await exclusive(async()=>{
+      try{
+        const plan=checkpointRestore(task,round.id)
+        const roots=[...new Set(plan.files.map(file=>file.root))]
+        const related=[...new Set(roots.flatMap(root=>[root,...projects.filter(p=>p.root===root).map(p=>p.projectRoot)]))]
+        const affected=checkInvalidation(request,task)
+        if(task.draft||affected.some(item=>item.talk.active||running.some(job=>job.channel===item.talk))||
+          running.some(job=>job.roots?.some(root=>related.includes(root)))||
+          projectsBusy(w,running.filter(job=>!job.roots),related))throw Error('请等待相关任务结束并交还人工编辑后恢复。')
+        const editors=[...w.requests.map(item=>item.editor),...w.chats.map(chat=>chat.editor)]
+        if(editors.some(editor=>editor?.tabs.some(tab=>tab.draft!==undefined&&plan.files.some(file=>file.root===tab.root&&file.path===tab.path))))
+          throw Error('请先保存或放弃受影响的编辑器草稿。')
+        await restoreCheckpoint(plan.files)
+        const changes=new Map(plan.files.map(file=>[fileKey(file),file.restore]))
+        const sources=await Promise.all(task.files.map(async file=>{
+          const location={root:task.root??task.copyFrom??'',path:file.path}
+          const change=changes.get(fileKey(location))
+          if(!change)return file
+          if(!change.present||change.binary)return undefined
+          return await readFile(location.root,file.path).catch(()=>({...file,text:change.text}))
+        }))
+        const saved=edit(()=>{
+          finishCheckpointRestore(request,task,plan)
+          task.tabs=task.tabs.flatMap(index=>sources[index]?[sources.slice(0,index).filter(Boolean).length]:[])
+          task.files=sources.filter(source=>source!==undefined)
+          if(!task.files.length)task.view='diff'
+        })
+        if(saved){
+          switchView('diff')
+          setResult(`已恢复 ${plan.files.length} 个文件至所选轮次开始前。`)
+        }
+        const refresh=await Promise.allSettled(roots.map(root=>loadProject(root,true)))
+        if(refresh.some(item=>item.status==='rejected'))setError('文件已恢复，项目文件列表刷新失败。')
+      }catch(error){setError(errorText(error))}
+    })
+  }
+
   const available=view==='commit'?committable:importable
   const selectionCount=available.filter(file=>checked.has(fileKey(file))).length
   return <section className="task-changes" aria-label="任务代码变更">
@@ -280,6 +341,7 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
     <nav className="task-changes-controls" aria-label="代码变更视图">
       <button type="button" className={view==='diff'?'active':''} aria-pressed={view==='diff'} onClick={()=>switchView('diff')}>差异 <small>{changes.length}</small></button>
       <button type="button" className={view==='comments'?'active':''} aria-pressed={view==='comments'} onClick={()=>switchView('comments')}>评论 <small>{comments.length}</small></button>
+      {rounds.length>0&&<button type="button" className={view==='checkpoints'?'active':''} aria-pressed={view==='checkpoints'} onClick={()=>switchView('checkpoints')}>执行轮次 <small>{rounds.length}</small></button>}
       <span className="task-changes-spacer"/>
       {projects.length>0&&<button type="button" className={view==='import'?'active':''} aria-pressed={view==='import'} onClick={()=>{switchView('import');void readProjectChanges()}}>
         <Plus aria-hidden="true"/> 添加项目变更
@@ -299,8 +361,26 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
       <ChangesDiff key={`${fileKey(active)}:${task.rev}`} file={active} comments={comments.filter(comment=>comment.version===task.rev&&fileKey(comment)===fileKey(active))}
         version={task.rev} addComment={(anchor,text)=>addComment(active,anchor,text)}/>
     </div>:<p className="muted task-change-empty">尚无已关联的代码变更。</p>)}
-    {view==='comments'&&<CommentHistory comments={comments} version={task.rev} projectName={name} showFile={comment=>{select(fileKey(comment));switchView('diff')}}
+    {view==='comments'&&<CommentHistory comments={comments} version={task.rev} projectName={name} focus={commentJump} showFile={comment=>{select(fileKey(comment));switchView('diff')}}
       toggleResolved={comment=>edit(()=>{comment.resolved=!comment.resolved})}/>}
+    {view==='checkpoints'&&round&&roundFile&&<>
+      <div className="task-checkpoint-controls">
+        <select aria-label="选择执行轮次" value={round.id} onChange={event=>{setRound(event.target.value);selectRoundFile('');setError('')}}>
+          {[...rounds].reverse().map(item=><option key={item.id} value={item.id}>v{item.version} · {item.title||'任务执行'}{item.restoredAt?' · 已恢复':''}</option>)}
+        </select>
+        <button type="button" disabled={locked||!!round.restoredAt} onClick={()=>void restoreRound()}>恢复至轮次开始前</button>
+      </div>
+      {!round.restoredAt&&rounds.slice(rounds.indexOf(round)+1).some(item=>!item.restoredAt)&&
+        <p className="muted task-change-notice">恢复会一并撤销本任务后续轮次的文件改动。</p>}
+      <div className="task-changes-split">
+        <div className="task-changes-files" aria-label="轮次文件">{groupFiles(roundFiles).map(([root,files])=><section key={root}>
+          <h3 title={root}>{name(root)}</h3>
+          {files.map(file=><button type="button" key={fileKey(file)} title={file.path} aria-current={file===roundFile?'true':undefined}
+            onClick={()=>selectRoundFile(fileKey(file))}><span>{file.path}</span><small>{fileStatus[file.status]}</small></button>)}
+        </section>)}</div>
+        <ChangesDiff key={`${round.id}:${fileKey(roundFile)}`} file={roundFile} comments={[]} version={round.version}/>
+      </div>
+    </>}
     {view==='import'&&<div className="task-change-action-area">
       <header><h3>选择要关联的项目文件</h3><button type="button" aria-label="刷新项目变更" title="刷新项目变更" disabled={loading} onClick={()=>void readProjectChanges()}><RefreshCw/></button></header>
       {loading?<p role="status" className="muted">正在读取项目变更…</p>:importable.length?<FileSelection files={importable} checked={checked} toggle={toggle} projectName={name}/>:

@@ -24,6 +24,39 @@ fn provider_thread_ids_are_exposed_as_session_events() {
 }
 
 #[test]
+fn provider_usage_uses_reported_counts_and_preserves_missing_fields() {
+    let (_, codex) = process_events(
+        "Codex",
+        &[
+            json!({"type":"turn.completed","usage":{"input_tokens":140,"cached_input_tokens":100,"cache_write_input_tokens":10,"output_tokens":20,"reasoning_output_tokens":10}}),
+            json!({"type":"turn.completed","usage":{"input_tokens":-1}}),
+        ],
+    );
+    assert_eq!(
+        codex,
+        [json!({"type":"usage","usage":{
+            "inputTokens":140,"cacheReadTokens":100,"cacheWriteTokens":10,"outputTokens":20,"reasoningTokens":10
+        }})]
+    );
+
+    let (_, claude) = process_events(
+        "Claude",
+        &[
+            json!({"type":"result","parent_tool_use_id":"nested","usage":{"input_tokens":9999},"total_cost_usd":9}),
+            json!({"type":"result","usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":100,"output_tokens":0},"total_cost_usd":0.0012}),
+            json!({"type":"result","is_error":true,"total_cost_usd":0}),
+        ],
+    );
+    assert_eq!(
+        claude,
+        [
+            json!({"type":"usage","usage":{"inputTokens":115,"cacheReadTokens":100,"cacheWriteTokens":5,"outputTokens":0,"costUsd":0.0012}}),
+            json!({"type":"usage","usage":{"costUsd":0.0}}),
+        ]
+    );
+}
+
+#[test]
 fn codex_uses_public_items_and_tracks_failed_commands() {
     let (result, events) = process_events(
         "Codex",

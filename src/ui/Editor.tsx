@@ -5,7 +5,7 @@ import {diffLines} from 'diff'
 import {useApp} from './context'
 import {attributeChanges} from '../domain/taskRuns.ts'
 import {snapshot,type FileChange} from '../platform/taskChanges.ts'
-import {invalidate,type DocumentPath,type EditorTab,type Source} from '../domain/workflow.ts'
+import {affected,done,label,invalidate,type DocumentPath,type EditorTab,type Source} from '../domain/workflow.ts'
 import {requestPlanPath} from '../domain/planFiles.ts'
 import {savePlanDraft} from '../application/planActions.ts'
 import {closeDocument} from '../domain/sessionEditor.ts'
@@ -240,8 +240,17 @@ function FileContent({tab}:{tab:EditorTab}){
       }
     })
   }
-  function save(){
+  const revisionDialog=useRef<HTMLDialogElement>(null)
+  const upstream=doc?.task??(w.chat<0&&r&&!r.activeNode&&t?.kind==='开发'&&(!t.scopedProject||t.project===tab.name)?t:undefined)
+  const impact=upstream&&dirty&&r?affected(r,upstream):[]
+  const accepted=impact.filter(done)
+  function save(confirmed=false){
     if(!source||text===undefined||planning||(!folder&&!dirty))return
+    if(!folder&&accepted.length&&!confirmed){revisionDialog.current?.showModal();return}
+    if(impact.some(x=>x!==upstream&&(x.draft||x.talk.active))){
+      notify('请先处理受影响任务的编辑或执行。')
+      return
+    }
     void exclusive(async()=>{
       if(folder){
         if(await exportSource(text))notify('已另存副本，原文件不变。')
@@ -295,18 +304,28 @@ function FileContent({tab}:{tab:EditorTab}){
   })
   const action=folder?'另存副本':'保存'
   return <section className="file-pane" role="tabpanel">
+    {source&&!!accepted.length&&<dialog ref={revisionDialog} aria-label="修订影响">
+      <b>修订影响 · {accepted.length} 项验收将失效</b>
+      <div className="dialogBody">
+        <Changes f={source} before={source.text} after={text}/>
+        {impact.map(task=><p key={task.id}>{label(task)} · v{task.rev} · {task.phase}
+          <br/><small>{[...new Set([...task.files,...task.changes??[]].map(f=>f.path))].join('、')}</small></p>)}
+      </div>
+      <div className="row"><button className="btn" onClick={()=>revisionDialog.current?.close()}>取消</button>
+        <button className="primary" onClick={()=>{revisionDialog.current?.close();save(true)}}>确认修订</button></div>
+    </dialog>}
     <div className="row file-toolbar">
       {canBack()&&<button title="返回跳转前的位置 (Alt + ←)" aria-label="返回跳转前的位置" onClick={back}><ArrowLeft/></button>}
       {canForward()&&<button title="前进 (Alt + →)" aria-label="前进" onClick={forward}><ArrowRight/></button>}
       <span title={(tab.root??tab.name)+' / '+tab.path}>{tab.name} / {displayPath}</span>
-      {writing?<small className="blue">{writing.agent} 写入中 · 只读</small>:planning?<small className="blue">正在生成方案…</small>:folder?<small>编辑副本</small>:dirty?<small className="blue">未保存</small>:null}
+      {writing?<small className="blue">{writing.testing?'测试中':writing.agent+' 写入中'} · 只读</small>:planning?<small className="blue">正在生成方案…</small>:folder?<small>编辑副本</small>:dirty?<small className="blue">未保存</small>:null}
       {source&&!comparing&&markdown&&<MarkdownMode source={!visual} onChange={switchMode}/>}
       {source&&!comparing&&!markdown&&<>
         <button title="转到定义 (F12 或 ⌘ / Ctrl + 单击)" aria-label="转到定义" onClick={()=>code.current?.definition()}><ListTree/></button>
         {!planning&&<button title="代码补全 (Ctrl + 空格)" aria-label="代码补全" onClick={()=>code.current?.complete()}><Braces/></button>}
       </>}
       <button title="查看差异" aria-label="查看差异" disabled={!source} aria-pressed={comparing} onClick={()=>showDiff(comparing?undefined:tab)}><FileDiff/></button>
-      <button title={action+' (⌘ / Ctrl + S)'} aria-label={action} disabled={!source||planning||(!folder&&!dirty)} onClick={save}><Save/></button>
+      <button title={action+' (⌘ / Ctrl + S)'} aria-label={action} disabled={!source||planning||(!folder&&!dirty)} onClick={()=>save()}><Save/></button>
     </div>
     <div className="content">
       {!source?<p className="muted" role="status">{disk?.error||'正在读取文件…'}</p>:

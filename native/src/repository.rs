@@ -257,6 +257,33 @@ impl Projects {
         Ok(())
     }
 
+    pub fn verify_worktree_removal(&mut self, root: &str) -> Result<(), String> {
+        let path = Path::new(root);
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => {
+                let saved = self.authorized.get_mut(root).ok_or(NEED_AUTHORIZATION)?;
+                if !matches!(saved.authorization.git, Some(GitIdentity::WorktreeFile(..))) {
+                    return Err("需求工作树与已授权的项目目录不符".into());
+                }
+                // Drop cached directory handles before Git removes the worktree.
+                saved.opened.take();
+                Project::restore(&saved.authorization)?;
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("无法访问需求工作树 {}：{error}", path.display())),
+        }
+    }
+
+    pub fn forget_worktrees(&mut self, roots: &[String]) {
+        for root in roots {
+            self.authorized.remove(root);
+            if self.pending.as_ref().is_some_and(|(key, _)| key == root) {
+                self.pending = None;
+            }
+        }
+    }
+
     /// Only call with a project root explicitly selected in the native dialog.
     pub fn authorize(&mut self, selected: &Path) -> Result<Listing, String> {
         let listing = self.preview(selected)?;
@@ -1334,7 +1361,7 @@ pub(crate) fn git_program() -> Result<PathBuf, String> {
         .ok_or_else(|| "请安装 Git，并将其加入应用可访问的 PATH".into())
 }
 
-fn safe_component(part: &str) -> bool {
+pub(crate) fn safe_component(part: &str) -> bool {
     !(part.is_empty()
         || matches!(part, "." | "..")
         || part.eq_ignore_ascii_case(".git")

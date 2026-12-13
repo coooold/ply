@@ -37,6 +37,17 @@ try{
         const state=roots[args.root]
         return state.files.map(file=>({...file,root:args.root,head:state.head}))
       }
+      if(method==='restore_task_checkpoint'){
+        window.desktopCalls.push({method,args})
+        if(window.rejectCheckpoint)throw Error('文件内容已变化')
+        for(const file of args.files){
+          const state=roots[file.root]
+          const current=state.files.find(item=>item.path===file.path)
+          if(!current||current.after!==file.expected.text)throw Error('文件内容已变化')
+          Object.assign(current,{after:file.restore.text,afterVersion:file.restore.version})
+        }
+        return
+      }
       if(method==='commit_task_changes'){
         window.desktopCalls.push({method,args})
         const state=roots[args.root]
@@ -97,6 +108,23 @@ try{
   await panelButton('标为已解决').click()
   await history.getByText('已解决',{exact:true}).waitFor()
 
+  const beforeRestore=await currentTask()
+  await panelButton('执行轮次 2').click()
+  const rounds=panel.getByRole('combobox',{name:'选择执行轮次'})
+  assert.equal(await rounds.getByRole('option').count(),2)
+  await panel.getByLabel('文件差异 · '+path).getByText('export const web = 2',{exact:true}).waitFor()
+  await page.evaluate(()=>{window.rejectCheckpoint=true})
+  await panelButton('恢复至轮次开始前').click()
+  await panel.getByRole('alert').getByText('文件内容已变化',{exact:true}).waitFor()
+  assert.equal((await currentTask()).rev,beforeRestore.rev)
+  await page.evaluate(()=>{window.rejectCheckpoint=false})
+  await panelButton('恢复至轮次开始前').click()
+  await panel.getByRole('status').getByText('已恢复 1 个文件至所选轮次开始前。',{exact:true}).waitFor()
+  const restored=await currentTask()
+  assert.equal(restored.rev,beforeRestore.rev+1)
+  assert.equal(restored.changes.find(file=>file.root===web).after,'export const web = 1')
+  assert.ok(restored.changeCheckpoints.at(-1).restoredAt)
+
   await panelButton('差异 2').click()
   await panelButton('评论新第 1 行').click()
   await panel.getByRole('textbox',{name:'新第 1 行的评论'}).fill('核对调用方')
@@ -139,6 +167,8 @@ try{
   await panel.getByText('已解决',{exact:true}).waitFor()
   await panelButton('Git 提交').click()
   await panel.getByText('更新 API 配置',{exact:true}).waitFor()
+  await panelButton('执行轮次 2').click()
+  await panel.getByRole('option',{name:/已恢复/}).waitFor({state:'attached'})
   assert.deepEqual(errors,[])
-  console.log('PASS 1280 × 800 任务差异、行级评论送修、历史状态、跨项目归属与选文件分次提交')
+  console.log('PASS 1280 × 800 任务差异、行级评论送修、轮次恢复与重载、跨项目归属和选文件分次提交')
 }finally{await browser.close()}

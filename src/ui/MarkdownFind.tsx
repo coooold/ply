@@ -39,6 +39,12 @@ function matches(doc:Node,query:string){
   return all
 }
 
+export function clearFindHighlights(editor:Editor){
+  if(!editor.isDestroyed&&marks.getState(editor.state)?.find().length){
+    editor.view.dispatch(editor.state.tr.setMeta(marks,DecorationSet.empty))
+  }
+}
+
 export type FindRequest={query:string,replace:boolean}
 export function MarkdownFind({editor,request,close}:{editor:Editor,request:FindRequest,close:()=>void}){
   const input=useRef<HTMLInputElement>(null)
@@ -73,9 +79,7 @@ export function MarkdownFind({editor,request,close}:{editor:Editor,request:FindR
     el?.closest('.ply-mermaid')?.dispatchEvent(new Event('reveal-source'))
     el?.scrollIntoView({block:'nearest',inline:'nearest'})
   },[editor,all,index])
-  useLayoutEffect(()=>()=>{
-    if(!editor.isDestroyed)editor.view.dispatch(editor.state.tr.setMeta(marks,DecorationSet.empty))
-  },[editor])
+  useLayoutEffect(()=>()=>clearFindHighlights(editor),[editor])
   function step(direction:number){
     if(all.length)setFound({all,index:(index+direction+all.length)%all.length})
   }

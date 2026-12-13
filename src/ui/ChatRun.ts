@@ -9,6 +9,9 @@ const tools:Record<string,string>={
 
 // UI subscribers observe live output. The scheduler saves checkpoints independently of the active tab.
 export class ChatRun {
+  // Stopping the provider can still leave local file collection in progress.
+  settle!:()=>void
+  readonly settled=new Promise<void>(resolve=>{this.settle=resolve})
   readonly started=Date.now()
   private readonly clock=performance.now()
   readonly rounds:ChatRound[]=[]
