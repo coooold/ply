@@ -221,7 +221,7 @@ npm run package
 
 Windows 下双击 `artifacts/Ply2.exe` 即可运行，无需安装 Ply2。运行环境需要 Microsoft Edge WebView2 Runtime。可在「设置 → 常规」查看当前主工作目录。
 
-桌面命令使用 npm 锁定的 Tauri CLI 2。macOS 下输出 `src-tauri/target/release/bundle/dmg/`。前端、独立 Rust 库和桌面壳各有锁文件。GitHub Actions 在推送和 PR 时自动检查，主分支、版本标签及手动触发会执行双平台交付。产物未配置签名、公证或自动发布。
+桌面命令使用 npm 锁定的 Tauri CLI 2。macOS 下输出 `src-tauri/target/release/bundle/dmg/`。前端、独立 Rust 库和桌面壳各有锁文件。GitHub Actions 在推送和 PR 时自动检查，主分支、版本标签及手动触发会执行双平台交付。与应用版本一致的标签可自动发布到 GitHub Releases，操作入口见[交付指南](docs/delivery.md#交付物)。
 
 ## 验证
 

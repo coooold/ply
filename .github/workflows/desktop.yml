@@ -25,6 +25,7 @@ jobs:
         if: failure()
         with:
           name: smoke-evidence
+          overwrite: true
           include-hidden-files: true
           path: |
             .cache/runs/
@@ -51,6 +52,7 @@ jobs:
         if: always()
         with:
           name: evidence-${{ matrix.os }}
+          overwrite: true
           include-hidden-files: true
           path: |
             .cache/runs/
@@ -58,5 +60,62 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Ply2-${{ matrix.os }}
+          overwrite: true
           if-no-files-found: error
           path: artifacts/*/
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Ply2-*
+          path: release
+      - name: Verify and publish Release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version=$(jq -er .version src-tauri/tauri.conf.json)
+          if [[ "$tag" != "v$version" ]]; then
+            echo "Release tag $tag does not match desktop version $version" >&2
+            exit 1
+          fi
+
+          commit=$(git rev-parse HEAD)
+          assets=()
+          for platform in macos windows; do
+            folder="release/Ply2-$platform-latest"
+            manifest=$(find "$folder" -type f -name SHA256SUMS)
+            directory=$(dirname "$manifest")
+            jq -e --arg commit "$commit" '.status == "passed" and .source.commit == $commit' "$directory/report.json"
+            (cd "$directory" && sha256sum -c SHA256SUMS)
+            if [[ "$platform" == macos ]]; then
+              assets+=("$directory"/*.dmg)
+            else
+              assets+=("$directory/Ply2.exe")
+            fi
+          done
+          for asset in "${assets[@]}"; do
+            test -s "$asset"
+            printf '%s  %s\n' "$(sha256sum < "$asset" | cut -d ' ' -f 1)" "$(basename "$asset")"
+          done > release/SHA256SUMS
+          assets+=(release/SHA256SUMS)
+
+          if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            if [[ "$draft" != true ]]; then
+              echo "Release $tag is already published" >&2
+              exit 1
+            fi
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Ply2 $tag" --notes-from-tag
+          fi
+          gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
