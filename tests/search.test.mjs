@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {seed} from '../src/data/seed.ts'
 import {searchNames,searchFiles} from '../src/domain/search.ts'
+import {EDITOR_THEMES} from '../src/domain/editorThemes.ts'
 
 const options={category:'全部',scope:'',value:'',limit:2}
 const document={name:'client',root:'/client',path:'src/checkout.ts'}
@@ -21,4 +22,8 @@ test('同名路径分项目，草稿覆盖项目内容，文件位置和操作�
   assert.deepEqual([file.document.root,file.line,file.character],['/server',2,3])
   assert.equal(searchNames(w,files,{...options,value:'/行号'})[0].settings,'codePrefs')
   assert.equal(searchNames(w,files,{...options,value:'/调度'})[0].settings,'schedule')
+  for(const value of ['编辑器主题',...EDITOR_THEMES.map(theme=>theme.label)]){
+    const [theme]=searchNames(w,files,{...options,value})
+    assert.deepEqual([theme?.title,theme?.settings],['编辑器主题','codePrefs'],value)
+  }
 })

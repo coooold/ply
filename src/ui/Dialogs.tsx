@@ -24,7 +24,10 @@ function ToolsDialog({kind,previewEditorTheme}:DialogProps&{kind:Exclude<DialogK
   const queue=kind==='queue'
   const title=t(queue?'sidebar.queueTitle':'settings.title')
   const closeLabel=t('common.close')
-  return <dialog ref={ref} className={queue?'queueDialog':'settingsDialog'} aria-label={title} onCancel={e=>saving?e.preventDefault():close()}>
+  return <dialog ref={ref} className={queue?'queueDialog':'settingsDialog'} aria-label={title} onCancel={e=>{
+    e.preventDefault()
+    if(!saving)close()
+  }}>
     <div className="row prefTitle"><b>{title}</b><button aria-label={closeLabel} title={closeLabel} disabled={saving} onClick={close}><X aria-hidden="true"/></button></div>
     {queue?<Queue/>:<Settings initial={kind}
       saving={saving} setSaving={setSaving} previewEditorTheme={previewEditorTheme}/>}
