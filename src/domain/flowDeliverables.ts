@@ -4,13 +4,14 @@ import {requestThreads} from './directories.ts'
 import {requestFiles} from './explorer.ts'
 import type {FlowTool} from './requestFlow.ts'
 import {planDocumentMatch,updatePlanDocument} from './planChanges.ts'
-import {planDocument,planFiles,requestPlanFile,requestPlanPath} from './planFiles.ts'
+import {incompletePlan,planDocument,planFiles,requestPlanFile,requestPlanPath} from './planFiles.ts'
 import {movePlanTask,revealPlanTask} from './planTree.ts'
 import {affected,done,get,label,newTask,nextTaskId,requestProjects,type Request} from './workflow.ts'
 
 function writePlan(r:Request,{document,markdown}:Record<string,unknown>){
   if(document!=='product'&&document!=='technical')throw new LocalizedError('chat.flow.planDocument')
   if(typeof markdown!=='string'||!markdown.trim())throw new LocalizedError('chat.flow.planContent')
+  if(incompletePlan(markdown))throw new LocalizedError('chat.flow.incompletePlan')
   const file=requestPlanFile(r,document)
   if(!file)throw new LocalizedError('chat.flow.missingPlan',{path:planFiles[document]})
   const {task,source}=file
@@ -29,8 +30,6 @@ function writePlan(r:Request,{document,markdown}:Record<string,unknown>){
   const matches=planDocumentMatch(r,task,source)
   if(tabs.some(tab=>tab.draft!==undefined&&(matches(tab)||files.some(f=>sameDocument(f,tab)))))
     throw new LocalizedError('chat.flow.planDraft')
-  const copies=(r.documents??[]).filter(matches)
-  if(copies.some(copy=>copy.source.text!==source.text))throw new LocalizedError('chat.flow.planChanged')
 
   updatePlanDocument(r,task,source,markdown)
   return saved()
@@ -152,7 +151,7 @@ const arrangeTasks:FlowTool['run']=(r,{moves},_node,translate)=>{
 export const deliverableTools:FlowTool[]=[
   {
     name:'write_plan',
-    description:'将 Markdown 写入当前需求已有的产品或技术方案文档。',
+    description:'将完整 Markdown 写入当前节点对应的方案文档。方案补齐后可在同一批调用中推进。',
     parameters:{type:'object',additionalProperties:false,required:['document','markdown'],properties:{
       document:{type:'string',enum:['product','technical'],description:'product 为产品方案，technical 为技术方案。'},
       markdown:{type:'string',minLength:1,description:'完整方案文档的 Markdown 内容。'}

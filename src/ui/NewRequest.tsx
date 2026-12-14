@@ -1,16 +1,14 @@
 import {useEffect,useRef,useState} from 'react'
 import {Folder,FolderPlus,Plus,X} from 'lucide-react'
 import {availableProjects,createRequirement,requirementLink,type Association} from '../domain/requirements.ts'
-import type {GitMode,Request} from '../domain/workflow.ts'
+import type {GitMode} from '../domain/workflow.ts'
 import {prepareGitFlow,workflowNames} from '../platform/gitFlow'
 import {storageInfo} from '../platform/persistence'
 import {useApp} from './context'
-import {usePlanning} from './usePlanning'
 
 export function NewRequest(){
   const {w,modal,edit,connect,preview,locked,initialBrief,projects,exclusive,loadProject,running}=useApp()
   const dialog=useRef<HTMLDialogElement>(null)
-  const plan=usePlanning()
   const catalogOptions=availableProjects(w)
   const options=catalogOptions.filter(p=>projects.some(x=>x.root===p.root&&!x.folder))
   const [mode,chooseMode]=useState<GitMode>('default')
@@ -53,7 +51,6 @@ export function NewRequest(){
   const pending:Association=match??{name}
   const hasProject=(project:Association)=>chosen.some(p=>(!!project.root&&p.root===project.root)||p.name.toLowerCase()===project.name.toLowerCase())
   const duplicate=hasProject(pending)
-  const primary=chosen[0]??(name?pending:undefined)
   const linked=!!chosen.length||!!match
   const available=options.filter(p=>!hasProject(p)&&p.name.toLowerCase().includes(name.toLowerCase()))
   function add(p:Association){
@@ -61,7 +58,7 @@ export function NewRequest(){
     select(prev=>[...prev,p]);setInput('');fail('')
   }
   function close(){if(!locked)modal(null)}
-  function submit(autoDeliver=false){
+  function submit(){
     if(locked)return
     const selection=name&&!duplicate?[...chosen,pending]:chosen
     if(!brief.trim())return fail('请填写需求内容或链接。')
@@ -71,14 +68,9 @@ export function NewRequest(){
     void exclusive(async()=>{
       try{
         const flow=selection.length?await prepareGitFlow(w,selection,mode,merge,running):undefined
-        let created:Request
-        if(!edit(()=>{
-          created=createRequirement(w,brief,selection,flow)
-          if(autoDeliver)created.autoDeliver=true
-        }))return
+        if(!edit(()=>{createRequirement(w,brief,selection,flow)}))return
         modal(null)
         if(flow&&mode!=='worktree')for(const p of flow.workspaces)void loadProject(p.workspaceRoot,true).catch(()=>{})
-        if(!autoDeliver)void plan(created!)
       }catch(e){fail(e instanceof Error?e.message:String(e))}
     })
   }
@@ -130,14 +122,12 @@ export function NewRequest(){
           {linked&&mode!=='default'&&<small>{mode==='branch'&&merge?'自动交付会提交本需求的方案与已验收改动，再合并到默认分支。':
             `完成开发后，可在需求的「工作空间配置」中${merge?'合并已提交的改动':'确认保留分支'}。`}</small>}
         </fieldset>
-        <p className="note">{w.settings.planner} 将根据需求内容{primary?'和关联项目':''}生成方案。{linked?'选择「自动交付」后会继续开发、审查和测试，通过后自动验收并归档。':'方案暂存于工作区，关联项目后写入主项目。'}</p>
+        <p className="note">创建后进入产品方案设计会话。完成技术设计和计划拆解后，可在计划会话中委托交付。</p>
         {error&&<p role="alert" className="amber">{error}</p>}
       </div>
       <div className="row bottom">
         <button type="button" className="btn" disabled={locked} onClick={close}>取消</button>
-        <button disabled={locked||!brief.trim()} className={linked?'btn':'primary'}>{locked?'准备中…':'创建需求'}</button>
-        {linked&&<button type="button" className="primary" disabled={locked||!brief.trim()} onClick={()=>submit(true)}
-          title="生成方案、按依赖开发，审查和测试通过后自动验收并归档">自动交付</button>}
+        <button disabled={locked||!brief.trim()} className="primary">{locked?'准备中…':'创建需求'}</button>
       </div>
     </form>
   </dialog>

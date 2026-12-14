@@ -1,4 +1,8 @@
 import type {I18n, MessageKey} from '../i18n/index.ts'
+import {nodeTitle} from '../domain/flowDefinition.ts'
+import {blocked,type Target} from '../domain/taskRuns.ts'
+import type {Request,Thread} from '../domain/workflow.ts'
+import type {LiveJob} from './context'
 
 const statusKeys: Partial<Record<string, MessageKey>> = {
   运行中: 'sidebar.state.running',
@@ -19,7 +23,6 @@ const statusKeys: Partial<Record<string, MessageKey>> = {
   验收: 'sidebar.state.acceptance',
   已验收: 'sidebar.state.accepted',
   合并待处理: 'sidebar.state.merge',
-  方案生成异常: 'sidebar.state.planError',
   方案同步失败: 'sidebar.state.syncError',
   执行失败: 'sidebar.state.runFailed',
   执行中断: 'sidebar.state.runInterrupted',
@@ -40,4 +43,27 @@ const statusKeys: Partial<Record<string, MessageKey>> = {
 export function statusLabel(text: string, t: I18n['t']) {
   const key = Object.hasOwn(statusKeys, text) ? statusKeys[text] : undefined
   return key ? t(key) : text
+}
+
+export function nodeConversation(request:Request,id:string,running:readonly LiveJob[],t:I18n['t']){
+  const flow=request.flow!
+  const node=flow.definition.nodes.find(node=>node.id===id)!
+  const title=nodeTitle(flow.definition,node,t)
+  const channel:Thread|undefined=flow.sessions[id]
+  const active=channel&&running.find(job=>job.channel===channel)
+  const current=flow.current===id
+  const completed=Object.hasOwn(flow.results,id)
+  const reason=current&&channel?blocked({request,channel,node:id,title},t):undefined
+  const state: 'paused'|'running'|'complete'|'pending'|'held'|'awaitingReply'|'queued'|'blocked'|'current' =
+    current&&request.paused?'paused':active?'running':completed?'complete':!current?'pending':
+    channel?.hold?'held':channel?.awaitingReply?'awaitingReply':channel?.queue?.length?'queued':reason?'blocked':'current'
+  const label=state==='held'||state==='blocked'?reason!:
+    t(`sidebar.state.${state}`)
+  return {title,channel,active,current,completed,reason,state,label}
+}
+
+export function targetTitle(target:Target,t:I18n['t']){
+  const flow=target.request?.flow
+  const node=flow?.definition.nodes.find(node=>node.id===target.node)
+  return flow&&node?nodeTitle(flow.definition,node,t):target.solo?.untitled?t('sidebar.untitled'):target.title
 }

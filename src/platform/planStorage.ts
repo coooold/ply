@@ -1,6 +1,13 @@
 import type {Request,Source} from '../domain/workflow.ts'
 import {invoke} from './persistence.ts'
 
+const operations=new WeakMap<Request,Promise<unknown>>()
+export function queuePlanOperation<T>(request:Request,action:()=>Promise<T>){
+  const pending=(operations.get(request)??Promise.resolve()).catch(()=>{}).then(action)
+  operations.set(request,pending)
+  return pending
+}
+
 const branch=(r:Request,root:string)=>r.gitFlow?.workspaces.find(p=>p.workspaceRoot===root)?.branch
 
 export async function readPlan(r:Request,root:string,path:string){

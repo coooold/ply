@@ -1,4 +1,4 @@
-import type {GitFlow,GitMergeConflict,GitMode,GitWorkspace,Request,Workspace} from '../domain/workflow.ts'
+import type {GitFlow,GitMergeConflict,GitMode,GitWorkspace,Request,Thread,Workspace} from '../domain/workflow.ts'
 import type {Association} from '../domain/requirements.ts'
 import {flush,invoke} from './persistence'
 import {projectsBusy,requestThreads} from '../domain/directories.ts'
@@ -17,7 +17,7 @@ export function checkDrafts(w:Workspace,roots:string[]){
   if(hasDrafts(w,roots))throw Error('项目中还有未保存的修改，请先保存或关闭相关草稿。')
 }
 
-export async function prepareGitFlow(w:Workspace,selection:Association[],mode:GitMode,merge:boolean,running:{channel:Request['talk']}[]):Promise<GitFlow>{
+export async function prepareGitFlow(w:Workspace,selection:Association[],mode:GitMode,merge:boolean,running:{channel:Thread}[]):Promise<GitFlow>{
   const id=crypto.randomUUID()
   const roots=selection.map(p=>p.root!)
   const switchBlockers:Record<string,'agent'|'draft'>={}

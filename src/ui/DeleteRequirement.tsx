@@ -21,7 +21,7 @@ export function DeleteRequirement({request, close}: {request: Request, close: ()
   const confirm = () => exclusive(async () => {
     setError('')
     try {
-      const channels = new Set([request.talk, ...requestThreads(request)])
+      const channels = new Set(requestThreads(request))
       const flow = request.gitFlow
       if (flow?.mode === 'branch' && projectsBusy(w, running.filter(job => !channels.has(job.channel)),
         flow.workspaces.map(ws => ws.projectRoot))) {

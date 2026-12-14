@@ -6,13 +6,16 @@ import {request} from '../src/domain/workflow.ts'
 
 const root = '/benchmark/orders'
 const first = request('按地区导出', 'orders')
-const second = request('批量下载发票', 'orders', undefined, '人工补充')
+const second = request('批量下载发票', 'orders')
 first.primaryRoot = second.primaryRoot = root
 const firstPath = requestPlanPath(first, 'product.md').path
 const secondPath = requestPlanPath(second, 'product.md').path
 assert.notEqual(firstPath, secondPath)
 
-const files = new Map()
+const firstProduct = '# 按地区导出\n\n导出所选地区的订单。'
+const manualProduct = '# 批量下载发票\n\n人工补充：按账期筛选后下载。'
+const source = (path, text) => ({path, text, base: '', head: 'baseline', branch: 'main'})
+const files = new Map([[secondPath, source(secondPath, manualProduct)]])
 const writeStarted = Promise.withResolvers()
 const allowWriteToFinish = Promise.withResolvers()
 const updated = '# 修订的产品目标'
@@ -23,7 +26,7 @@ globalThis.window = {__TAURI__: {core: {async invoke(command, args) {
   if (command === 'read_plan_file') return current ? {...current} : null
   assert.equal(command, 'write_plan_file')
   assert.deepEqual(args.expected, current ? {text: current.text, head: current.head} : null)
-  const saved = {path: args.path, text: args.text, base: '', head: 'baseline', branch: 'main'}
+  const saved = source(args.path, args.text)
   files.set(args.path, saved)
   if (delayUpdate && args.path === secondPath && args.text === updated) {
     delayUpdate = false
@@ -38,33 +41,37 @@ const edit = action => {
   return true
 }
 await Promise.all([syncPlans(first, edit), syncPlans(second, edit)])
-const firstProduct = files.get(firstPath).text
-const manualProduct = files.get(secondPath).text
-assert.match(firstProduct, /按地区导出/u)
-assert.match(manualProduct, /人工补充/u)
+assert.equal(second.tasks[0].files[0].text, manualProduct)
 
-const calls = [
-  {name: 'write_plan', arguments: {document: 'product', markdown: updated}},
-  {name: 'advance_node', arguments: {summary: '产品方案完成'}}
-]
-const runProduct = () => {
-  const product = nodeCapability(second, 'product')
-  return saveNodePlans(second, () => product.preview(calls), () => product.execute(calls))
+const runProduct = async (requirement, markdown) => {
+  const calls = [
+    {name: 'write_plan', arguments: {document: 'product', markdown}},
+    {name: 'advance_node', arguments: {summary: '产品方案完成'}}
+  ]
+  const product = nodeCapability(requirement, 'product')
+  await saveNodePlans(requirement, product.preview(calls), () => {})
+  product.execute(calls)
 }
 
-const pausedRun = runProduct()
+const firstRun = runProduct(first, firstProduct)
+const pausedRun = runProduct(second, updated)
 await Promise.race([writeStarted.promise, pausedRun])
 assert.equal(files.get(secondPath).text, updated)
+await firstRun
+assert.equal(first.flow.current, 'technical')
+assert.equal(files.get(firstPath).text, firstProduct)
 second.paused = true
 allowWriteToFinish.resolve()
-await assert.rejects(pausedRun, /需求已暂停/u)
+await assert.rejects(pausedRun, /需求已暂停/u, 'E06 暂停期间不能推进节点')
 assert.equal(second.flow.current, 'product')
 assert.equal(second.tasks[0].files[0].text, manualProduct)
-assert.equal(files.get(secondPath).text, manualProduct, 'E06 暂停后应恢复人工补充的方案')
+assert.equal(files.get(secondPath).text, updated, '已完成的写入应保留')
 assert.equal(files.get(firstPath).text, firstProduct)
 
 second.paused = false
-await runProduct()
+await syncPlans(second, edit)
+assert.equal(second.tasks[0].files[0].text, updated)
+nodeCapability(second, 'product').execute([{name: 'advance_node', arguments: {summary: '复用已保存的产品方案'}}])
 assert.equal(second.flow.current, 'technical')
 assert.equal(second.tasks[0].files[0].text, updated)
 assert.equal(files.get(secondPath).text, updated)

@@ -3,10 +3,11 @@ import {FileText,FileDiff,FolderOpen,Save,X,ArrowLeft,ArrowRight,Braces,ListTree
 import {useSidebarMenu} from './SidebarMenu'
 import {diffLines} from 'diff'
 import {useApp} from './context'
+import {useI18n} from '../i18n/index.ts'
 import {attributeChanges} from '../domain/taskRuns.ts'
 import {snapshot,type FileChange} from '../platform/taskChanges.ts'
 import {affected,done,label,invalidate,type DocumentPath,type EditorTab,type EditorTheme,type Source} from '../domain/workflow.ts'
-import {requestPlanPath} from '../domain/planFiles.ts'
+import {planDocument} from '../domain/planFiles.ts'
 import {savePlanDraft} from '../application/planActions.ts'
 import {closeDocument} from '../domain/sessionEditor.ts'
 import {sameDocument} from '../domain/documents.ts'
@@ -159,6 +160,7 @@ const sourceTabs=new WeakSet<EditorTab>()
 
 function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
   const {w,r,t,projects,files,running,edit,notify,exclusive,jump,loadProject,editor,openDocument,scope}=useApp()
+  const {t:tr}=useI18n()
   const code=useRef<CodeActions>(null)
   const [,redraw]=useState(0)
   const markdown=isMarkdown(tab.path)
@@ -197,11 +199,14 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
   const expectedBranch=w.chat<0?r?.gitFlow?.workspaces.find(p=>p.workspaceRoot===tab.root)?.branch:undefined
   const folder=!!w.projects?.find(p=>p.root===tab.root)?.folder
   const doc=files.find(f=>sameDocument(f,tab))
-  const writing=running.find(job=>tab.root&&job.roots?.includes(tab.root))
-  const planning=!!writing||!!doc?.task&&running.some(job=>job.channel===r?.talk)
+  const plan=doc?.task?.kind==='设计'&&planDocument(doc.source.path)?doc:undefined
+  const flow=r?.flow
+  const designNode=plan&&flow?.definition.nodes.find(node=>node.document&&planDocument(node.document)===planDocument(plan.source.path))
+  const designChannel=designNode&&flow?.sessions[designNode.id]
+  const writing=running.find(job=>(tab.root&&job.roots.includes(tab.root))||
+    (job.channel===designChannel&&!job.channel.active?.turn.control))
   const disk=loaded?.tab===tab?loaded:undefined
-  const plan=doc?.task?.kind==='设计'&&!!requestPlanPath(r,doc.source.path)
-  const displayPath=plan?r.title+' / '+doc.source.path:tab.path
+  const displayPath=plan?r.title+' / '+plan.source.path:tab.path
   const source=tab.original??(tab.root&&!plan?disk?.source:doc?.source)
   const text=tab.draft??source?.text
   const dirty=tab.draft!==undefined
@@ -245,7 +250,7 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
   const impact=upstream&&dirty&&r?affected(r,upstream):[]
   const accepted=impact.filter(done)
   function save(confirmed=false){
-    if(!source||text===undefined||planning||(!folder&&!dirty))return
+    if(!source||text===undefined||writing||(!folder&&!dirty))return
     if(!folder&&accepted.length&&!confirmed){revisionDialog.current?.showModal();return}
     if(impact.some(x=>x!==upstream&&(x.draft||x.talk.active))){
       notify('请先处理受影响任务的编辑或执行。')
@@ -258,7 +263,7 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
       }
       let saved=true
       if(plan){
-        await savePlanDraft(r,doc.task!,doc.source,tab,source,text,edit)
+        await savePlanDraft(r,plan.task!,plan.source,tab,text,edit)
       }else{
         const owner=w.chat<0&&r&&!r.activeNode&&t?.kind==='开发'&&(!t.scopedProject||t.project===tab.name)?t:undefined
         let current:FileChange[]|undefined
@@ -318,22 +323,22 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
       {canBack()&&<button title="返回跳转前的位置 (Alt + ←)" aria-label="返回跳转前的位置" onClick={back}><ArrowLeft/></button>}
       {canForward()&&<button title="前进 (Alt + →)" aria-label="前进" onClick={forward}><ArrowRight/></button>}
       <span title={(tab.root??tab.name)+' / '+tab.path}>{tab.name} / {displayPath}</span>
-      {writing?<small className="blue">{writing.testing?'测试中':writing.agent+' 写入中'} · 只读</small>:planning?<small className="blue">正在生成方案…</small>:folder?<small>编辑副本</small>:dirty?<small className="blue">未保存</small>:null}
+      {writing?<small className="blue">{writing.testing?tr('chat.editorTesting'):tr('chat.editorWriting',{agent:writing.agent})}</small>:folder?<small>编辑副本</small>:dirty?<small className="blue">未保存</small>:null}
       {source&&!comparing&&markdown&&<MarkdownMode source={!visual} onChange={switchMode}/>}
       {source&&!comparing&&!markdown&&<>
         <button title="转到定义 (F12 或 ⌘ / Ctrl + 单击)" aria-label="转到定义" onClick={()=>code.current?.definition()}><ListTree/></button>
-        {!planning&&<button title="代码补全 (Ctrl + 空格)" aria-label="代码补全" onClick={()=>code.current?.complete()}><Braces/></button>}
+        {!writing&&<button title="代码补全 (Ctrl + 空格)" aria-label="代码补全" onClick={()=>code.current?.complete()}><Braces/></button>}
       </>}
       <button title="查看差异" aria-label="查看差异" disabled={!source} aria-pressed={comparing} onClick={()=>showDiff(comparing?undefined:tab)}><FileDiff/></button>
-      <button title={action+' (⌘ / Ctrl + S)'} aria-label={action} disabled={!source||planning||(!folder&&!dirty)} onClick={()=>save()}><Save/></button>
+      <button title={action+' (⌘ / Ctrl + S)'} aria-label={action} disabled={!source||!!writing||(!folder&&!dirty)} onClick={()=>save()}><Save/></button>
     </div>
     <div className="content">
       {!source?<p className="muted" role="status">{disk?.error||'正在读取文件…'}</p>:
         comparing?<Changes f={source} before={dirty?source.text:source.base} after={text}/>:
-        visual?<MarkdownEditor scope={tab} path={tab.path} text={text!} writable={!planning} onChange={change} focusEmpty editorTheme={editorTheme}/>:
+        visual?<MarkdownEditor scope={tab} path={tab.path} text={text!} writable={!writing} onChange={change} focusEmpty editorTheme={editorTheme}/>:
         <CodeEditor ref={code} root={tab.root} path={tab.path} scope={tab} notify={notify} onBack={back} onForward={forward}
           canBack={canBack} canForward={canForward}
-          onDefinition={navigate} settings={{...w.settings,editorTheme}} text={text!} writable={!planning} onChange={change}/>}
+          onDefinition={navigate} settings={{...w.settings,editorTheme}} text={text!} writable={!writing} onChange={change}/>}
     </div>
   </section>
 }

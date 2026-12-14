@@ -1,4 +1,5 @@
-import {requestPlanPath,requestPlanReferences} from './planFiles.ts'
+import {planningStep} from './flowDefinition.ts'
+import {requestPlanPath,requestPlanReferences,savedPlan} from './planFiles.ts'
 import {projectGuidance,soloKnowledge} from './automation.ts'
 import {label,type ChatContextReference,type Request,type SoloChat,type Task,type Workspace} from './workflow.ts'
 
@@ -13,7 +14,12 @@ export function executionContext(w:Workspace,request:Request,subject:Task|string
     ...knowledge.map(item=>({kind:'项目知识' as const,label:item.project})),
     ...contracts.map(item=>({kind:'接口约定' as const,label:item.name}))
   ]
-  const plans:ChatContextReference[]=node||inlinePlans?
+  const step=node&&request.flow?planningStep(request.flow.definition,subject):undefined
+  const plans:ChatContextReference[]=step?step.upstream.flatMap(document=>{
+    const plan=savedPlan(request,document)
+    return plan?[{kind:'方案',label:plan.label,path:plan.path,version:plan.version}]:[]
+  }):
+    node||inlinePlans?
     request.tasks.filter(task=>task.kind==='设计').flatMap(task=>task.files.map(file=>({
       kind:'方案',label:task.name,path:(node?requestPlanPath(request,file.path)?.path:undefined)??file.path,version:task.rev
     }))):

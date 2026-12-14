@@ -1,4 +1,4 @@
-import {requestProjects,type ChatProject,type Request,type SoloChat,type Task,type Workspace} from './workflow.ts'
+import {requestProjects,type ChatProject,type Request,type SoloChat,type Task,type Thread,type Workspace} from './workflow.ts'
 import {planFiles,requestPlanPath} from './planFiles.ts'
 
 // Resolve inherited directories from the current requirement on use.
@@ -56,11 +56,11 @@ export function requestThreads(r:Request){
   return [...r.tasks.map(t=>t.talk),...Object.values(r.flow?.sessions??{})]
 }
 
-export function projectsBusy(w:Workspace,jobs:{channel:Request['talk']}[],roots:string[]){
-  const active=(channel:Request['talk'])=>jobs.some(job=>job.channel===channel)
+export function projectsBusy(w:Workspace,jobs:{channel:Thread}[],roots:string[]){
+  const active=(channel:Thread)=>jobs.some(job=>job.channel===channel)
   const overlaps=(p:ChatProject)=>!!p.root&&roots.includes(p.root)
   return w.chats.some(c=>active(c)&&c.projects?.some(overlaps))||
-    w.requests.some(r=>(active(r.talk)||requestThreads(r).some(active))&&requestScope(r).some(overlaps))
+    w.requests.some(r=>requestThreads(r).some(active)&&requestScope(r).some(overlaps))
 }
 
 function directories([primary,...others]:ChatProject[]){

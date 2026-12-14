@@ -3,7 +3,7 @@ export const tasks = {
     title: '需求节点顺序',
     request: '需求只允许当前流程节点执行写入和推进。未来节点试图提前推进时，保留当前节点和已有产物。正常节点仍应能按顺序推进。',
     file: 'src/domain/requestFlow.ts',
-    original: "        if(!query&&flow.current!==selectedNode)throw new LocalizedError('chat.flow.currentOnly')\n",
+    original: "        if(!query&&flowOf(target).current!==selectedNode)throw new LocalizedError('chat.flow.currentOnly')\n",
     broken: '',
     check: ['--experimental-strip-types', '--test', 'tests/request-flow.test.mjs'],
     failure: /Missing expected exception/u
@@ -19,17 +19,11 @@ export const tasks = {
   },
   E06: {
     title: '并发方案更新',
-    request: '同一项目的两个需求同时生成方案时保留各自文件。若正在更新的需求在写盘期间被暂停，应恢复该次写入，并保留已有人工编辑和当前节点。',
-    file: 'src/application/planActions.ts',
-    original: [
-      '    for(const {root,path,before,saved} of written.reverse()){',
-      '      try{await writePlan(r,root,path,before,saved)}',
-      "      catch(rollback){throw Error(String(error)+'\\n方案文件恢复失败 · '+String(rollback))}",
-      '    }',
-      ''
-    ].join('\n'),
+    request: '同一项目的两个需求同时保存方案时保留各自文件。暂停不撤销已经写盘的结果，但迟到的回复不能推进节点。恢复后读取已保存的方案继续。',
+    file: 'src/domain/requestFlow.ts',
+    original: "    if(r.paused)throw new LocalizedError('chat.flow.paused')\n",
     broken: '',
     check: ['--experimental-strip-types', 'benchmarks/parallel-plans.mjs'],
-    failure: /E06 暂停后应恢复人工补充的方案/u
+    failure: /E06 暂停期间不能推进节点/u
   }
 }

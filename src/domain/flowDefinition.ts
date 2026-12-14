@@ -1,5 +1,5 @@
 import type {Thread} from './workflow.ts'
-import {planFiles} from './planFiles.ts'
+import {planFiles,type PlanDocument} from './planFiles.ts'
 import type {createI18n} from '../i18n/messages.ts'
 import type {MessageKey} from '../i18n/registry.ts'
 
@@ -19,7 +19,7 @@ export type RequestFlow = {
 }
 
 const legacyPlanInstruction='将方案拆成可独立执行的开发任务，说明验收方式，核对已有任务和技术方案依赖，用 create_tasks 创建缺少的任务并指定真实依赖。'
-const planTreeInstruction='先查看 workflow.plan.tasks 中的已有任务。按可验收的里程碑组织顶层任务，将具体工作拆为子任务。用 create_tasks 创建缺少的任务，为子任务填写 parentId。用 arrange_tasks 调整已有任务的层级和同级顺序。用 deps 单独指定真实执行依赖，层级和顺序不决定依赖。'
+const planTreeInstruction='先查看 workflow.plan.tasks 中的已有任务。按可验收的交付范围组织顶层任务，将具体工作拆为子任务。用 create_tasks 创建缺少的任务，为子任务填写 parentId。用 arrange_tasks 调整已有任务的层级和同级顺序。用 deps 单独指定真实执行依赖，层级和顺序不决定依赖。'
 const planInstruction='将方案拆成可独立执行的开发任务，说明验收方式，核对已有任务和技术方案依赖。'+planTreeInstruction
 
 export function nodeReached(flow:RequestFlow,id:string){
@@ -30,9 +30,9 @@ export const defaultFlow:FlowDefinition = {
   id:'requirement-v1',
   nodes:[
     {id:'product',title:'产品方案设计',document:planFiles.product,tools:['write_plan'],
-      instruction:'结合需求和已有产品方案明确用户场景、范围和可验证的验收条件。用 write_plan 保存完整产品方案。'},
+      instruction:'结合需求和已有产品方案明确用户场景、范围和可验证的验收条件。用 write_plan 保存完整产品方案，再推进节点。'},
     {id:'technical',title:'技术方案设计',document:planFiles.technical,tools:['write_plan'],
-      instruction:'依据产品方案和项目现状设计接口、实现步骤、项目分工及验证方式。用 write_plan 保存完整技术方案。'},
+      instruction:'依据 upstreamPlans 中已保存的产品方案和项目现状设计接口、实现步骤、项目分工及验证方式。用 write_plan 保存完整技术方案，再推进节点。'},
     {id:'plan',title:'开发计划拆解',tools:['create_tasks','arrange_tasks'],
       instruction:planInstruction},
     {id:'review',title:'代码评审',
@@ -40,6 +40,19 @@ export const defaultFlow:FlowDefinition = {
     {id:'archive',title:'需求归档',
       instruction:'核对任务验收、代码评审和测试结果，汇总方案、交付版本和验证记录。有未完成事项时说明缺口，满足条件后将归档记录写入推进摘要。'}
   ]
+}
+
+type PlanningStep={upstream:readonly PlanDocument[]}&(
+  {document:PlanDocument}|{developmentTasks:true}
+)
+const planningSteps:ReadonlyMap<string,PlanningStep>=new Map<string,PlanningStep>([
+  ['product',{document:'product',upstream:[]}],
+  ['technical',{document:'technical',upstream:['product']}],
+  ['plan',{developmentTasks:true,upstream:['product','technical']}]
+])
+
+export function planningStep(definition:FlowDefinition,id:string){
+  if(definition.id===defaultFlow.id)return planningSteps.get(id)
 }
 
 const nodeTitles=new Map<string,MessageKey>([

@@ -20,7 +20,7 @@ button.active,button.active:hover:not(:disabled){background:var(--select);color:
 .primary:hover:not(:disabled){background:#437be0}
 :focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
 .row,.line{display:flex;gap:8px;align-items:center;min-width:0}
-.row>span,.line>span,.chatHead>b,.tabs span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.row>span,.line>span,.tabs span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 option{background:var(--panel)}
 aside,.chat{background:var(--panel)}
 aside{border-right:1px solid #111316;overflow:auto;min-height:0;padding:6px}
@@ -61,7 +61,6 @@ progress::-webkit-progress-value{background:var(--green)}
 .patch pre span{display:block;min-width:100%;width:max-content;padding:0 8px}
 .add{background:#1d372e;color:#8bdab3}.del{background:#43292d;color:#f29b9f}
 .chat{grid-template-rows:35px minmax(0,1fr) auto}
-.chatHead{padding:0 13px;border-bottom:1px solid var(--line);color:#cdd3dc}
 .messages{overflow:auto;padding:16px;overflow-wrap:anywhere}
 .messages b{color:#a8c6fe;font-weight:500}
 .messages p{margin:7px 0 20px;white-space:pre-wrap;line-height:1.8}
@@ -74,7 +73,6 @@ input{accent-color:var(--blue)}
 .compose:focus-within{border-color:#637c9f}
 .compose textarea{display:block;outline:none;width:100%;line-height:21px;min-height:42px;max-height:145px;resize:none}
 .compose .row{margin-top:7px;gap:6px}
-.agent-status{display:block;margin-top:5px}
 .send{width:27px;height:27px;border-radius:50%;background:#e4eaf3;color:#1d222c}
 .send:disabled{background:#414752;color:#9ba2b0}
 .empty{place-self:center;text-align:center;color:#b6bfcd}

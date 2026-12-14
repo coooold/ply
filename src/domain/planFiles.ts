@@ -3,6 +3,10 @@ import type {DocumentPath,Request} from './workflow.ts'
 export const planFiles={product:'product.md',technical:'technical.md'} as const
 export type PlanDocument=keyof typeof planFiles
 
+export function incompletePlan(markdown:string){
+  return !markdown.trim()||/^\s*待补充\s*$/m.test(markdown)
+}
+
 const directory='.ply2/requirements'
 const uuid='[\\da-f]{8}-(?:[\\da-f]{4}-){3}[\\da-f]{12}'
 const idPattern=new RegExp('^'+uuid+'$','i')
@@ -56,6 +60,13 @@ export function requestPlanFile(r:Request,document:PlanDocument){
   }
 }
 
+export function savedPlan(r:Request,document:PlanDocument){
+  const file=requestPlanFile(r,document)
+  if(!file||incompletePlan(file.source.text))return
+  const {task,source}=file
+  return {document,label:task.name,path:requestPlanPath(r,source.path)?.path??source.path,version:task.rev,text:source.text}
+}
+
 export function requestPlanReferences(r:Request){
   const plans=(['product','technical'] as const).flatMap(document=>{
     const file=requestPlanFile(r,document)
@@ -63,6 +74,16 @@ export function requestPlanReferences(r:Request){
     return location?[{document,project:location.name,path:location.path}]:[]
   })
   return plans.length?plans:undefined
+}
+
+export function submittedPlan(r:Request,document:PlanDocument){
+  const flow=r.flow
+  if(!flow)return !!savedPlan(r,document)
+  const index=flow.definition.nodes.findIndex(node=>node.document&&planDocument(node.document)===document)
+  if(index<0)return !!savedPlan(r,document)
+  const node=flow.definition.nodes[index]
+  return Object.hasOwn(flow.results,node.id)||flow.current===null||
+    flow.definition.nodes.findIndex(node=>node.id===flow.current)>index
 }
 
 export function withRequestPlanPaths(r:Request,prompt:string){
