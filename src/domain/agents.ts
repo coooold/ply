@@ -40,8 +40,17 @@ export function defaultsFor(channel:ConversationDefaults,agent:Agent){
 }
 
 export function conversationOptions(channel:ConversationDefaults):AgentOptions{
-  const options=channel.composer??defaultsFor(channel,channel.agent)
+  return normalizeOptions(channel.composer??defaultsFor(channel,channel.agent))
+}
+
+function normalizeOptions(options:AgentOptions):AgentOptions{
   return {...options,fast:options.fast===true&&supportsFast(options)}
+}
+
+export function applyConversationOptions(channel:ConversationDefaults,patch:Partial<AgentOptions>):AgentOptions{
+  const current=conversationOptions(channel)
+  const base=patch.agent&&patch.agent!==current.agent?defaultsFor(channel,patch.agent):current
+  return normalizeOptions({...base,...patch})
 }
 
 export function conversationOptionChoices(channel:ConversationDefaults){
@@ -65,7 +74,7 @@ export function updateConversationOptions(channel:ConversationDefaults,patch:Rec
   if(Object.hasOwn(patch,'agent')&&patch.agent!=='Codex'&&patch.agent!=='Claude')return {error:'agent'}
   const agent=patch.agent==='Codex'||patch.agent==='Claude'?patch.agent:current.agent
   const choices=conversationOptionChoices(channel)[agent]
-  const options=agent===current.agent?current:choices.defaults
+  const options:Partial<AgentOptions>={agent}
   if(Object.hasOwn(patch,'model')){
     if(typeof patch.model!=='string'||!choices.models.includes(patch.model))return {error:'model'}
     options.model=patch.model
@@ -75,5 +84,5 @@ export function updateConversationOptions(channel:ConversationDefaults,patch:Rec
     if(!effort&&patch.effort!=='')return {error:'effort'}
     options.effort=effort
   }
-  return {options:{...options,fast:options.fast&&supportsFast(options)}}
+  return {options:applyConversationOptions(channel,options)}
 }

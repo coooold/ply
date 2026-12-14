@@ -78,6 +78,5 @@ export function refreshSources(r:Request,t:Task,files:Source[]){
 export type Runner='node'|'cargo'
 export async function runTests(t:Task,runner:Runner){
   await flush()
-  if(t.files.length>1)return invoke<TestReport>('run_tests_files',{root:t.root,files:batch(t.files),runner})
-  return invoke<TestReport>('run_tests',{...snapshot(t),runner})
+  return invoke<TestReport>('run_tests',{root:t.root,runner})
 }

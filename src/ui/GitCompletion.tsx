@@ -1,5 +1,6 @@
 import {useState} from 'react'
 import type {Request} from '../domain/workflow.ts'
+import {archivePending} from '../domain/flowDefinition.ts'
 import {changeGitFlow} from '../platform/gitFlow'
 import {useI18n} from '../i18n/index.ts'
 import {projectsBusy} from '../domain/directories.ts'
@@ -18,7 +19,8 @@ export function GitCompletion({request}:{request:Request}){
   const targets=new Intl.ListFormat(locale,{type:'unit',style:'short'}).format([...new Set(workspaces.map(p=>p.defaultBranch))])
   const inUse=projectsBusy(w,running,workspaces.flatMap(ws=>[ws.workspaceRoot,ws.projectRoot]))
   const busy=locked||inUse
-  const waitingForDelivery=request.autoDeliver&&mode==='branch'&&merge&&flow.autoMerge&&!readyForAutoMerge(request)
+  const waitingForDelivery=merge&&(archivePending(request.flow)||
+    (request.autoDeliver&&mode==='branch'&&flow.autoMerge&&!readyForAutoMerge(request)))
   function apply(action:'merge'|'keep'|'activate'){
     if(!flow||busy||(action==='merge'&&waitingForDelivery))return
     fail('')
@@ -28,7 +30,7 @@ export function GitCompletion({request}:{request:Request}){
     }
     void exclusive(async()=>{
       try{
-        await changeGitFlow(w,flow,action)
+        await changeGitFlow(w,flow,action,request.deliveryHeads)
         if(action!=='activate')edit(()=>{
           flow.completed=action==='merge'?'merged':'kept'
           delete flow.mergeError

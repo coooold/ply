@@ -2,15 +2,26 @@ import {attachmentIssue,type ChatAttachment,type TextAttachment} from '../domain
 import {useI18n,type I18n} from '../i18n/index.ts'
 import {sameDocument} from '../domain/documents.ts'
 import {requestPlanPath} from '../domain/planFiles.ts'
-import type {DocumentPath,Thread} from '../domain/workflow.ts'
-import {targets} from '../domain/taskRuns.ts'
+import {label,type DocumentPath,type Thread} from '../domain/workflow.ts'
+import {targets,type Target} from '../domain/taskRuns.ts'
 import {readFile} from '../platform/projects'
 import {useApp,type Controller} from './context'
 
-export function chatChannel({w,r,t}:Pick<Controller,'w'|'r'|'t'>):Thread|undefined{
+export function activeChatTarget({w,r,t}:Pick<Controller,'w'|'r'|'t'>):Target|undefined{
   const solo=w.chats[w.chat]
-  const node=r?.activeNode&&r.flow?.definition.nodes.find(n=>n.id===r.activeNode)
-  return solo||(node?r.flow!.sessions[node.id]:t?.talk)
+  if(solo)return {channel:solo,title:solo.title,solo}
+  if(!r)return
+  const flow=r.flow
+  const node=flow?.definition.nodes.find(n=>n.id===r.activeNode)
+  if(node&&flow){
+    const channel=flow.sessions[node.id]
+    return channel&&{channel,title:node.title,request:r,node:node.id}
+  }
+  if(t)return {channel:t.talk,title:label(t),request:r,task:t}
+}
+
+export function chatChannel(app:Pick<Controller,'w'|'r'|'t'>):Thread|undefined{
+  return activeChatTarget(app)?.channel
 }
 
 export function editAttachments({w,edit,notify}:Pick<Controller,'w'|'edit'|'notify'>,channel:Thread,additions:ChatAttachment[],t:I18n['t']){

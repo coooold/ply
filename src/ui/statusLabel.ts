@@ -28,7 +28,6 @@ const statusKeys: Partial<Record<string, MessageKey>> = {
   执行中断: 'sidebar.state.runInterrupted',
   执行已停止: 'sidebar.state.runStopped',
   待回复: 'sidebar.state.awaitingReply',
-  变更待核对: 'sidebar.state.checkChanges',
   人工接管: 'sidebar.state.takeover',
   待确认: 'sidebar.state.confirm',
   待验收: 'sidebar.state.awaitingAcceptance',

@@ -3,7 +3,10 @@ import {requestScope} from './directories.ts'
 import type {FileChange} from '../platform/taskChanges.ts'
 import {openTaskSession} from './sessionEditor.ts'
 import {selectNode} from './requestFlow.ts'
-import {createI18n} from '../i18n/messages.ts'
+import {conversationOptions} from './agents.ts'
+import {planningStep} from './flowDefinition.ts'
+import {requestPlanFile} from './planFiles.ts'
+import {createI18n,LocalizedError} from '../i18n/messages.ts'
 import {basePack} from '../i18n/registry.ts'
 
 export type Target={channel:Thread,title:string,request?:Request,task?:Task,node?:string,solo?:SoloChat}
@@ -42,6 +45,20 @@ export function nextTurn(target:Target){
   const queue=target.channel.queue
   return queue?.find(turn=>turn.control)??(blocked(target)?undefined:queue?.[0])
 }
+export function resumeInterrupted(channel:Thread,preserveDraft=false){
+  const saved=channel.interrupted?.turn
+  if(!channel.hold||!saved)return false
+  delete channel.hold
+  ;(channel.queue??=[]).unshift({...saved,id:crypto.randomUUID(),at:Date.now(),resume:true,
+    ...(preserveDraft?{preserveDraft:true}:{})})
+  if(!preserveDraft&&channel.draft===saved.text)channel.draft=''
+  return true
+}
+
+export function planPending(r:Request){
+  const flow=r.flow
+  return !!(r.brief&&flow?.current&&planningStep(flow.definition,flow.current))
+}
 const defaultRunLabels=createI18n(basePack.locale).t
 const holdLabels={
   失败:'sidebar.state.failed',
@@ -49,13 +66,20 @@ const holdLabels={
   已停止:'sidebar.state.stopped'
 } as const
 
-export function blocked({request:r,task:t,channel}:Target,translate=defaultRunLabels){
+export function blocked({request:r,task:t,channel,node}:Target,translate=defaultRunLabels){
   if(channel.hold){
     const key=holdLabels[channel.hold]
     return key?translate(key):channel.hold
   }
   if(r?.paused)return translate('sidebar.queuePaused')
+  if(r?.flow&&node&&node===r.flow.current){
+    const step=planningStep(r.flow.definition,node)
+    const design=step&&'document' in step?requestPlanFile(r,step.document)?.task:undefined
+    if(design?.talk.pending)return translate('sidebar.state.confirm')
+    if(design?.draft)return translate('sidebar.state.takeover')
+  }
   if(!r||!t)return ''
+  if(t.kind==='开发'&&planPending(r))return translate('chat.tool.submitPlanFirst')
   if(t.talk.pending)return translate('sidebar.state.confirm')
   if(t.draft)return translate('sidebar.state.takeover')
   const deps=waiting(r,t)
@@ -64,34 +88,60 @@ export function blocked({request:r,task:t,channel}:Target,translate=defaultRunLa
   return ''
 }
 
-type Running={channel:Request['talk'],roots?:string[]}
+type Running={channel:Thread,roots?:string[]}
+const taskStartByPhase={
+  开发:'sidebar.taskStart.develop',
+  审查:'sidebar.taskStart.review',
+  测试:'sidebar.taskStart.test',
+  验收:'sidebar.taskStart.acceptance'
+} as const
+
+export function canPassReviewAndCommit(request:Request,task:Task,running:readonly Running[],rev=task.rev){
+  const channel=task.talk
+  return task.kind==='开发'&&task.phase==='审查'&&task.rev===rev&&!!task.changes?.some(change=>!change.commit)&&
+    !channel.active&&!channel.queue?.length&&!running.some(job=>job.channel===channel)&&
+    !blocked({request,task,channel,title:label(task)})
+}
+
+export function taskTreeActions(request:Request,task:Task,running:Running[]){
+  const channel=task.talk
+  if(task.kind!=='开发'||task.phase==='设计'||task.phase==='已验收'||channel.active||
+    running.some(job=>job.channel===channel))return
+  const resuming=!!(channel.hold&&channel.interrupted)
+  // Waiting turns behind an interruption cannot run until the Agent addresses it.
+  if(channel.queue?.length&&(!resuming||channel.queue.some(turn=>turn.control)))return
+  const start=resuming?'sidebar.taskStart.resume':taskStartByPhase[task.phase]
+  const passReviewAndCommit=canPassReviewAndCommit(request,task,running)
+  return {start,passReviewAndCommit} as const
+}
+
 export function readyTurns(w:Workspace,running:Running[]){
   const all=targets(w)
   const occupied=new Set<string>()
   const claim=(roots:string[])=>roots.forEach(root=>occupied.add(root))
   const busy=new Set(running.map(j=>j.channel))
-  for(const job of running){
-    if(job.roots)claim(job.roots)
-    else{
-      const owner=w.requests.find(r=>r.talk===job.channel)
-      if(owner){
-        claim(requestScope(owner).flatMap(p=>p.root?[p.root]:[]))
-        const first=owner.flow?.definition.nodes[0]?.id
-        const planning=first&&owner.flow?.sessions[first]
-        if(planning)busy.add(planning)
-      }
-    }
+  for(const job of running)if(job.roots)claim(job.roots)
+  const activeRequests=new Set<Request>(),activeNodes=new Set<Request>()
+  function claimRequest({request,node}:Target){
+    if(!request)return
+    activeRequests.add(request)
+    if(node)activeNodes.add(request)
   }
-  for(const item of all)if(item.channel.active||item.task?.draft||busy.has(item.channel))claim(rootsOf(item))
+  for(const item of all){
+    if(item.channel.active||busy.has(item.channel))claimRequest(item)
+    if(item.channel.active||item.task?.draft||busy.has(item.channel))claim(rootsOf(item))
+  }
   const candidates=all.filter(x=>!x.channel.active&&!busy.has(x.channel)&&nextTurn(x))
   candidates.sort((a,b)=>nextTurn(a)!.at-nextTurn(b)!.at)
   const ready:Target[]=[]
   for(const item of candidates){
     if(running.length+ready.length>=w.limit)break
+    if(item.request&&(activeNodes.has(item.request)||item.node&&activeRequests.has(item.request)))continue
     const roots=nextTurn(item)?.control?[]:rootsOf(item)
     if(roots.some(root=>occupied.has(root)))continue
     ready.push(item)
     claim(roots)
+    claimRequest(item)
   }
   return ready
 }
@@ -128,10 +178,8 @@ export function inbox(w:Workspace){
     if(channel.active)return []
     const status=t?state(r!,t):''
     const reason=t&&r?.gitFlow?.mergeError&&r.tasks.find(x=>x.kind==='开发')===t?'合并待处理':
-      t&&r?.tasks[0]===t&&r.planError?(r.needsPlan?'方案生成异常':'方案同步失败'):
       channel.hold?('执行'+channel.hold):
       channel.awaitingReply?'待回复':
-      t?.changesError?'变更待核对':
       channel.queue?.some(q=>q.quality)?'':
       r?.autoDeliver&&channel.queue?.length&&!t?.draft&&!channel.pending&&!blocked(item)?'':
       r?.autoDeliver&&!channel.queue?.length&&!r.paused&&(
@@ -168,9 +216,11 @@ export function attributeChanges(r:Request,t:Task,before:FileChange[],after:File
     const file=(b??a)!
     const index=changes.findIndex(c=>key(c)===id&&!c.commit)
     const old=changes[index]
-    const start=old?.before??a?.after??file.before
-    const startVersion=old?old.beforeVersion:a?a.afterVersion:file.beforeVersion
-    const present=old?old.status!=='added':a?exists(a):file.status!=='added'
+    // Extend a task's recorded delta only if its end is still the live start.
+    const prior=old&&a&&old.branch===a.branch&&sameEnd(old,a)?old:undefined
+    const start=prior?.before??a?.after??file.before
+    const startVersion=prior?prior.beforeVersion:a?a.afterVersion:file.beforeVersion
+    const present=prior?prior.status!=='added':a?exists(a):file.status!=='added'
     const end=b?b.after:file.before
     const endVersion=b?b.afterVersion:file.beforeVersion
     const now=b?exists(b):file.status!=='added'
@@ -190,5 +240,19 @@ export function attributeChanges(r:Request,t:Task,before:FileChange[],after:File
 }
 
 export function planCandidates(request:Request){
+  if(request.paused||planPending(request))return []
   return request.tasks.filter(t=>t.kind==='开发'&&!done(t)&&t.phase==='开发'&&!t.talk.queue?.length&&!t.talk.active&&!t.talk.hold)
+}
+
+export function scheduleDevelopment(request:Request){
+  const candidates=planCandidates(request)
+  if(!candidates.length)return 0
+  if(!request.primaryRoot)throw new LocalizedError('chat.tool.noDeliveryProject')
+  request.autoDeliver=true
+  for(const task of candidates){
+    const channel=task.talk
+    channel.queue=[{id:crypto.randomUUID(),at:Date.now(),automatic:true,execute:true,
+      text:'请根据需求方案完成当前任务，验证改动并说明结果。',options:conversationOptions(channel)}]
+  }
+  return candidates.length
 }

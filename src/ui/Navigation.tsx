@@ -1,14 +1,13 @@
-import {statusLabel} from './statusLabel'
+import {nodeConversation,statusLabel,targetTitle} from './statusLabel'
 import {useLayoutEffect, useRef, useState, type DragEvent, type ReactNode} from 'react'
-import {Check, ChevronDown, ChevronRight, Circle, CircleDot, FileDiff, GitBranch, GitFork, Trash2, Inbox, Link2, ListTree, LoaderCircle, MessageSquare, Pause, Pencil, Play, Plus, Settings2} from 'lucide-react'
+import {Check, ChevronDown, ChevronRight, Circle, CircleDot, FileDiff, GitBranch, GitCommitHorizontal, GitFork, Trash2, Inbox, Link2, ListTree, LoaderCircle, MessageSquare, Pause, Pencil, Play, Plus, Settings2} from 'lucide-react'
 import {defaultWorkspaceName, label, openTask, type Request, type SoloChat, type Task, type Thread} from '../domain/workflow.ts'
 import {openTaskSession} from '../domain/sessionEditor.ts'
 import {conversationOptions} from '../domain/agents.ts'
-import {inbox,visit} from '../domain/taskRuns.ts'
+import {inbox,planPending,runScope,taskTreeActions,visit} from '../domain/taskRuns.ts'
 import {flowOf} from '../domain/requestFlow.ts'
 import {nodeReached} from '../domain/flowDefinition.ts'
 import {movePlanTask, planChildrenByParent, removePlanTask} from '../domain/planTree.ts'
-import {requestScope} from '../domain/directories.ts'
 import {useI18n} from '../i18n/index.ts'
 import {useApp, type LiveJob} from './context'
 import {ProjectLinks} from './ProjectLinks'
@@ -16,6 +15,7 @@ import {DeleteChat} from './DeleteChat'
 import {DeleteRequirement} from './DeleteRequirement'
 import {DeliveryPanel} from './Delivery'
 import {useSidebarMenu} from './SidebarMenu'
+import {activeChatTarget} from './useChatAttachments'
 import './navigation.css'
 
 type NamedItem = SoloChat | Request | Task
@@ -59,6 +59,15 @@ function RenameDialog({item, close}: {item: NamedItem, close: () => void}) {
 
 function showProjects(row: HTMLElement) {
   row.querySelector<HTMLElement>('.project-links')?.showPopover()
+}
+
+function useOpenTaskReview() {
+  const {w, edit, showChanges} = useApp()
+  return (request: Request, task: Task) => {
+    const index = w.requests.indexOf(request)
+    if (index >= 0 && request.tasks.includes(task) && edit(() => openTaskSession(w, index, task)))
+      showChanges(task, 'review')
+  }
 }
 
 function useTaskMenu(rename: Rename) {
@@ -108,6 +117,10 @@ const nodeStates = {
   running: LoaderCircle,
   complete: Check,
   paused: Pause,
+  held: CircleDot,
+  blocked: CircleDot,
+  queued: CircleDot,
+  awaitingReply: MessageSquare,
   current: CircleDot,
   pending: Circle
 }
@@ -124,23 +137,18 @@ function RequestFlow({request, active, children}: {request: Request, active: boo
     {flow.definition.nodes.map(node => {
       const reached = nodeReached(flow, node.id)
       const selected = active && request.activeNode === node.id
-      const current = flow.current === node.id
-      const executing = running.some(job => job.channel === flow.sessions[node.id] ||
-        node === flow.definition.nodes[0] && job.channel === request.talk)
-      const state = executing ? 'running' : Object.hasOwn(flow.results, node.id) ? 'complete' :
-        current ? (request.paused ? 'paused' : 'current') : 'pending'
+      const {current,state,label:status,title,reason} = nodeConversation(request,node.id,running,t)
       const Marker = nodeStates[state]
-      const status = t(`sidebar.state.${state}`)
-      const executeLabel = t('sidebar.runNode', {name: node.title})
+      const executeLabel = t('sidebar.runNode', {name:title})
       return <li className="sidebar-flow-row" key={node.id} data-node-id={node.id} data-state={state} data-selected={selected || undefined}>
         <div className="sidebar-flow-line">
-          <button className="line sidebar-flow-node" disabled={!reached} aria-label={node.title} aria-description={status}
-            aria-current={selected ? 'true' : undefined} title={node.title + ' · ' + status} onClick={() => showNode(request, node.id)}>
-            <Marker aria-hidden="true"/><span>{node.title}</span><small>{status}</small>
+          <button className="line sidebar-flow-node" disabled={!reached} aria-label={title} aria-description={reason||status}
+            aria-current={selected ? 'true' : undefined} title={title + ' · ' + (reason||status)} onClick={() => showNode(request, node.id)}>
+            <Marker aria-hidden="true"/><span>{title}</span><small>{status}</small>
           </button>
           {node === plan && add}
-          <button className="sidebar-icon sidebar-flow-run" disabled={!reached} onClick={() => openNode(request, node.id)}
-            aria-label={executeLabel} title={executeLabel}><Play aria-hidden="true"/></button>
+          {current&&(state==='current'||state==='held')&&<button className="sidebar-icon sidebar-flow-run" onClick={() => openNode(request, node.id)}
+            aria-label={executeLabel} title={executeLabel}><Play aria-hidden="true"/></button>}
         </div>
         {node === plan && children}
       </li>
@@ -156,9 +164,10 @@ function dropPosition(event: DragEvent) {
 }
 
 function PlanTree({request, index, current, statuses, rename}: {request: Request, index: number, current?: Task, statuses: Map<Task, string>, rename: Rename}) {
-  const {w, edit, modal} = useApp()
+  const {w, edit, modal, running, sendUserText} = useApp()
   const {locale, t} = useI18n()
   const taskMenu = useTaskMenu(rename)
+  const openReview = useOpenTaskReview()
   const children = planChildrenByParent(request)
   const collapsed = new Set(request.collapsedBranches)
   const drag = useRef<{task: Task, branch: HTMLElement} | null>(null)
@@ -175,6 +184,13 @@ function PlanTree({request, index, current, statuses, rename}: {request: Request
     setDrop(undefined)
   }
 
+  function startTask(task: Task) {
+    const index = w.requests.indexOf(request)
+    if (index < 0 || !request.tasks.includes(task)) return
+    const actions = taskTreeActions(request, task, running)
+    if (actions && edit(() => openTaskSession(w, index, task))) void sendUserText(task.talk, t(actions.start))
+  }
+
   function taskRow(task: Task, depth: number): ReactNode {
     const status = statuses.get(task)
     const active = task === current
@@ -182,6 +198,7 @@ function PlanTree({request, index, current, statuses, rename}: {request: Request
     const key = 'plan:' + task.id
     const expanded = !collapsed.has(key)
     const toggleTitle = t(expanded ? 'sidebar.collapse' : 'sidebar.expand', {name: 'T' + task.id})
+    const actions = taskTreeActions(request, task, running)
     const detail = [label(task), conversationOptions(task.talk).agent]
     if (status) detail.push(statusLabel(status, t))
     if (task.deps.length) {
@@ -222,6 +239,15 @@ function PlanTree({request, index, current, statuses, rename}: {request: Request
         </button>
         <button className="sidebar-icon sidebar-task-add" title={t('sidebar.addBelow')} aria-label={t('sidebar.addBelow')}
           onClick={() => modal({kind: 'newTask', request, placement: {target: task, position: 'after'}})}><Plus aria-hidden="true"/></button>
+        {actions && <div className="sidebar-task-actions">
+          <button type="button" title={t('sidebar.taskStartLabel')} onClick={() => startTask(task)}>
+            <Play aria-hidden="true"/>{t('sidebar.taskStartLabel')}
+          </button>
+          {actions.passReviewAndCommit && <button type="button" className="sidebar-task-review" title={t('taskChanges.passAndCommit')}
+            onClick={() => openReview(request, task)}>
+            <GitCommitHorizontal aria-hidden="true"/>{t('taskChanges.passAndCommit')}
+          </button>}
+        </div>}
       </div>
       {nested && expanded && <ul>{nested.map(child => taskRow(child, depth + 1))}</ul>}
     </li>
@@ -232,7 +258,7 @@ function PlanTree({request, index, current, statuses, rename}: {request: Request
 }
 
 function RequestTree({request, index, statuses, rename}: {request: Request, index: number, statuses: Map<Task, string>, rename: Rename}) {
-  const {w, r, t, edit, running,enqueuePlan} = useApp()
+  const {w, r, t, edit, enqueuePlan,setRequestPaused,showNode} = useApp()
   const {t: tr} = useI18n()
   const [deleting, setDeleting] = useState(false)
   const [configuring,setConfiguring]=useState(false)
@@ -241,32 +267,34 @@ function RequestTree({request, index, statuses, rename}: {request: Request, inde
   const open = !request.folded
   const paused = request.paused
   function selectRequest() {
-    request.folded = false
-    delete request.activeNode
-    const task = request.tasks.find(item => item.id === request.selected) ?? request.tasks[0]
-    if (task) openTask(w, index, task)
-    else {
-      w.active = index
-      w.chat = -1
-    }
+    const node=request.activeNode??(planPending(request)?request.flow?.current:undefined)
+    if(node){showNode(request,node);return}
+    edit(()=>{
+      request.folded = false
+      const task = request.tasks.find(item => item.id === request.selected) ?? request.tasks[0]
+      if (task) openTask(w, index, task)
+      else {
+        w.active = index
+        w.chat = -1
+      }
+    })
   }
   const toggle = () => edit(() => {request.folded = open})
-  const togglePause = () => edit(() => {request.paused = !paused})
-  const planning = running.some(job => job.channel === request.talk)
+  const togglePause = () => void setRequestPaused(request,!paused)
   const toggleTitle = tr(open ? 'sidebar.collapse' : 'sidebar.expand', {name: request.title})
   return <section className="request sidebar-request">
     <div className="sidebar-request-header" {...menu(request.title, row => [
       {label: tr('sidebar.flowSettings'), icon: Settings2, run: () => setConfiguring(true)},
       {label: tr('sidebar.workspaceConfig'), icon: Settings2, run: () => showProjects(row)},
-      request.tasks.some(item=>item.kind==='开发') && {label: tr('sidebar.runByDependencies'), icon: Play, run: () => enqueuePlan(request)},
-      !planning && {label: tr(paused ? 'sidebar.resumeRequirement' : 'sidebar.pauseRequirement'), icon: paused ? Play : Pause, run: togglePause},
-      !planning && {label: tr('sidebar.renameRequirement'), icon: Pencil, run: () => rename(request)},
+      !planPending(request)&&request.tasks.some(item=>item.kind==='开发') && {label: tr('sidebar.runByDependencies'), icon: Play, run: () => enqueuePlan(request)},
+      {label: tr(paused ? 'sidebar.resumeRequirement' : 'sidebar.pauseRequirement'), icon: paused ? Play : Pause, run: togglePause},
+      {label: tr('sidebar.renameRequirement'), icon: Pencil, run: () => rename(request)},
       {label: tr('sidebar.deleteRequirement'), icon: Trash2, separate: true, run: () => setDeleting(true)}
     ])}>
       <button className="sidebar-icon sidebar-request-caret" aria-expanded={open} aria-label={toggleTitle}
         title={toggleTitle} onClick={toggle}><Arrow open={open}/></button>
       <button className={'line req' + (active ? ' current-request' : '')} title={request.title}
-        onClick={() => edit(selectRequest)}>
+        onClick={selectRequest}>
         <span>{request.title}</span>
         {paused && !open && <Status text="已暂停"/>}
       </button>
@@ -283,26 +311,38 @@ function RequestTree({request, index, statuses, rename}: {request: Request, inde
 }
 
 function SidebarStatus({rename}: {rename: Rename}) {
-  const {w, r, t, projects, running, edit, modal, showChanges} = useApp()
+  const app = useApp()
+  const {w, files = [], projects, running, edit, modal, showChanges} = app
   const {t: tr, formatNumber} = useI18n()
   const {menu, copy} = useSidebarMenu()
   const taskMenu = useTaskMenu(rename)
-  const task = w.chat < 0 && r ? t : undefined
-  const file = task?.files[typeof task.view === 'number' ? task.view : 0]
-  const primary = w.chats[w.chat]?.projects?.[0] ?? (w.chat < 0 && r ? requestScope(r)[0] : undefined)
-  const expected = task && r.gitFlow?.workspaces[0]?.branch
-  const actual = projects.find(project => project.root === primary?.root)?.branch
+  const openReview = useOpenTaskReview()
+  const target = activeChatTarget(app)
+  const solo = target?.solo
+  const task = target?.task
+  const primary = target && runScope(target)[0]
+  const root = primary?.root
+  const expected = root && target?.request?.gitFlow?.workspaces.find(workspace => workspace.workspaceRoot === root)?.branch
+  const actual = root && projects.find(project => project.root === root)?.branch
   const mismatch = expected && actual && expected !== actual
-  const branch = actual || expected || file?.branch
+  const branch = actual || expected || (root && task && files.find(file =>
+    file.root === root && file.task === task && file.index === (typeof task.view === 'number' ? task.view : 0))?.source.branch)
   const workspaceName = w.settings.workspace === defaultWorkspaceName ? tr('sidebar.localWorkspace') : w.settings.workspace
-  const context = [primary?.name, mismatch ? tr('sidebar.branchMismatch', {branch: expected}) : branch].filter(Boolean).join(' · ') || workspaceName
-  const active = running.filter(job => !job.readingLink && !job.testing).length
+  const context = [primary?.name, mismatch ? tr('sidebar.branchMismatch', {branch: expected}) : branch].filter(Boolean).join(' · ') ||
+    (solo ? tr('sidebar.noLinkedProjects') : workspaceName)
+  const contextTitle = mismatch ? tr('sidebar.branchMismatchHelp', {context, branch: actual}) : context
+  const status = <>{branch && <GitBranch aria-hidden="true"/>}<span>{context}</span></>
+  const active = running.filter(job => !job.testing).length
   const items = inbox(w)
   const expanded = items.length > 0 && !w.hideInbox
 
   function openItem(item: typeof items[number]) {
-    edit(() => visit(w, item))
-    showChanges(item.task && ['待反馈', '变更待核对', '待审查'].includes(item.reason) && item.task.kind !== '设计' ? item.task : undefined)
+    if (item.reason === '待审查' && item.request && item.task && item.task.kind !== '设计') {
+      openReview(item.request, item.task)
+      return
+    }
+    if (edit(() => visit(w, item)))
+      showChanges(item.reason === '待反馈' && item.task?.kind !== '设计' ? item.task : undefined)
   }
 
   return <footer className="sidebar-status" aria-label={tr('sidebar.workspaceStatus')}>
@@ -317,23 +357,22 @@ function SidebarStatus({rename}: {rename: Rename}) {
       </div>
       {expanded && <div id="workspace-inbox-items" className="pending">
         {items.map((item, index) => <button className="todo" key={index}
-          title={[item.request?.title, item.title, statusLabel(item.reason, tr)].filter(Boolean).join(' · ')}
+          title={[item.request?.title, targetTitle(item,tr), statusLabel(item.reason, tr)].filter(Boolean).join(' · ')}
           {...(item.task ? taskMenu(w.requests.indexOf(item.request!), item.task) : {})}
           onClick={() => openItem(item)}>
-          <span className="row"><span>{item.title}</span><small className="amber">{statusLabel(item.reason, tr)}</small></span>
+          <span className="row"><span>{targetTitle(item,tr)}</span><small className="amber">{statusLabel(item.reason, tr)}</small></span>
           {item.request && <small>{item.request.title}</small>}
         </button>)}
       </div>}
     </section>
     <div className="row">
-      <div className={'row sidebar-context' + (mismatch ? ' amber' : '')} tabIndex={0}
-        title={mismatch ? tr('sidebar.branchMismatchHelp', {context, branch: actual}) : context}
+      <div className={'row sidebar-context' + (mismatch ? ' amber' : '')} tabIndex={solo ? undefined : 0}
+        title={contextTitle}
         {...menu(tr('sidebar.workspaceStatus'), () => [
           branch ? copy(tr('sidebar.copyBranch'), branch) : copy(tr('sidebar.copyWorkspace'), w.settings.workspace),
-          primary?.root ? copy(tr('sidebar.copyPath'), primary.root) : false
+          root ? copy(tr('sidebar.copyPath'), root) : false
         ])}>
-        {branch && <GitBranch aria-hidden="true"/>}
-        <span>{context}</span>
+        {solo ? <ProjectLinks target={solo} statusTrigger={{content: status, context}}/> : status}
       </div>
       <button title={tr('sidebar.settingsShortcut')} aria-label={tr('sidebar.settings')} onClick={() => modal('settings')}><Settings2 aria-hidden="true"/></button>
     </div>

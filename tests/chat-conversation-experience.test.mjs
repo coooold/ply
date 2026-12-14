@@ -8,6 +8,7 @@ import test from 'node:test'
 import {transformSync} from 'esbuild'
 import {act,createElement as h,useReducer} from 'react'
 import {createRoot} from 'react-dom/client'
+import {createRequirement} from '../src/domain/requirements.ts'
 import {seed} from '../src/data/seed.ts'
 import {file,newTask,openTask,request,schedule,thread} from '../src/domain/workflow.ts'
 
@@ -118,7 +119,7 @@ test('a confirmation queued before the edit preview leaves the file and draft un
     await flush()
   }))
 
-test('acceptance rejects a rewritten reviewed file even after another task file is committed',async t=>{
+test('only explicit authorization for the current version accepts a task with a rewritten reviewed file',async t=>{
   const root=mkdtempSync(join(tmpdir(),'ply2-task-accept-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8'}).trim()
@@ -150,10 +151,14 @@ test('acceptance rejects a rewritten reviewed file even after another task file 
     const downstream=newTask(r,'Next','repo',[task.id],[])
     w.requests=[r]
     openTask(w,0,task)
-    await act(async()=>{
-      task.talk.draft='Confirm acceptance.'
+    const send=input=>act(async()=>{
+      task.talk.draft=input
       assert.equal(await actions.send(task.talk),true)
     })
+    const accept=index=>act(async()=>requests[index].resolve(JSON.stringify({
+      calls:[{name:'update_task_stage',arguments:{action:'accept'}}]
+    })))
+    await send('Can this task be accepted?')
 
     commit('app.ts','// new contents\n')
     const path='second.txt'
@@ -162,20 +167,35 @@ test('acceptance rejects a rewritten reviewed file even after another task file 
     task.changes.push({...task.changes[0],path,after,afterVersion:version(path,hash),commit:hash})
     task.changeCommits=[{root,hash,paths:[path],at:'2026-01-02'}]
 
-    await act(async()=>requests[0].resolve(JSON.stringify({
-      calls:[{name:'update_task_stage',arguments:{action:'accept'}}]
-    })))
+    await accept(0)
     assert.equal(task.phase,'验收')
     assert.equal(task.accepted,undefined)
     assert.equal(schedule(w).rows.find(row=>row.t===downstream).status,'等待依赖')
-    assert.match(task.talk.messages.at(-1).text,/files changed/i)
+    assert.match(task.talk.messages.at(-1).text,/confirm acceptance/i)
+
+    await send('Confirm acceptance.')
+    task.rev++
+    await accept(1)
+    assert.equal(task.accepted,undefined)
+    assert.equal(schedule(w).rows.find(row=>row.t===downstream).status,'等待依赖')
+    assert.match(task.talk.messages.at(-1).text,/changed/i)
+
+    await send('Confirm acceptance.')
+    await accept(2)
+    assert.equal(task.phase,'已验收')
+    assert.equal(task.accepted,3)
+    assert.equal(task.manualAcceptance?.source,'user')
+    assert.equal(task.manualAcceptance?.differences,undefined)
+    assert.equal(task.review,2)
+    assert.equal(task.test,2)
+    assert.equal(task.run.rev,2)
+    assert.equal(task.evidence,'Current test evidence')
+    assert.equal(schedule(w).rows.find(row=>row.t===downstream).status,'可执行')
+    assert.match(task.talk.messages.at(-1).text,/accepted.*user|user.*accepted/i)
     await flush()
   },(command,args)=>{
     assert.equal(args.root,root)
     if(command==='list_project')return {root,head:git('rev-parse','HEAD'),branch:git('branch','--show-current')}
-    if(command==='verify_committed_task_paths')return args.files.map(({path,commit,branch,afterVersion})=>
-      git('symbolic-ref','HEAD')===branch&&git('ls-tree',commit,'--',path)===git('ls-tree','HEAD','--',path)&&
-      afterVersion===version(path,commit))
     assert.equal(command,'snapshot_task_changes')
     assert.equal(git('status','--porcelain'),'')
     return []
@@ -221,3 +241,78 @@ test('切换请求由原 Agent 处理，切页后的回执和已排队的下一�
   await reply(2,'另一会话回复')
   await flush()
 }))
+
+test('product design accepts a correction, pauses and resumes in the same conversation before technical handoff',()=>
+  withChat(async ({w,requests,actions})=>{
+    const r=createRequirement(w,'在便签列表按标题搜索',[])
+    await act(async()=>{actions.showNode(r,'product')})
+    const product=r.flow.sessions.product
+    const send=text=>act(async()=>{
+      product.draft=text
+      assert.equal(await actions.send(product),true)
+    })
+    const reply=(index,...calls)=>act(async()=>requests[index].resolve(JSON.stringify({
+      role:'assistant',content:null,tool_calls:calls.map(({name,arguments:args},i)=>({
+        id:'call_'+index+'_'+i,type:'function',function:{name,arguments:JSON.stringify(args)}
+      }))
+    })))
+    const plan=markdown=>({name:'write_plan',arguments:{document:'product',markdown}})
+    const pause=paused=>({name:'set_request_paused',arguments:{paused}})
+    const advance={name:'advance_node',arguments:{summary:'产品设计完成'}}
+    const corrected='## 搜索\n### 新方案：前缀搜索\n仅匹配开头'
+
+    await send('只匹配标题开头')
+    await reply(0,plan('旧方案：按子串搜索'),advance)
+    assert.equal(r.flow.current,'product')
+    assert.equal(r.flow.sessions.technical,undefined)
+    assert.match(requests[1].args.prompt,/只匹配标题开头/)
+    await reply(1,plan(corrected))
+    const history=JSON.parse(requests[2].args.prompt.split('\n').at(-1)).messages
+    assert.equal(history.at(-1).role,'tool')
+    assert.equal(history.at(-1).tool_call_id,'call_1_0')
+
+    await send('请先暂停一下这项需求。')
+    await reply(2,advance)
+    assert.match(requests[3].args.prompt,/请先暂停一下这项需求/)
+    await reply(3,pause(true))
+    assert.equal(r.paused,true)
+    assert.equal(r.flow.current,'product')
+    assert.equal(r.flow.sessions.technical,undefined)
+    assert.equal(requests.length,4,'暂停后不启动下一轮')
+
+    await send('现在可以继续了。')
+    assert.match(requests[4].args.prompt,/现在可以继续了/)
+    await reply(4,pause(false))
+    assert.equal(r.paused,false)
+    assert.equal(r.flow.sessions.product,product)
+    assert.match(requests[5].args.prompt,/新方案：前缀搜索/)
+    await reply(5,advance)
+    assert.equal(r.flow.current,'technical')
+    assert.equal(requests.length,7)
+    assert.match(requests[6].args.prompt,/新方案：前缀搜索/)
+    assert.doesNotMatch(requests[6].args.prompt,/旧方案：按子串搜索/)
+  }))
+test('a disk discrepancy does not stall the scheduled review or discard its test result',async()=>{
+  const root='/workspace/demo'
+  const file={root,path:'feature.ts',branch:'refs/heads/main',status:'modified',head:'abc',before:'base',after:'on disk'}
+  await withChat(async ({w,requests,actions})=>{
+    const r=request('Review','demo')
+    const task=newTask(r,'Feature','demo',[],[])
+    Object.assign(task,{root,phase:'审查',changes:[{...file,base:'base',after:'recorded'}]})
+    w.requests=[r]
+    openTask(w,0,task)
+    await act(async()=>{await actions.sendUserText(task.talk,'Review these changes')})
+    await act(async()=>requests[0].resolve(JSON.stringify({calls:[{name:'update_task_stage',arguments:{action:'review'}}]})))
+    assert.match(requests[1].args.prompt,/on disk/)
+    await act(async()=>requests[1].resolve(JSON.stringify({passed:true,summary:'Reviewed actual changes'})))
+    assert.equal(task.phase,'验收')
+    assert.equal(task.run.output,'2 passing')
+    assert.equal(task.changes[0].after,'recorded')
+    assert.equal(task.accepted,undefined)
+  },command=>{
+    if(command==='snapshot_task_changes')return [file]
+    if(command==='run_auto_tests')return {passed:true,output:'2 passing',runner:'npm test'}
+    if(command==='list_project')return {root,head:'abc',branch:'main'}
+    assert.fail(command)
+  })
+})

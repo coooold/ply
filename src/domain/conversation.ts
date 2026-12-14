@@ -1,7 +1,7 @@
 import {createI18n,errorText} from '../i18n/messages.ts'
 import {checkWriter} from './documents.ts'
 import {conversationOptions} from './agents.ts'
-import {discardDraft,advance,affected,hasAcceptanceEvidence,needsProjectTests,checks,incomplete,changed,done,get,label,reject,release,schedule,take,waiting,type Request,type Workspace,type Task,type TaskDecision,type Thread} from './workflow.ts'
+import {acceptManually,canAcceptManually,discardDraft,advance,affected,manualAcceptance,needsProjectTests,checks,incomplete,changed,done,get,label,reject,release,schedule,take,waiting,type Request,type Workspace,type Task,type TaskDecision,type Thread} from './workflow.ts'
 
 const normalize=(input:string)=>input.trim().replace(/[。！!]+$/,'').replace(/^(?:请帮我|请|帮我)/,'').trim()
 export function confirmsEdit(input:string,type:NonNullable<Thread['pending']>['type']){
@@ -13,19 +13,21 @@ export function confirmsEdit(input:string,type:NonNullable<Thread['pending']>['t
 }
 export function confirmsAcceptance(input:string){
   const reply=normalize(input).replace(/[。.！!]+$/,'').trim()
-  return /^(?:确认验收|验收通过|验收(?:此|该|这个|当前)?任务|(?:please )?(?:confirm acceptance|accept (?:(?:this|the|current) task|this version))|i accept (?:this task|the current version))$/i.test(reply)
+  return /^(?:(?:我)?(?:确认|授权|同意)验收(?:(?:此|该|这个|当前)(?:任务|版本))?(?:通过)?|验收通过|验收(?:此|该|这个|当前)?(?:任务|版本)|(?:please |i )?(?:confirm acceptance|accept (?:(?:this|the|current|the current) task|(?:this|the current|current) version)|authorize acceptance of (?:this task|this version|the current version)))$/i.test(reply)
 }
 
 export function taskDecision(task:Task,input:string):TaskDecision|undefined{
   const {rev,phase}=task
   const reply=normalize(input).replace(/[。.！!]+$/,'').trim()
+  if(phase==='审查'&&/^(?:(?:确认)?(?:审查)?通过并提交(?:当前任务(?:的(?:未提交)?(?:代码)?变更)?)?|(?:please )?(?:pass|approve)(?: (?:(?:this|the) )?review)? and commit(?: (?:this|the current) task(?:'s (?:uncommitted )?changes)?)?)$/i.test(reply))
+    return {rev,phase,action:'pass_review_and_commit'}
   if(phase==='审查'&&/^(?:审查通过|确认审查通过|review passed|(?:please )?(?:pass|approve) (?:this|the) review|(?:please )?mark (?:this|the) review as passed)$/i.test(reply))
     return {rev,phase,action:'pass_review'}
   if(phase==='测试'&&task.review===rev){
     const evidence=input.trim().match(/^(?:(?:请)?测试通过|(?:external )?tests passed|(?:please )?record (?:these |the )?(?:external )?passing test results)\s*[：:]\s*([\s\S]+)$/i)?.[1]
     if(evidence?.trim())return {rev,phase,action:'record_test',evidence}
   }
-  if(phase==='验收'&&hasAcceptanceEvidence(task)&&confirmsAcceptance(input))
+  if(canAcceptManually(phase)&&confirmsAcceptance(input))
     return {rev,phase,action:'accept'}
   if(['审查','测试','验收'].includes(phase)&&
     /^(?:退回(?:修改)?(?:$|[\s，,：:]+[^?？]+$)|(?:please )?(?:return this task for changes|reject this task)(?:$|[。.!！：:]\s*[^?？]+$))/i.test(reply))
@@ -81,7 +83,7 @@ function answer(w:Workspace,r:Request,task:Task,cmd:string){
     const names=task.files.filter((f,i)=>task.draft![i]!==f.text).map(f=>f.path)
     return title+(names.length?'已修改 '+names.join('、')+'，交还后需要重新送审。':'尚未修改，交还后保留原进度。')
   }
-  if(done(task))return title+'已通过审查。'+task.evidence
+  if(done(task))return title+(manualAcceptance(task)?'当前版本已由用户授权验收。':'已通过审查。')+(task.evidence??'')
   return title+conversationOptions(task.talk).agent+' · '+task.phase+'。'+hint(w,r,task)
 }
 const help='可以请 Agent 查看进度和变更、接管编辑、交还并送审、运行项目测试或确认验收。独立文件可登记实际验证结果。'
@@ -170,6 +172,11 @@ export function decideTask(w:Workspace,r:Request,t:Task,input:string){
     const back=cmd.match(commands.reject)
     if(back){reject(r,t,back[1]);return say(tr('chat.tool.rejected',{reason:back[1]}))}
     if(commands.rejection.test(cmd))return say('请用“退回 原因”说明需要修复的问题。')
+    const decision=taskDecision(t,input)
+    if(decision?.action==='accept'){
+      acceptManually(r,t,decision)
+      return say(label(t)+' · v'+t.rev+' · '+t.phase+'。'+hint(w,r,t))
+    }
     const result=cmd.match(commands.manualTest)
     const next=/^(提交审查|送审)$/.test(cmd)?'提交':commands.review.test(cmd)?'审查':
       result||commands.test.test(cmd)?'测试':commands.accept.test(cmd)?'验收':null

@@ -1,15 +1,18 @@
 import {useEffect,useState,type CSSProperties,type ReactNode} from 'react'
-import {PanelsTopLeft,SlidersHorizontal,CodeXml,MessageSquare,BookOpen,Plug,Braces} from 'lucide-react'
+import {PanelsTopLeft,SlidersHorizontal,CodeXml,MessageSquare,List,BookOpen,Plug,Braces} from 'lucide-react'
 import {Extensions} from './Extensions'
 import {LanguageSettings} from './LanguageSettings'
 import {extensionError,normalizeExtensions,type Extensions as Config,type ExtensionSnapshot} from '../domain/extensions'
 import {loadExtensions,saveExtensions,invoke,storageInfo,flush,saveWorkspaceSettings} from '../platform/persistence'
 import {useApp} from './context'
-import {openTask,type EditorTheme,type Settings as Options} from '../domain/workflow.ts'
+import {type Settings as Options} from '../domain/workflow.ts'
+import {EDITOR_THEMES,resolveEditorTheme,type EditorTheme} from '../domain/editorThemes.ts'
 import {targets,visit,blocked} from '../domain/taskRuns.ts'
-import {openTaskSession} from '../domain/sessionEditor.ts'
+import {nodeConversation,targetTitle} from './statusLabel'
 import {agents,models,defaultAgentOptions,type Agent} from '../domain/agents.ts'
+import {flowToolNames} from '../domain/requestFlow.ts'
 import {languagePacks,resolveLocale,useI18n} from '../i18n/index.ts'
+import {conversationToolNames} from './conversationTools'
 
 export function appearance(p:Pick<Options,'font'|'tabs'|'wrap'|'numbers'|'text'>){
   return {
@@ -24,6 +27,7 @@ const pages={
   schedule:['settings.scheduling',SlidersHorizontal],
   codePrefs:['settings.editor',CodeXml],
   chatPrefs:['settings.chat',MessageSquare],
+  agentTools:['settings.agentTools',List],
   skillPrefs:['settings.skills',BookOpen],
   mcpPrefs:['settings.mcp',Plug],
   lspPrefs:['settings.lsp',Braces]
@@ -32,6 +36,10 @@ type SettingsPage=keyof typeof pages
 const pageIds=Object.keys(pages) as SettingsPage[]
 const extensionPages={skills:'skillPrefs',servers:'mcpPrefs'} as const
 const extensionKinds=Object.keys(extensionPages) as (keyof typeof extensionPages)[]
+const agentToolGroups=[
+  ['settings.conversationTools',conversationToolNames],
+  ['settings.flowTools',flowToolNames]
+] as const
 const sizes=(min:number)=>Array.from({length:19-min},(_,n)=>n+min)
 export function Settings({initial,saving,setSaving,previewEditorTheme}: {
   initial:SettingsPage,saving:boolean,setSaving:(value:boolean)=>void,previewEditorTheme:(theme:EditorTheme)=>void
@@ -80,7 +88,6 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
     const value=p[key]
     const change=(next:unknown)=>{
       set({...p,[key]:next,...(key==='planner'&&next!==p.planner?{plannerModel:defaultAgentOptions(next as Agent).model}:{})})
-      if(key==='editorTheme'&&(next==='dark'||next==='light'))previewEditorTheme(next)
       fail('')
     }
     return <label className="prefField"><div>{title}{hint&&<small>{hint}</small>}</div>
@@ -111,7 +118,7 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
           notify(t(selected===storage[0]?'settings.storageCancelled':'settings.storageSaved'))
         }catch(e){setPage('settings');fail(String(e));return}
       }
-      if(prefs.locale!==current.locale){
+      if(prefs.locale!==current.locale||prefs.editorTheme!==current.editorTheme){
         try{await saveWorkspaceSettings(w,prefs,limit)}
         catch(e){fail(t('settings.workspaceSaveFailed',{error:String(e)}));return}
       }else if(dirty&&!edit(()=>{w.settings={...w.settings,...prefs};w.limit=limit}))return
@@ -140,28 +147,38 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
       </div>:<small>{storageError?t('settings.storageReadFailed',{error:storageError}):t('settings.storageReading')}</small>}
     </>,
     schedule:<>
-      <h4>并行执行</h4>
-      {field('limit','最大并发数','同时运行的方案生成与会话请求数',Array.from({length:16},(_,i)=>i+1),' 个任务')}
+      <h4>{t('settings.parallelRuns')}</h4>
+      {field('limit',t('settings.runLimit'),t('settings.runLimitHint'),Array.from({length:16},(_,i)=>i+1))}
       <p className="note" aria-live="polite">
-        正在运行 {running.filter(job=>!job.readingLink&&!job.testing).length} 个请求。调整上限不会中断已有请求。
+        {t('settings.activeRuns',{count:running.filter(job=>!job.testing).length})}
       </p>
-      <h4>新需求</h4>
-      {field('planner','默认 Agent','补充需求、产品方案与技术方案',agents)}
-      {field('plannerModel','默认模型','用于新需求的方案生成',
-        ['',...plannerModels.map(model=>model.id)],'',['CLI 默认',...plannerModels.map(model=>model.label)])}
+      <h4>{t('sidebar.newRequirement')}</h4>
+      {field('planner',t('settings.defaultAgent'),t('settings.plannerHint'),agents)}
+      {field('plannerModel',t('settings.defaultModel'),'',
+        ['',...plannerModels.map(model=>model.id)],'',[t('chat.cliDefault'),...plannerModels.map(model=>model.label)])}
     </>,
     codePrefs:<>
       <h4>代码显示</h4>
-      {field('editorTheme','编辑器主题','',['dark','light'],'',['深色','浅色'])}
+      <label className="prefField">
+        <span>编辑器主题</span>
+        <select aria-label="编辑器主题" value={p.editorTheme} onChange={e=>{
+          const editorTheme=resolveEditorTheme(e.target.value)
+          set({...p,editorTheme})
+          previewEditorTheme(editorTheme)
+          fail('')
+        }}>
+          {EDITOR_THEMES.map(({id,label})=><option key={id} value={id}>{label}</option>)}
+        </select>
+      </label>
       {field('font','字号','适用于代码、编辑区和差异视图',sizes(11),' px')}
       {field('tabs','制表符宽度','保留文件已有缩进',[2,4,8],' 个空格')}
       {field('wrap','自动换行','长行按编辑区宽度折行')}
       {field('numbers','显示行号','在文件编辑区显示')}
       <h4>预览</h4>
       <pre className="source sample" data-editor-theme={p.editorTheme} style={appearance(p)}>
-        <div><i>1</i><span className="purple">function</span> formatTitle(task) {'{'}</div>
-        <div><i>2</i><span className="green">{'\t// 显示任务和版本'}</span></div>
-        <div><i>3</i>{'\treturn task.name + " · v" + task.rev'}</div>
+        <div><i>1</i><span className="sample-keyword">function</span> <span className="sample-function">formatTitle</span>(task: <span className="sample-type">Task</span>) {'{'}</div>
+        <div><i>2</i>{'\t'}<span className="sample-comment">// 显示任务和版本</span></div>
+        <div><i>3</i>{'\t'}<span className="sample-keyword">return</span> task.name + <span className="sample-string">" · v"</span> + (task.rev ?? <span className="sample-number">1</span>)</div>
         <div><i>4</i>{'}'}</div>
       </pre>
     </>,
@@ -172,6 +189,15 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
       {field('text','消息字号','适用于所有会话',sizes(13),' px')}
       {field('send','发送方式','应用于所有对话',['enter','mod'],'',['Enter 发送','⌘ / Ctrl + Enter 发送'])}
       <p className="note">{p.send==='enter'?'按 Enter 发送，按 Shift + Enter 换行。':'按 Enter 换行，按 ⌘ + Enter 或 Ctrl + Enter 发送。'}</p>
+    </>,
+    agentTools:<>
+      <p className="note">{t('settings.agentToolsHint')}</p>
+      {agentToolGroups.map(([label,names])=><section className="agentToolGroup" key={label}>
+        <h3 id={label}>{t(label)}</h3>{'\n'}
+        <ul className="agentToolList" aria-labelledby={label}>
+          {names.map(name=><li key={name}><code>{name}</code>{'\n'}</li>)}
+        </ul>
+      </section>)}
     </>
   }
   const status=storageDirty?'settings.storagePending':page==='lspPrefs'?'settings.lspScope':
@@ -185,7 +211,10 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
         setPage(id)
       }}><Icon aria-hidden="true"/>{t(label)}</button>
     })}</div>
-    {panels[page]&&<div className="prefPage" key={page}><h2>{t(pages[page][0])}</h2>{panels[page]}</div>}
+    {panels[page]&&<div className="prefPage" key={page} tabIndex={page==='agentTools'?0:undefined}
+      role={page==='agentTools'?'region':undefined} aria-labelledby={page==='agentTools'?'agent-tools-title':undefined}>
+      <h2 id={page==='agentTools'?'agent-tools-title':undefined}>{t(pages[page][0])}</h2>{panels[page]}
+    </div>}
     {requested&&extensionKinds.map(kind=><div className="prefPage" key={kind} hidden={page!==extensionPages[kind]}>
       <h2>{t(pages[extensionPages[kind]][0])}</h2>
       {draft?<Extensions kind={kind} value={draft} onChange={next=>{setDraft(next);fail('')}}/>:
@@ -203,35 +232,31 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
 }
 
 export function Queue(){
-  const {jobs,w,running,modal,edit,showNode}=useApp()
+  const {w,running,modal,edit}=useApp()
   const {t}=useI18n()
-  const queued=targets(w).filter(item=>item.channel.queue?.length)
+  const sessions=targets(w)
+  const queued=sessions.filter(item=>item.channel.queue?.length)
+  function open(item:typeof sessions[number]){
+    if(edit(()=>visit(w,item)))modal(null)
+  }
   return <>
     <div className="queue">
-      {running.map(({channel,agent,readingLink,testing},i)=>{
-        const row=jobs.rows.find(x=>x.t.talk===channel)
-        const owner=w.requests.find(r=>Object.values(r.flow?.sessions??{}).some(session=>session===channel))
-        const node=owner?.flow?.definition.nodes.find(n=>owner.flow!.sessions[n.id]===channel)
-        const request=w.requests.findIndex(x=>x.talk===channel)
-        const chat=w.chats.findIndex(x=>x===channel)
-        const title=node?.title??(row?'T'+row.t.id+' '+row.t.name:request>=0?w.requests[request].title:w.chats[chat]?.title)
-        return <button type="button" key={i} className="line" onClick={()=>{
-          if(owner&&node)showNode(owner,node.id)
-          else edit(()=>{
-            if(row)openTaskSession(w,row.index,row.t)
-            else if(request>=0)openTask(w,request,w.requests[request].tasks[0])
-            else if(chat>=0)w.chat=chat
-          })
-          modal(null)
-        }}><span>{title}<small>{owner?.title??row?.r.title??t(request>=0?'sidebar.queuePlanning':'sidebar.queueConversation')}</small></span>
+      {running.map(({channel,agent,testing},i)=>{
+        const item=sessions.find(item=>item.channel===channel)
+        return <button type="button" key={i} className="line" disabled={!item} onClick={()=>item&&open(item)}>
+          <span>{item?targetTitle(item,t):t('sidebar.queueConversation')}<small>{item?.request?.title??t('sidebar.queueConversation')}</small></span>
           <small>{testing?t('sidebar.queueLocal'):agent}</small>
-          <b className="blue">{t(testing?'sidebar.queueTesting':readingLink?'sidebar.queueReadingLink':'sidebar.state.running')}</b></button>
+          <b className="blue">{t(testing?'sidebar.queueTesting':'sidebar.state.running')}</b></button>
       })}
-      {queued.map((item,i)=><button key={'q'+i} type="button" className="line" onClick={()=>{
-        edit(()=>visit(w,item));modal(null)
-      }}><span>{item.title}<small>{item.request?.title||t('sidebar.queueConversation')}</small></span>
-        <small>{t('sidebar.queueCount',{count:item.channel.queue!.length})}</small>
-        <b className="amber">{blocked(item,t)||t('sidebar.queueWaiting')}</b></button>)}
+      {queued.map((item,i)=>{
+        const node=item.request&&item.node?nodeConversation(item.request,item.node,running,t):undefined
+        const reason=(node?.state==='paused'?node.label:node?.reason||blocked(item,t))||
+          t(item.channel.active?'chat.afterCurrentTurn':'chat.waitingSlot')
+        return <button key={'q'+i} type="button" className="line" onClick={()=>open(item)}>
+          <span>{node?.title??targetTitle(item,t)}<small>{item.request?.title||t('sidebar.queueConversation')}</small></span>
+          <small>{t('sidebar.queueCount',{count:item.channel.queue!.length})}</small>
+          <b className="amber" title={reason}>{reason}</b></button>
+      })}
       {!queued.length&&!running.length&&<p className="dim">{t('sidebar.queueEmpty')}</p>}
     </div>
     <div className="row prefActions"><small>{t('sidebar.queueLimit',{limit:w.limit})}</small><button type="button" className="btn" onClick={()=>modal('schedule')}>{t('sidebar.queueSettings')}</button></div>

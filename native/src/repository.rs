@@ -57,6 +57,31 @@ pub struct GitChange {
     original_path: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct GitWorkspaceStatus {
+    pub branch: String,
+    pub head: String,
+    pub changes: Vec<GitChange>,
+}
+
+#[derive(Clone, Copy)]
+enum StatusScope {
+    ProjectFiles,
+    WholeWorkspace,
+}
+
+impl StatusScope {
+    fn path(self, bytes: &[u8]) -> Result<Option<String>, String> {
+        match self {
+            Self::ProjectFiles => Ok(utf8(bytes)
+                .ok()
+                .filter(|path| path.split('/').all(safe_component))
+                .map(str::to_owned)),
+            Self::WholeWorkspace => utf8(bytes).map(|path| Some(path.to_owned())),
+        }
+    }
+}
+
 impl GitChange {
     fn deleted(&self) -> bool {
         self.index == 'D' || self.worktree == 'D'
@@ -379,6 +404,19 @@ impl Projects {
         self.project(root)?.list(root)
     }
 
+    pub fn git_workspace_status(&self, root: &str) -> Result<GitWorkspaceStatus, String> {
+        let project = self.project(root)?;
+        project.check_git_worktree()?;
+        let head = project.head()?;
+        let branch = project.branch()?;
+        let (changes, _) = project.status(StatusScope::WholeWorkspace)?;
+        Ok(GitWorkspaceStatus {
+            branch,
+            head,
+            changes,
+        })
+    }
+
     pub fn read(&self, root: &str, path: &str) -> Result<Source, String> {
         self.project(root)?.read(path)
     }
@@ -566,12 +604,16 @@ impl Project {
 
     fn branch(&self) -> Result<String, String> {
         let output = self
-            .command(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .command(&["symbolic-ref", "--quiet", "HEAD"])
             .output()
             .map_err(io_error)?;
         match output.status.code() {
             Some(0) => {
-                utf8(&output.stdout).map(|value| value.trim_end_matches(['\r', '\n']).to_owned())
+                let reference = utf8(&output.stdout)?.trim_end_matches(['\r', '\n']);
+                Ok(reference
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(reference)
+                    .to_owned())
             }
             Some(1) => Ok("HEAD".into()),
             _ => Err(git_error(&output.stderr)),
@@ -621,7 +663,7 @@ impl Project {
         let (directories, directories_truncated) = self.directories()?;
         listing.directories = directories;
         listing.truncated |= directories_truncated;
-        let (changes, truncated) = self.status()?;
+        let (changes, truncated) = self.status(StatusScope::ProjectFiles)?;
         listing.changes = changes
             .into_iter()
             .filter(|change| listing.paths.binary_search(&change.path).is_ok() || change.deleted())
@@ -632,14 +674,18 @@ impl Project {
         Ok(listing)
     }
 
-    fn status(&self) -> Result<(Vec<GitChange>, bool), String> {
+    fn status(&self, scope: StatusScope) -> Result<(Vec<GitChange>, bool), String> {
+        let submodules = match scope {
+            StatusScope::ProjectFiles => "--ignore-submodules=all",
+            StatusScope::WholeWorkspace => "--ignore-submodules=none",
+        };
         let mut child = self
             .command(&[
                 "status",
                 "--porcelain=v1",
                 "-z",
                 "--untracked-files=all",
-                "--ignore-submodules=all",
+                submodules,
                 "--renames",
             ])
             .stdout(Stdio::piped())
@@ -647,7 +693,7 @@ impl Project {
             .spawn()
             .map_err(io_error)?;
         let mut output = BufReader::new(child.stdout.take().ok_or("无法读取 Git 状态")?);
-        let result = read_status(&mut output);
+        let result = read_status(&mut output, scope);
         if !matches!(&result, Ok((_, false))) {
             let _ = child.kill();
         }
@@ -1011,7 +1057,7 @@ impl Project {
         }
         let head = self.head()?;
         let branch = self.branch()?;
-        let (changes, _) = self.status()?;
+        let (changes, _) = self.status(StatusScope::ProjectFiles)?;
         let change = changes.iter().find(|entry| entry.path == path);
         let base_path = change
             .and_then(|entry| entry.original_path.as_deref())
@@ -1397,18 +1443,23 @@ fn validate_plan_path(path: &str) -> Result<(), String> {
     }
 }
 
-fn read_status(output: &mut impl BufRead) -> Result<(Vec<GitChange>, bool), String> {
+fn read_status(
+    output: &mut impl BufRead,
+    scope: StatusScope,
+) -> Result<(Vec<GitChange>, bool), String> {
     let mut changes = Vec::new();
     let mut record = Vec::new();
     let mut original = Vec::new();
-    for number in 0..=MAX_INDEX_ENTRIES {
+    let mut number = 0;
+    loop {
         record.clear();
         if output.read_until(0, &mut record).map_err(io_error)? == 0 {
             return Ok((changes, false));
         }
-        if number == MAX_INDEX_ENTRIES {
+        if matches!(scope, StatusScope::ProjectFiles) && number == MAX_INDEX_ENTRIES {
             return Ok((changes, true));
         }
+        number += 1;
         let Some([index, worktree, b' ', path @ .., 0]) = record.get(..) else {
             return Err("Git 状态记录不完整".into());
         };
@@ -1419,23 +1470,17 @@ fn read_status(output: &mut impl BufRead) -> Result<(Vec<GitChange>, bool), Stri
             let Some(bytes) = original.strip_suffix(&[0]) else {
                 return Err("Git 重命名记录不完整".into());
             };
-            original_path = utf8(bytes)
-                .ok()
-                .filter(|path| path.split('/').all(safe_component))
-                .map(str::to_owned);
+            original_path = scope.path(bytes)?;
         }
-        if let Ok(path) = utf8(path) {
-            if path.split('/').all(safe_component) {
-                changes.push(GitChange {
-                    path: path.to_owned(),
-                    index: char::from(*index),
-                    worktree: char::from(*worktree),
-                    original_path,
-                });
-            }
+        if let Some(path) = scope.path(path)? {
+            changes.push(GitChange {
+                path,
+                index: char::from(*index),
+                worktree: char::from(*worktree),
+                original_path,
+            });
         }
     }
-    Ok((changes, false))
 }
 
 fn is_link(metadata: &Metadata) -> bool {

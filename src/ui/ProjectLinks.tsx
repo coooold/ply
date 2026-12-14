@@ -1,4 +1,4 @@
-import {useId, useRef} from 'react'
+import {useId, useLayoutEffect, useRef, type ReactNode} from 'react'
 import {Folder, FolderPlus, Link2, Star, X} from 'lucide-react'
 import {requestScope, requestThreads, setRequestProjects} from '../domain/directories.ts'
 import type {ChatProject, Request, SoloChat} from '../domain/workflow.ts'
@@ -7,7 +7,10 @@ import {useApp} from './context'
 import {GitCompletion} from './GitCompletion'
 import {syncPlans} from '../application/planActions.ts'
 
-export function ProjectLinks({target}: {target: Request | SoloChat}) {
+export function ProjectLinks({target, statusTrigger}: {
+  target: Request | SoloChat
+  statusTrigger?: {content: ReactNode, context: string}
+}) {
   const {w, projects, connect, edit, locked, running, loadProject, exclusive, notify} = useApp()
   const {t} = useI18n()
   const id = useId()
@@ -20,7 +23,15 @@ export function ProjectLinks({target}: {target: Request | SoloChat}) {
   const available = new Set(projects.map(project => project.root))
   const options = (w.projects ?? []).filter(project =>
     !project.folder && available.has(project.root) && !scope.some(item => item.root === project.root))
-  const label = t('sidebar.manageNamedProjects', {name: target.title})
+  const label = statusTrigger ? statusTrigger.context + ' · ' + t('sidebar.manageProjects') :
+    t('sidebar.manageNamedProjects', {name: target.title})
+
+  useLayoutEffect(() => {
+    const element = panel.current
+    return () => {
+      if (element?.matches(':popover-open')) element.hidePopover()
+    }
+  }, [target])
 
   function save(projects: ChatProject[]) {
     if (locked || busy || gitFlow) return false
@@ -34,9 +45,9 @@ export function ProjectLinks({target}: {target: Request | SoloChat}) {
   }
 
   return <>
-    {!request && <button type="button" className={'sidebar-icon' + (scope.length ? ' linked' : '')}
+    {!request && <button type="button" className={statusTrigger ? 'row sidebar-project-trigger' : 'sidebar-icon' + (scope.length ? ' linked' : '')}
       popoverTarget={id} aria-label={label} aria-haspopup="dialog"
-      title={[label, ...scope.map(project => project.name)].join('\n')}><Link2 aria-hidden="true"/></button>}
+      title={[label, ...scope.map(project => project.name)].join('\n')}>{statusTrigger?.content ?? <Link2 aria-hidden="true"/>}</button>}
     <section ref={panel} id={id} popover="auto" className="project-links" role="dialog" aria-labelledby={id + '-title'}
       onToggle={event => {
         if (event.newState === 'open') close.current?.focus({preventScroll: true})

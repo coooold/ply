@@ -20,15 +20,15 @@ import {WorkspaceLayout} from './ui/WorkspaceLayout'
 import {TaskChanges} from './ui/TaskChanges'
 import {recoverRuns} from './domain/taskRuns.ts'
 import {useAutoMerge} from './ui/useAutoMerge'
-import {AutomaticPlanning} from './ui/usePlanning'
 import {useSessionActions} from './ui/sessionActions'
 import {Editor} from './ui/Editor'
 import {Dialogs} from './ui/Dialogs'
-import {Context,type Modal,type LiveJob,type HistoryJump} from './ui/context'
+import {Context,type Modal,type LiveJob,type HistoryJump,type TaskChangesMode} from './ui/context'
 import {appearance} from './ui/Settings'
 import './style.css'
 import './preferences.css'
 import './projects.css'
+import './ui/editor-theme.css'
 
 function StartChat({onStart}:{onStart:()=>void}){
   const {t}=useI18n()
@@ -48,7 +48,11 @@ function App({initial}:{initial:Workspace}){
   useEffect(()=>{
     document.documentElement.lang=locale
   },[locale])
-  const [viewingChanges,showChanges]=useState<Task>()
+  const [viewingChanges,setViewingChanges]=useState<{task:Task,mode:TaskChangesMode,rev:number,key:number}>()
+  const changesSequence=useRef(0)
+  function showChanges(task?:Task,mode:TaskChangesMode='changes'){
+    setViewingChanges(task?{task,mode,rev:task.rev,key:++changesSequence.current}:undefined)
+  }
   const [historyJump,setHistoryJump]=useState<HistoryJump>()
   const [running,setRunning]=useState<LiveJob[]>([])
   const [available,setAvailable]=useState<AgentAvailability>()
@@ -187,17 +191,17 @@ function App({initial}:{initial:Workspace}){
     for(const [key,value] of Object.entries(appearance(w.settings)))root.style.setProperty(key,String(value))
   },[w.settings])
   const actions=useSessionActions({w,edit,running,setRunning,loadProject,notify,locked,exclusive,showChanges,modal,saveConversationOptions})
-  const changesOpen=viewingChanges&&viewingChanges===t&&!solo&&!r.activeNode
-  useEffect(()=>{if(!changesOpen&&viewingChanges)showChanges(undefined)},[changesOpen,viewingChanges])
-  const controller={...actions,newChat,forgetProjects,showChanges,viewingChanges,historyJump,setHistoryJump,w,r,t,jobs,edit,modal,initialBrief,notify,projects,connect,refresh,loadProject,preview,...session,jump,openDocument,locked,exclusive,running,setRunning,available}
+  const changesOpen=viewingChanges?.task===t&&!solo&&!r?.activeNode?viewingChanges:undefined
+  useEffect(()=>{if(!changesOpen&&viewingChanges)setViewingChanges(undefined)},[changesOpen,viewingChanges])
+  const controller={...actions,newChat,forgetProjects,showChanges,historyJump,setHistoryJump,w,r,t,jobs,edit,modal,initialBrief,notify,projects,connect,refresh,loadProject,preview,...session,jump,openDocument,locked,exclusive,running,setRunning,available}
   useAutoMerge(controller)
   return <I18nProvider locale={locale}><Context.Provider value={controller}>
-    <AutomaticPlanning/>
     <WorkspaceLayout locked={locked} widths={w.panelWidths}
       onResize={({panel,width})=>edit(()=>{w.panelWidths={...w.panelWidths,[panel]:width}})}
       sidebar={<Navigation/>}
       chat={solo||t?<Chat/>:<StartChat onStart={newChat}/>}
-      work={chatOnly?undefined:changesOpen?<TaskChanges request={r} task={t} onClose={()=>showChanges(undefined)}/>:<Editor editorTheme={editorTheme}/>}/>
+      work={chatOnly?undefined:changesOpen?<TaskChanges key={changesOpen.key} request={r} task={changesOpen.task}
+        mode={changesOpen.mode} rev={changesOpen.rev} onClose={()=>showChanges()}/>:<Editor editorTheme={editorTheme}/>}/>
     {dialog&&(typeof dialog==='object'?<Actions {...dialog}/>:<Dialogs key={dialog} kind={dialog} previewEditorTheme={setEditorThemePreview}/>)}
     {selection&&<ProjectDialog key={selection.project?.root??'error'} selection={selection} finish={finish}/>}
     {locked&&<div className="ioLock" role="status">正在核对工作区…</div>}

@@ -26,6 +26,14 @@ export function nodeReached(flow:RequestFlow,id:string){
   return flow.current===id||Object.hasOwn(flow.results,id)
 }
 
+export function archived(flow:RequestFlow|undefined){
+  return flow?.current===null&&Object.hasOwn(flow.results,'archive')
+}
+
+export function archivePending(flow:RequestFlow|undefined){
+  return !!flow?.definition.nodes.some(node=>node.id==='archive')&&!archived(flow)
+}
+
 export const defaultFlow:FlowDefinition = {
   id:'requirement-v1',
   nodes:[
@@ -38,7 +46,7 @@ export const defaultFlow:FlowDefinition = {
     {id:'review',title:'代码评审',
       instruction:'按方案和验收条件检查实际代码变更、测试证据和回归风险。给出带文件位置的评审结论。尚未实现或有待修复项时列出阻塞原因，留在本节点。'},
     {id:'archive',title:'需求归档',
-      instruction:'核对任务验收、代码评审和测试结果，汇总方案、交付版本和验证记录。有未完成事项时说明缺口，满足条件后将归档记录写入推进摘要。'}
+      instruction:'核对任务验收、代码评审和测试结果，汇总方案、交付版本和验证记录。用 advance_node 提交归档摘要，Ply2 会检查关联仓库的待提交改动。有阻塞时说明原因，处理后在本节点重试。'}
   ]
 }
 

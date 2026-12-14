@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict'
+import {existsSync,readFileSync} from 'node:fs'
+import {registerHooks} from 'node:module'
+import test from 'node:test'
+import {transformSync} from 'esbuild'
+import {act,createElement as h,useReducer} from 'react'
+import {createRoot} from 'react-dom/client'
+import {renderToStaticMarkup} from 'react-dom/server'
+import {seed} from '../src/data/seed.ts'
+import {schedule,thread} from '../src/domain/workflow.ts'
+
+const sourceRoot=new URL('../src/',import.meta.url).href
+const hook=registerHooks({
+  resolve(specifier,context,next){
+    if(context.parentURL?.startsWith(sourceRoot)&&specifier.startsWith('.')){
+      for(const suffix of ['.ts','.tsx']){
+        const target=new URL(specifier+suffix,context.parentURL)
+        if(existsSync(target))return next(target.href,context)
+      }
+    }
+    return next(specifier,context)
+  },
+  load(url,context,next){
+    if(url.startsWith(sourceRoot)&&url.endsWith('.css'))
+      return {format:'module',source:'',shortCircuit:true}
+    if(url.startsWith(sourceRoot)&&/\.tsx?$/.test(url)){
+      const loader=url.endsWith('.tsx')?'tsx':'ts'
+      const source=transformSync(readFileSync(new URL(url),'utf8'),{loader,jsx:'automatic'}).code
+      return {format:'module',source,shortCircuit:true}
+    }
+    return next(url,context)
+  }
+})
+const [{Chat},{Context},{I18nProvider},{useSessionActions}]=await Promise.all([
+  import('../src/ui/Chat.tsx'),import('../src/ui/context.ts'),import('../src/i18n/index.ts'),import('../src/ui/sessionActions.ts')
+]).finally(()=>hook.deregister())
+
+async function withConversations(check){
+  const first={...thread(),title:'源会话'}
+  const other={...thread(),title:'另一会话'}
+  const w={...seed(),limit:1,chats:[first,other],chat:0}
+  w.settings.locale='zh-CN'
+  const document=new EventTarget()
+  const asks=[],cancellations=[]
+  const window=Object.assign(new EventTarget(),{HTMLIFrameElement:class {},__TAURI__:{core:{
+    Channel:class {},
+    async invoke(command,args){
+      if(command==='cancel_ask'){cancellations.push(args.runId);return}
+      assert.equal(command,'ask')
+      const reply=Promise.withResolvers()
+      const emit=event=>args.events.onmessage(event)
+      asks.push({id:args.runId,prompt:args.prompt,emit,resolve:reply.resolve})
+      emit({type:'ready'})
+      return reply.promise
+    }
+  }}})
+  const globals={window,document,IS_REACT_ACT_ENVIRONMENT:true}
+  const previous=Object.fromEntries(Object.keys(globals).map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]))
+  for(const [key,value] of Object.entries(globals))Object.defineProperty(globalThis,key,{value,configurable:true,writable:true})
+  let root,app,running=[]
+  function Controller(){
+    const [,redraw]=useReducer(n=>n+1,0)
+    const host={w,running,jobs:schedule(w),notify:assert.fail,
+      edit(change){change();redraw();return true},
+      setRunning(update){running=update(running);redraw()}}
+    app={...host,...useSessionActions(host)}
+    return null
+  }
+  try{
+    const container=Object.assign(new EventTarget(),{nodeType:11,ownerDocument:document})
+    root=createRoot(container)
+    await act(async()=>root.render(h(Controller)))
+    await check({first,other,asks,cancellations,
+      send:(channel,text)=>act(async()=>{
+        channel.draft=text
+        assert.equal(await app.send(channel),true)
+      }),
+      draft:(channel,text)=>act(async()=>app.edit(()=>{channel.draft=text})),
+      visit:index=>act(async()=>app.edit(()=>{w.chat=index})),
+      stop:()=>act(async()=>running.find(job=>job.channel===w.chats[w.chat]).run.stop()),
+      markup:()=>renderToStaticMarkup(h(I18nProvider,{locale:w.settings.locale},
+        h(Context.Provider,{value:app},h(Chat))))
+    })
+  }finally{
+    try{
+      if(root)await act(async()=>{
+        root.unmount()
+        for(const ask of asks)ask.resolve('测试清理')
+      })
+    }finally{
+      for(const [key,descriptor] of Object.entries(previous)){
+        if(descriptor)Object.defineProperty(globalThis,key,descriptor)
+        else delete globalThis[key]
+      }
+    }
+  }
+}
+
+const textOf=markup=>markup.replace(/<[^>]*>/g,' ')
+const occurrences=(text,phrase)=>text.split(phrase).length-1
+const sendButton=/<button\b(?=[^>]*aria-label="发送消息")(?![^>]*\bdisabled\b)[^>]*>/
+const stopButton=/<button\b(?=[^>]*aria-label="停止生成")(?![^>]*\bdisabled\b)[^>]*>/
+const waitingForReply=/等待[^<>]*回复|正在(?:生成|思考)|准备(?:回复|响应)/
+
+test('并发占满时原会话立即回显一次，切回后保留草稿，开跑时原消息不重复',()=>withConversations(async ({first,other,asks,send,draft,visit,markup})=>{
+  const queued='请生成本周的发货摘要'
+  const savedDraft='下一条草稿仍在源会话'
+  await send(other,'占用唯一的并发名额')
+  await send(first,queued)
+  assert.equal(asks.length,1,'占满时不能提前请求 Agent')
+  const queuedView=textOf(markup())
+  await draft(first,savedDraft)
+  await visit(1)
+  assert.doesNotMatch(textOf(markup()),/发货摘要|下一条草稿/)
+  await act(async()=>asks[0].resolve('另一会话的回复'))
+  await visit(0)
+  assert.equal(asks.length,2)
+  assert.match(asks[1].prompt,/请生成本周的发货摘要/)
+  assert.equal(occurrences(textOf(markup()),queued),1,'启动后排队和运行气泡不能重复')
+  assert.match(textOf(markup()),waitingForReply)
+  assert.match(markup(),/<textarea\b[^>]*>下一条草稿仍在源会话<\/textarea>/)
+  await act(async()=>asks[1].resolve('发货统计已汇总'))
+  assert.equal(occurrences(textOf(markup()),'发货统计已汇总'),1)
+  assert.doesNotMatch(textOf(markup()),/另一会话的回复/)
+  assert.equal(occurrences(queuedView,queued),1,'已提交的内容应在排队期间回显一次')
+  assert.match(queuedView,/排队|等待.*(?:并发|空位)/)
+}))
+
+test('有新草稿时仍可停止，已收到正文及新草稿在停止后保留',()=>withConversations(async ({first,asks,cancellations,send,draft,stop,markup})=>{
+  await send(first,'请列出三个运输方案')
+  await act(async()=>asks[0].emit({type:'text',text:'铁路适合大批量货物'}))
+  await draft(first,'另一个问题：公路需要多久？')
+  assert.ok(sendButton.test(markup()),'补充消息仍可提交')
+  assert.ok(stopButton.test(markup()),'新草稿不能取代停止操作')
+  await stop()
+  assert.deepEqual(cancellations,[asks[0].id])
+  assert.match(textOf(markup()),/正在停止/)
+  await act(async()=>asks[0].resolve({result:{Err:'已停止生成'},events:[]}))
+  const output=markup()
+  assert.equal(occurrences(textOf(output),'铁路适合大批量货物'),1)
+  assert.match(textOf(output),/已停止|生成已停止/)
+  assert.match(output,/<textarea\b[^>]*>另一个问题：公路需要多久？<\/textarea>/)
+  assert.doesNotMatch(output,stopButton)
+}))
+
+test('首段前以真实步骤替换等待提示，分段的内部协议不进入正文',()=>withConversations(async ({first,asks,send,markup})=>{
+  await send(first,'请把会话 Agent 换成 Claude Sonnet')
+  const waiting=textOf(markup())
+  assert.match(waiting,waitingForReply)
+  const step={id:'read-shipments',title:'读取三月发货记录',status:'running'}
+  await act(async()=>asks[0].emit(step))
+  assert.equal(occurrences(textOf(markup()),step.title),1)
+  assert.doesNotMatch(textOf(markup()),waitingForReply)
+  const protocol='```json\n'+JSON.stringify({tool_calls:[{
+    id:'switch-agent',type:'function',
+    function:{name:'set_conversation_options',arguments:JSON.stringify({agent:'Claude',model:'sonnet'})}
+  }]})+'\n```'
+  await act(async()=>{
+    asks[0].emit({...step,status:'done'})
+    asks[0].emit({type:'text',text:protocol.slice(0,'```json\n{"tool_'.length)})
+  })
+  const partialView=textOf(markup())
+  await act(async()=>asks[0].resolve(protocol))
+  assert.match(textOf(markup()),/会话配置已保存[^<>]*Claude/,'工具执行后显示业务回执')
+  assert.doesNotMatch(textOf(markup()),/tool_calls|set_conversation_options/)
+  await send(first,'请用 JSON 给出包裹数')
+  const answer='```json\n{"packages": 3}\n```'
+  await act(async()=>asks[1].emit({type:'text',text:answer}))
+  assert.match(textOf(markup()),/packages/,'用户可阅读普通 JSON 代码块')
+  await act(async()=>asks[1].resolve(answer))
+  assert.equal(occurrences(textOf(markup()),'packages'),1,'最终回复接替流式正文')
+  assert.doesNotMatch(partialView,/tool_/,'工具协议尚未完整到达时也不能显示')
+}))
+
+test('生成失败显示具体原因并保留已收到正文和另行编辑的草稿',()=>withConversations(async ({first,asks,send,draft,markup})=>{
+  await send(first,'请计算月末库存')
+  await act(async()=>asks[0].emit({type:'text',text:'已汇总三个仓库'}))
+  await draft(first,'仍需核对冷库')
+  await act(async()=>asks[0].resolve({result:{Err:'连接超时，请稍后再试'},events:[]}))
+  const output=markup()
+  assert.equal(occurrences(textOf(output),'已汇总三个仓库'),1)
+  assert.match(textOf(output),/连接超时，请稍后再试/)
+  assert.match(output,/<textarea\b[^>]*>仍需核对冷库<\/textarea>/)
+}))

@@ -98,7 +98,7 @@
 .task-change-inline-comment svg{width:12px;height:12px;color:var(--blue)}
 .task-change-inline-comment p{flex:1;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .task-change-inline-comment small{flex:none}
-.task-change-line-editor textarea,.task-change-message textarea{
+.task-change-line-editor textarea{
   display:block;
   width:100%;
   margin:4px 0 6px;
@@ -113,10 +113,11 @@
 .task-change-history,.task-change-action-area{flex:1;min-height:0;overflow:auto;padding:8px 10px}
 .task-change-action-area>header,.task-change-comment-card>header,.task-change-commit-history article>header{display:flex;align-items:center;gap:8px}
 .task-change-action-area>header{justify-content:space-between}
-.task-change-action-area>form,.task-change-comment-version,.task-change-commit-history{display:grid;gap:6px}
-.task-change-action-area>form>.primary,.task-change-comment-card>button{justify-self:start}
+.task-change-comment-version,.task-change-commit-history{display:grid;gap:6px}
+.task-change-commit-history{align-content:start}
+.task-change-comment-card>button{justify-self:start}
 .task-change-action-area>.primary{margin-top:4px}
-.task-change-comment-version+.task-change-comment-version,.task-change-action-area form+.task-change-commit-history{margin-top:14px}
+.task-change-comment-version+.task-change-comment-version{margin-top:14px}
 .task-change-comment-card,.task-change-commit-history article{display:grid;gap:4px;padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:var(--panel)}
 .task-change-comment-card .task-change-comment-link{display:block;flex:1;min-width:0;padding:2px 0;text-align:left;overflow:hidden;text-overflow:ellipsis;color:var(--blue)}
 .task-change-comment-card .task-change-comment-link:disabled{color:var(--dim)}

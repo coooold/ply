@@ -1,15 +1,18 @@
-import {Check,CircleAlert,LoaderCircle,Square} from 'lucide-react'
-import {Fragment,useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react'
-import type {ChatContextReference,ChatStep,ChatTrace,SavedProject,SoloChat,Thread} from '../domain/workflow.ts'
+import {ArrowDown,Square} from 'lucide-react'
+import {useEffect,useLayoutEffect,useMemo,useRef,useState,useSyncExternalStore,type Ref} from 'react'
+import {blocked,targets} from '../domain/taskRuns.ts'
+import {visibleChatMessage,type ChatMessage,type Thread} from '../domain/workflow.ts'
 import {Attachments} from './ChatAttachments'
 import {ChatMarkdown} from './ChatMarkdown'
-import {elapsed,References,Usage,useRun} from './ChatInsights'
-import {chatStepDetail,chatStepTitle,type ChatRun} from './ChatRun'
+import {chatStepTitle,type ChatRun} from './ChatRun'
 import {useI18n} from '../i18n/index.ts'
 import {useApp} from './context'
-import {qualityTurnText} from '../domain/automation.ts'
 import {testReceiptText} from '../domain/testReports.ts'
 import './chat-log.css'
+
+function useRun(run:ChatRun){
+  useSyncExternalStore(run.subscribe,run.snapshot,run.snapshot)
+}
 
 export function StopButton({run}:{run:ChatRun}){
   const {notify}=useApp()
@@ -17,151 +20,150 @@ export function StopButton({run}:{run:ChatRun}){
   useRun(run)
   const label=t(run.stopping?'chat.stopping':'chat.stopGeneration')
   return <button className="send stop-generation" type="button" aria-label={label} title={label}
-    disabled={run.stopping} onClick={()=>void run.stop().catch(error=>notify(String(error)))}>
+    disabled={run.stopping||!!run.question.trace} onClick={()=>void run.stop().catch(error=>notify(String(error)))}>
     <Square fill="currentColor" aria-hidden="true"/>
   </button>
 }
 
-function Step({step}:{step:ChatStep}){
+function Elapsed({started}:{started:number}){
   const {t}=useI18n()
-  const Icon={done:Check,running:LoaderCircle,stopped:Square,failed:CircleAlert,unknown:CircleAlert}[step.status]
-  const detail=chatStepDetail(step,t)
-  return <li data-status={step.status}>
-    <Icon aria-hidden="true"/>
-    <div>{chatStepTitle(step,t)}{detail&&<code>{detail}</code>}</div>
-    <small>{t(`chat.step.${step.status}`)}{step.startedAt!==undefined&&<time>{'+'+elapsed(step.startedAt,t)}</time>}</small>
-  </li>
+  const seconds=()=>Math.floor((Date.now()-started)/1000)
+  const [elapsed,setElapsed]=useState(seconds)
+  useEffect(()=>{
+    const timer=setInterval(()=>setElapsed(seconds()),1000)
+    return ()=>clearInterval(timer)
+  },[started])
+  if(elapsed<10)return null
+  return <span aria-hidden="true">· {elapsed<60?t('chat.durationSeconds',{count:elapsed}):
+    t('chat.durationMinutes',{minutes:Math.floor(elapsed/60),seconds:elapsed%60})}</span>
 }
 
-function Timer({run}:{run:ChatRun}){
-  const {t}=useI18n()
-  const [now,tick]=useState(Date.now)
-  useEffect(()=>{
-    const timer=setInterval(()=>tick(Date.now()),1000)
-    return ()=>clearInterval(timer)
-  },[])
-  return <small aria-live="off">{elapsed(now-run.started,t)}</small>
-}
-function Activity({trace,run,references,onInspect,local}:{local?:boolean,references?:ChatContextReference[],onInspect:()=>void}&
-  ({trace:ChatTrace,run?:undefined}|{trace?:ChatTrace,run:ChatRun})){
+function Response({run}:{run:ChatRun}){
   const {t}=useI18n()
   useRun(run)
-  const steps=run?run.actions:trace.steps
-  const current=steps.filter(step=>step.status==='running').at(-1)
-  const failed=steps.filter(step=>step.status==='failed').length
-  const text=run?.text||trace?.partial
-  const rounds=run?.rounds??trace?.rounds??[]
-  const status=run?(run.stopping?t('chat.stopping'):current?chatStepTitle(current,t):t(text?'chat.replying':'chat.waitingReply')):
-    trace.outcome==='failed'?t('sidebar.state.runFailed'):trace.outcome==='stopped'?t('chat.step.stopped'):''
-  const summary=[status,steps.length?t('chat.actionCount',{count:steps.length}):'',failed?t('chat.failureCount',{count:failed}):''].filter(Boolean).join(' · ')
-  const expandable=steps.length>0||rounds.length>0||!!references?.length
-  function line(summary:ReactNode){
-    return <span className="activity-line">
-      <b title={local?t('chat.localProjectTest'):run?run.model:trace.model}>{local?t('chat.localTest'):run?run.agent:trace.agent}</b>
-      {run&&<LoaderCircle className="chat-spinner" aria-hidden="true"/>}
-      <span className="activity-summary" title={current?chatStepDetail(current,t):undefined}>{summary}</span>
-      {run?<Timer run={run}/>:<small>{elapsed(trace.duration,t)}</small>}
-    </span>
-  }
-  return <div className="chat-activity" data-outcome={trace?.outcome??'running'}>
-    {expandable?<details>
-      <summary onClick={onInspect}>{line(summary||t('chat.executionDetails'))}</summary>
-      <div className="chat-activity-detail">
-        {steps.length>0&&<ol className="chat-steps" aria-label={t('chat.actionLog')}>{steps.map(step=><Step key={step.id} step={step}/>)}</ol>}
-        {rounds.length>0&&<section aria-label={t('chat.executionUsage')}>
-          <small>{t('chat.roundCount',{count:rounds.length})}</small><Usage rounds={rounds}/>
-        </section>}
-        {!!references?.length&&<section aria-label={t('chat.executionReferences')}><References items={references}/></section>}
-      </div>
-    </details>:line(summary)}
-    {text&&<ChatMarkdown text={text}/>}
+  const action=run.actions.filter(step=>step.status==='running').at(-1)
+  const status=run.stopping?t('chat.stopping'):action?chatStepTitle(action,t):t(run.text?'chat.generating':'chat.waitingReply')
+  return <div className="chat-reply">
+    {run.text&&<ChatMarkdown text={run.text}/>}
+    <div className="chat-status chat-status-live">
+      <span role="status">{status}</span>
+      <Elapsed started={run.started}/>
+    </div>
   </div>
 }
 
-function SuggestedProject({chat,project}:{chat:SoloChat,project:SavedProject}){
+function Question({question,focus,hidden,queued,run,interrupted}:{
+  question:Pick<ChatMessage,'text'|'attachments'|'trace'>
+  focus?:Ref<HTMLDivElement>,hidden?:boolean,queued?:string,run?:ChatRun,interrupted?:boolean
+}){
   const {t}=useI18n()
-  const {w,projects}=useApp()
-  const saved=w.projects?.find(p=>!p.folder&&p.root===project.root)
-  const linked=chat.projects?.some(p=>p.root===project.root)
-  const available=saved&&projects.some(p=>p.root===saved.root)
-  const name=saved?.name??project.name
-  return <div className="row suggested-project">
-    <span title={project.root}><b>{name}</b><small>{project.root}</small></span>
-    {linked?<small className="green">{t('chat.projectLinked')}</small>:!available&&<small>{t('chat.projectUnavailable')}</small>}
-  </div>
+  const {text,attachments,trace}=question
+  return <>
+    {!hidden&&<div className="chat-question" tabIndex={-1} ref={focus}>
+      <div className="chat-question-content">
+        {text&&<p className="bubble">{text}</p>}
+        <Attachments items={attachments}/>
+      </div>
+      {queued&&<div className="chat-status">{t('chat.queuedReason',{reason:queued})}</div>}
+    </div>}
+    {trace&&trace.outcome!=='done'?<div className="chat-reply">
+      {trace.partial&&<ChatMarkdown text={trace.partial}/>}
+      <div className="chat-status">{t(trace.outcome==='failed'?'chat.generationFailed':
+        interrupted?'chat.generationInterrupted':'chat.generationStopped')}</div>
+    </div>:!trace&&run&&<Response run={run}/>}
+  </>
 }
 
-type LogProps={channel:Thread,run?:ChatRun,node:boolean}
-export function ChatLog({channel,run,node}:LogProps){
+function scrollPosition(el:HTMLElement){
+  return {top:el.scrollTop,height:el.scrollHeight,viewport:el.clientHeight}
+}
+
+export function ChatLog({channel,run}:{channel:Thread,run?:ChatRun}){
   const {w,historyJump,setHistoryJump}=useApp()
   const {t}=useI18n()
-  const solo=w.chats[w.chat]
   const log=useRef<HTMLDivElement>(null),body=useRef<HTMLDivElement>(null)
-  const target=useRef<HTMLElement>(null)
+  const target=useRef<HTMLDivElement>(null)
   const jump=historyJump&&'channel' in historyJump&&historyJump.channel===channel?historyJump:undefined
   const following=useRef(true)
-  const lastTop=useRef(0)
-  const {messages}=channel
+  const [browsing,setBrowsing]=useState(false)
+  const lastScroll=useRef<ReturnType<typeof scrollPosition>>(null)
   const session=useMemo(()=>crypto.randomUUID(),[channel])
-  function latest(){
-    const el=log.current!
-    following.current=true
+
+  function follow(value:boolean){
+    following.current=value
+    setBrowsing(!value)
+  }
+  function scrollToBottom(el:HTMLDivElement){
     el.scrollTop=el.scrollHeight
-    lastTop.current=el.scrollTop
+    lastScroll.current=scrollPosition(el)
   }
   useLayoutEffect(()=>{
-    latest()
-    const observer=new ResizeObserver(()=>{if(following.current)latest();else scroll()})
+    const el=log.current!
+    follow(true)
+    scrollToBottom(el)
+    const observer=new ResizeObserver(()=>{
+      if(following.current)scrollToBottom(el)
+      else lastScroll.current=scrollPosition(el)
+    })
     observer.observe(body.current!)
-    observer.observe(log.current!)
+    observer.observe(el)
     return ()=>observer.disconnect()
   },[channel])
-  useLayoutEffect(()=>{if(run)latest()},[run])
   useLayoutEffect(()=>{
-    if(!jump||!target.current)return
-    following.current=false
-    target.current.focus({preventScroll:true})
-    target.current.scrollIntoView({block:'center'})
+    const el=log.current!,message=target.current
+    if(!jump||!message)return
+    follow(false)
+    message.focus({preventScroll:true})
+    const bounds=message.getBoundingClientRect()
+    el.scrollTop+=bounds.top-el.getBoundingClientRect().top-Math.max(0,(el.clientHeight-bounds.height)/2)
+    lastScroll.current=scrollPosition(el)
     setHistoryJump()
   },[jump,setHistoryJump])
   function scroll(){
-    const el=log.current!
-    // A queued scroll event may run after the next chunk has already made the log taller.
-    if(following.current&&el.scrollTop===lastTop.current)return
-    lastTop.current=el.scrollTop
-    following.current=el.scrollHeight-el.scrollTop-el.clientHeight<32
+    const previous=lastScroll.current
+    const current=lastScroll.current=scrollPosition(log.current!)
+    if(!previous||current.top===previous.top)return
+    const atBottom=current.height-current.top-current.viewport<=2
+    const resized=current.height!==previous.height||current.viewport!==previous.viewport
+    // Anchoring or clamping during a resize must not resume following.
+    if(following.current){
+      if(current.top<previous.top&&!atBottom)follow(false)
+    }else if(atBottom&&!resized)follow(true)
   }
-  const inspect=()=>{following.current=false}
-  return <div className="transcript">
-    <div className="chat-scroll" ref={log} onScroll={scroll}>
-      <div key={session} className="messages" ref={body} role="log" aria-label={t('chat.history')}>
-        {node&&!messages.length&&<p className="dim">{t('chat.nodeHint')}</p>}
-        {messages.map((message,i)=>{
-          const {from,text,trace}=message
-          const live=run?.question===message?run:undefined
-          const execution=live?{run:live}:trace?{trace}:undefined
-          if(from==='我')return <Fragment key={i}>
-            <section className="chat-question" tabIndex={-1} ref={jump?.message===i?element=>{target.current=element}:undefined}>
-              <div className="chat-question-content">
-                {text&&<p className="bubble">{message.quality?qualityTurnText(message.quality,t):text}</p>}
-                <Attachments items={message.attachments}/>
-              </div>
-            </section>
-            {execution&&<Activity local={message.quality==='测试'||message.quality==='验收'}
-              {...execution} references={message.context} onInspect={inspect}/>}
-          </Fragment>
-          const previous=messages[i-1]
-          const system=from==='系统'
-          return <div key={i} className={system?'chat-system':'chat-reply'} tabIndex={-1} ref={jump?.message===i?element=>{target.current=element}:undefined}>
-            {system?<><small>{t('chat.system')}</small><p>{message.testReceipt?testReceiptText(message.testReceipt,t):text}</p></>:<>
-              {previous?.trace?.agent!==from&&(!run||run.question!==previous)&&<b>{from}</b>}
-              <ChatMarkdown text={text}/>
-              {solo===channel&&message.suggestedProjects?.map(project=>
-                <SuggestedProject key={project.root} chat={solo} project={project}/>)}
-            </>}
-          </div>
-        })}
-      </div>
+  function latest(){
+    const el=log.current!
+    el.focus({preventScroll:true})
+    follow(true)
+    scrollToBottom(el)
+  }
+
+  const queue=(channel.queue??[]).filter(turn=>!turn.automatic&&!turn.quality&&!turn.publishOnly&&!turn.resume&&turn.retryOf===undefined)
+  // The scheduler considers control turns first and preserves order within each group.
+  queue.sort((a,b)=>Number(!!b.control)-Number(!!a.control))
+  const queueTarget=queue.length?targets(w).find(item=>item.channel===channel):undefined
+  const blocker=queueTarget&&blocked(queueTarget,t)
+  const waitingSlot=t('chat.waitingSlot')
+  const rows=channel.messages.map((message,index)=>{
+    const {from,text}=message
+    const focus=jump?.message===index?target:undefined
+    const key=message.turnId?'turn:'+message.turnId:index
+    if(from==='我')return <Question key={key} question={message} focus={focus} hidden={!visibleChatMessage(message)}
+      run={run?.question===message?run:undefined} interrupted={channel.hold==='中断'&&channel.interrupted?.index===index}/>
+    return <div key={key} className={from==='系统'?'chat-system':'chat-reply'} tabIndex={-1} ref={focus}>
+      {from==='系统'?<p>{message.testReceipt?testReceiptText(message.testReceipt,t):text}</p>:<ChatMarkdown text={text}/>}
     </div>
+  })
+  for(const turn of queue){
+    const reason=(!turn.control&&blocker)||(channel.active||run?t('chat.afterCurrentTurn'):waitingSlot)
+    rows.push(<Question key={'turn:'+turn.id} question={turn} queued={reason}/>)
+  }
+  const latestLabel=t('chat.latestMessages')
+  return <div className="transcript">
+    <div className="chat-scroll" data-following={!browsing} ref={log} tabIndex={-1} onScroll={scroll}>
+      <div key={session} className="messages" ref={body} role="log" aria-label={t('chat.history')}>{rows}</div>
+    </div>
+    {browsing&&<button type="button" className="chat-latest" aria-label={latestLabel} title={latestLabel} onClick={latest}>
+      <ArrowDown aria-hidden="true"/>
+    </button>}
   </div>
 }

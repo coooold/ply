@@ -12,24 +12,38 @@ Codex 和 Claude 的节点会话共用 [requestFlow.ts](../../src/domain/request
 
 默认流程见 `defaultFlow`。创建流程会复制定义并检查节点 ID。旧版默认流程由 `upgradePlanningDefinition` 补齐计划排序工具。选中历史节点时，`selectedNode` 指向历史会话，`flow.current` 仍指向实际待推进的节点。
 
+默认流程先在产品会话排入需求正文，再由调度器按已提交成果依次启动技术方案和开发计划。设计节点各自写入方案，随后节点读取已提交的上游文档及版本。每个节点保留独立的 `Thread`。 [节点调度](../../src/domain/autoDelivery.ts) · [需求创建](../../src/domain/requirements.ts)
+
 ## 工具调用
 
 下面的回复在当前节点完成时提交交接摘要。
 
 ```json
 {
-  "message": "已核对产品范围。",
-  "calls": [
-    {"name": "advance_node", "arguments": {"summary": "按地区筛选订单，导出内容与列表筛选结果一致。"}}
+  "role": "assistant",
+  "content": "已核对产品范围。",
+  "tool_calls": [
+    {
+      "id": "call_1",
+      "type": "function",
+      "function": {
+        "name": "advance_node",
+        "arguments": "{\"summary\":\"按地区筛选订单，导出内容与列表筛选结果一致。\"}"
+      }
+    }
   ]
 }
 ```
 
-通用工具 `get_workflow` 和 `read_task` 的结果通过下一轮请求的 `outputs` 返回给 Agent。`advance_node` 放在调用列表末尾，按定义顺序移交成果。专用工具按节点声明加载，实现在 [flowDeliverables.ts](../../src/domain/flowDeliverables.ts)。
+桌面端通过 CLI 传递标准函数调用消息。需要继续处理时，`messages` 保留原始 `assistant` 调用，每条 `tool` 结果用 `tool_call_id` 对应调用 ID。`advance_node` 放在调用列表末尾，按定义顺序移交成果。专用工具按节点声明加载，实现在 [flowDeliverables.ts](../../src/domain/flowDeliverables.ts)。
+
+独立会话、节点和任务轮次均按上下文向 Agent 提供会话工具。节点可通过 `set_request_paused` 暂停或恢复需求。关联主项目后，三个规划会话接到交付委托时均可在 `advance_node` 设置 `deliver`，提交计划后才开始安排开发。计划已提交时可调用 `queue_development`。 [会话工具](../../src/ui/conversationTools.ts)
 
 设计节点用 `write_plan` 写入方案。开发计划节点通过 `workflow.plan.tasks` 获取当前任务树，用 `create_tasks` 批量创建任务，用 `parentId` 指定上级，用 `deps` 指定执行依赖。`arrange_tasks` 接收 `moves` 数组，每项包含 `taskId`、`targetId` 和 `position`，支持 `before`、`after`、`inside`。扩展时为工具提供名称、说明、JSON Schema 和执行函数，在节点的 `tools` 中引用名称即可复用现有侧栏与会话。
 
-`create_tasks` 的每项可附带 `description` 字符串和 `acceptanceCriteria` 字符串数组，交给开发与独立审查会话。旧任务仍可省略这两项。使用 `read_task` 读取任务版本、范围、验收条件、变更路径与项目根目录、运行记录和当前版本的 `verification`。任务会话操作条展示同一份任务范围和验收条件。
+`create_tasks` 的每项可附带 `description` 字符串和 `acceptanceCriteria` 字符串数组，交给开发与独立审查会话。旧任务仍可省略这两项。使用 `read_task` 读取任务版本、范围、验收条件、变更路径与项目根目录、运行记录和当前版本的 `verification`。
+
+归档会话调用 `advance_node` 时先校验节点和任务，发布最终交接文件，再读取各关联仓库的完整 Git 状态。独立分支开启自动交付和自动合并时，归档会提交本需求的已知交付路径、方案和交接文件。原会话列出仍待提交的仓库和文件，提交后可在原节点重试。归档摘要和各仓库的交付提交标识保存到工作区，合并使用归档记录的提交。已归档需求读取磁盘上的交接快照，重新打开需求后恢复交接刷新。 [归档提交](../../src/application/commitDelivery.ts)
 
 ## 验证
 

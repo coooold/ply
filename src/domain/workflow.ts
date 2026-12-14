@@ -5,14 +5,15 @@ import type {FileChange} from '../platform/taskChanges.ts'
 import type {AutoTestResult} from '../platform/autoTests.ts'
 import {testReportOutput,type TestReportReceipt} from './testReports.ts'
 import type {PlanningEvent} from './planning.ts'
-import {createFlow,type FlowDefinition,type RequestFlow} from './flowDefinition.ts'
+import {archived,createFlow,type FlowDefinition,type RequestFlow} from './flowDefinition.ts'
 import {defaultCodexModel,type Agent,type AgentOptions} from './agents.ts'
-import {planFiles} from './planFiles.ts'
+import {incompletePlan,planFiles} from './planFiles.ts'
 import {revealPlanTask} from './planTree.ts'
 import {basePack,type Locale,type MessageKey} from '../i18n/registry.ts'
+import {DEFAULT_EDITOR_THEME,type EditorTheme} from './editorThemes.ts'
 export type {Agent} from './agents.ts'
+export type {EditorTheme} from './editorThemes.ts'
 export type Mode = 'local'
-export type EditorTheme = 'dark' | 'light'
 export type Settings = {
   workspace:string, locale:Locale, compact:boolean, stage:boolean, planner:Agent, plannerModel:string,
   chat:Agent, font:number, tabs:number, wrap:boolean,
@@ -22,7 +23,7 @@ export const defaultWorkspaceName='本地工作区'
 export const defaults=():Settings=>({
   workspace:defaultWorkspaceName,locale:basePack.locale,compact:false,stage:true,
   planner:'Codex',plannerModel:defaultCodexModel,chat:'Codex',
-  font:13,tabs:4,wrap:false,numbers:true,editorTheme:'dark',send:'enter',text:14
+  font:13,tabs:4,wrap:false,numbers:true,editorTheme:DEFAULT_EDITOR_THEME,send:'enter',text:14
 })
 export type Phase = '设计' | '开发' | '审查' | '测试' | '验收' | '已验收'
 export type DocumentPath = {name:string,root?:string,path:string}
@@ -38,15 +39,15 @@ export type ChatRound = {startedAt:number,finishedAt?:number,outcome?:'done'|'fa
 export type ChatTrace = {agent:Agent,model?:string,steps:ChatStep[],rounds?:ChatRound[],startedAt?:number,duration:number,outcome:'done'|'failed'|'stopped',partial?:string}
 export type ChatContextReference = {kind:'方案'|'上游成果'|'项目知识'|'接口约定',label:string,path?:string,version?:number}
 export type TaskDecision={rev:number,phase:Phase}&(
-  {action:'pass_review'|'accept'|'reject'}|{action:'record_test',evidence:string}
+  {action:'pass_review'|'pass_review_and_commit'|'reject'}|{action:'accept'}|{action:'record_test',evidence:string}
 )
 export type QueuedTurn = {
   control?:boolean
+  preserveDraft?:true
   editConfirmationId?:string
   acceptanceVersion?:number
   taskDecision?:TaskDecision
   publishOnly?:boolean
-  deferredNode?:{snapshot:string,answer:string}|null // null denotes a deferred run without a saved answer
   id:string, at:number, text:string, options:AgentOptions, attachments?:ChatAttachment[],
   retryOf?:number, automatic?:boolean, execute?:boolean, resume?:boolean, quality?:QualityStep
 }
@@ -54,7 +55,10 @@ export type Checkpoint = {turn:QueuedTurn,index:number,started:number,scope:stri
 export type TaskChange=FileChange & {base:string,baseVersion?:string,commit?:string}
 export type TaskChangeComment={id:string,version:number,root:string,path:string,side:'old'|'new',line:number,code:string,text:string,sentAt?:string,resolved?:boolean}
 export type TaskChangeCommit={root:string,hash:string,paths:string[],message:string,at:string}
-export type ChatMessage = {planning?:boolean,quality?:QualityStep['kind'],testReceipt?:TestReportReceipt,attachments?:ChatAttachment[],context?:ChatContextReference[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number,suggestedProjects?:SavedProject[]}
+type ManualAcceptance={rev:number,source:'user',at:string}
+export type ChatMessage = {turnId?:string,automatic?:boolean,planning?:boolean,quality?:QualityStep['kind'],testReceipt?:TestReportReceipt,attachments?:ChatAttachment[],context?:ChatContextReference[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number,suggestedProjects?:SavedProject[]}
+export const visibleChatMessage=(message:ChatMessage)=>
+  !message.automatic&&!message.quality&&(message.from!=='我'||message.retryOf===undefined)
 export type Thread = {
   deliveryScheduled?:boolean
   awaitingReply?:string, queue?:QueuedTurn[], active?:Checkpoint, interrupted?:Checkpoint, hold?:'失败'|'中断'|'已停止',
@@ -66,10 +70,10 @@ export type TaskReason=string|{key:QualityReasonKey,params?:MessageParams,detail
 export type Task = {
   qualityLog?:QualityRecord[]
   changeCheckpoints?:import('./checkpoints.ts').TaskCheckpoint[]
-  changes?:TaskChange[],changesError?:string,changeComments?:TaskChangeComment[],changeCommits?:TaskChangeCommit[]
+  changes?:TaskChange[],changeComments?:TaskChangeComment[],changeCommits?:TaskChangeCommit[]
   scopedProject?:boolean, result?:string
   root?:string, copyFrom?:string, planningEvents?:PlanningEvent[]
-  run?:TestRun, legacyManualAcceptance?:number
+  run?:TestRun, legacyManualAcceptance?:number, manualAcceptance?:ManualAcceptance
   parentId?:number
   description?:string, acceptanceCriteria?:string[]
   id:number, name:string, project:string, deps:number[], kind:'设计'|'开发'|'测试',
@@ -105,17 +109,17 @@ export type Request = {
   flow?:RequestFlow
   activeNode?:string
   gitFlow?:GitFlow
+  deliveryHeads?:Record<string,string>
   documents?:WorkspaceDocument[]
   primaryRoot?:string
   projects?:string[]
   projectRoots?:(string|null)[]
   brief?:string
-  needsPlan?:boolean
+  briefContent?:string
   collapsedBranches?:string[]
   fileCollapsed?:string[]
   title:string, tasks:Task[], selected:number, paused:boolean, folded:boolean,
   lastTaskId?:number, planOrder?:number[]
-  planError?:string, planSupplement?:string
   collapsed:string[], talk:Pick<Thread,'agent'|'model'>
 }
 export type SavedProject = {name:string,root:string,folder?:boolean}
@@ -165,7 +169,7 @@ export function request(title:string,project:string,settings=defaults(),goal='',
   return r
 }
 export function incomplete(t:Task,content=t.files.map(f=>f.text)){
-  return t.kind==='设计'&&content.some(s=>!s.trim()||/^\s*待补充\s*$/m.test(s)||/^## .+\n\s*(?:## |$)/m.test(s))
+  return t.kind==='设计'&&content.some(incompletePlan)
 }
 export const checks=(t:Task)=>t.acceptanceCriteria??t.checks??['文件内容完整','符合需求预期','回归验证通过']
 export function get(r:Request,id:number){
@@ -173,7 +177,12 @@ export function get(r:Request,id:number){
   if(!t)throw new LocalizedError('chat.flow.missingTask',{id:String(id)})
   return t
 }
-export const done=(t:Task)=>t.phase==='已验收'&&t.accepted===t.rev&&t.review===t.rev&&t.test===t.rev
+export function manualAcceptance(t:Pick<Task,'phase'|'accepted'|'rev'|'manualAcceptance'>){
+  const receipt=t.manualAcceptance
+  return t.phase==='已验收'&&t.accepted===t.rev&&receipt?.rev===t.rev&&receipt.source==='user'?receipt:undefined
+}
+export const done=(t:Task)=>t.phase==='已验收'&&t.accepted===t.rev&&
+  (!!manualAcceptance(t)||(t.review===t.rev&&t.test===t.rev))
 export const waiting=(r:Request,t:Task)=>t.deps.map(id=>get(r,id)).filter(p=>!done(p)||p.talk?.active||p.talk?.queue?.length||p.talk?.hold||p.talk?.pending||p.draft)
 export const label=(t:Task)=>'T'+t.id+' '+t.name
 export function state(r:Request,t:Task){
@@ -214,7 +223,7 @@ export const changed=(t:Task)=>!!t.draft&&t.files.some((f,i)=>f.text!==t.draft![
 function invalidateVersion(t:Task){
   t.rev++; delete t.talk.pending;delete t.result
   if(t.talk.queue?.some(q=>q.quality))t.talk.queue=t.talk.queue.filter(q=>!q.quality)
-  delete t.review;delete t.test;delete t.accepted;delete t.evidence;delete t.reason
+  delete t.review;delete t.test;delete t.accepted;delete t.manualAcceptance;delete t.evidence;delete t.reason
   t.phase=t.kind==='测试'?'审查':t.kind
   t.view=t.files.length?0:'diff'
 }
@@ -226,9 +235,11 @@ export function checkInvalidation(r:Request,t:Task){
 }
 function reopenDelivery(r:Request){
   const flow=r.flow
-  if(!r.autoDeliver||!flow||!flow.results.plan)return
+  if(!flow||(!archived(flow)&&(!r.autoDeliver||!flow.results.plan)))return
   if(flow.current!=='review'&&flow.current!=='archive'&&flow.current!==null)return
-  flow.current='review'
+  flow.current=flow.definition.nodes.some(node=>node.id==='review')?'review':'archive'
+  delete r.deliveryHeads
+  if(r.gitFlow)delete r.gitFlow.deliveryHeads
   for(const id of ['review','archive']){
     delete flow.results[id]
     const channel=flow.sessions[id]
@@ -288,6 +299,18 @@ export const hasAcceptanceEvidence=(t:Task)=>t.review===t.rev&&t.test===t.rev&&!
 export function checkAcceptanceEvidence(t:Task){
   if(!hasAcceptanceEvidence(t))throw new LocalizedError('chat.tool.reviewAndRetest')
 }
+export const canAcceptManually=(phase:Phase)=>phase==='审查'||phase==='测试'||phase==='验收'
+function finishAcceptance(t:Task){
+  t.accepted=t.rev;t.phase='已验收';t.view=0
+}
+export function acceptManually(r:Request,t:Task,decision:TaskDecision){
+  if(decision.action!=='accept'||decision.rev!==t.rev||decision.phase!==t.phase||!canAcceptManually(t.phase))
+    throw new LocalizedError('chat.tool.stageVersion')
+  if(r.paused||t.talk.hold||!['可执行','待验收'].includes(state(r,t)))
+    throw new LocalizedError('chat.tool.resolveBlockers')
+  t.manualAcceptance={rev:t.rev,source:'user',at:new Date().toISOString()}
+  finishAcceptance(t)
+}
 function passTest(t:Task,evidence:string){
   t.test=t.rev;t.evidence=evidence;t.phase='验收';t.view='test'
 }
@@ -314,7 +337,7 @@ export function advance(r:Request,t:Task,evidence=''){
       passTest(t,evidence.trim());break
     case '验收':
       checkAcceptanceEvidence(t)
-      t.accepted=t.rev;t.phase='已验收';t.view=0;break
+      finishAcceptance(t);break
     default:throw new LocalizedError('chat.tool.alreadyAccepted')
   }
 }

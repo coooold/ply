@@ -66,7 +66,7 @@
   padding: 0 3px;
 }
 
-.markdown-editor[data-editor-theme='light'] .markdown-toolbar select {
+.markdown-editor[data-editor-theme] .markdown-toolbar select {
   background: var(--bg);
   border-color: var(--md-control-line);
 }

@@ -50,11 +50,11 @@
   width:min(1120px,calc(100vw - 48px));max-height:calc(100vh - 48px);
   padding:0;overflow:hidden;
 }
-.markdown-editor[data-editor-theme='light'] .ply-mermaid-viewer{
+.markdown-editor[data-editor-theme] .ply-mermaid-viewer{
   background:var(--panel);color:var(--md-text);border-color:var(--line);
 }
 /* The SVG uses Mermaid's dark palette, including when moved into the viewer. */
-.markdown-editor[data-editor-theme='light'] .ply-mermaid-preview>svg{background:#222429}
+.markdown-editor:is([data-editor-theme='light'],[data-editor-theme='warm-light']) .ply-mermaid-preview>svg{background:#222429}
 .ply-mermaid-viewer .ply-mermaid-preview{background:var(--panel);max-height:calc(100vh - 82px)}
 .ply-mermaid-viewer .ply-mermaid-preview:focus{outline:none}
 .ply-mermaid-viewer .ply-mermaid-preview>svg{width:var(--ply-diagram-width);max-width:none!important}

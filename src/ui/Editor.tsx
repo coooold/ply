@@ -262,6 +262,7 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
         return
       }
       let saved=true
+      let captureError:string|undefined
       if(plan){
         await savePlanDraft(r,plan.task!,plan.source,tab,text,edit)
       }else{
@@ -273,16 +274,18 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
           setLoaded({tab,source:{...source,text}})
           if(owner){
             try{current=(await snapshot(tab.root)).filter(file=>file.path===tab.path)}
-            catch(error){edit(()=>{owner.changesError=String(error)})}
+            catch(error){captureError=tr('chat.quality.captureFailed',{error:String(error)})}
           }
         }else if(!doc||doc.source.text!==source.text){
           throw Error('工作区文件已更新，已保留当前草稿。')
         }
         saved=edit(()=>{
-          if(tab.root&&owner&&current){
-            const previous:FileChange={root:tab.root,path:tab.path,before:source.base,after:source.text,
-              head:source.head??'',status:current[0]?.status==='added'?'added':'modified'}
-            attributeChanges(r,owner,[previous],current)
+          if(tab.root&&owner){
+            if(current){
+              const previous:FileChange={root:tab.root,path:tab.path,before:source.base,after:source.text,
+                head:source.head??'',status:current[0]?.status==='added'?'added':'modified'}
+              attributeChanges(r,owner,[previous],current)
+            }else invalidate(r,owner)
           }
           if(!tab.root&&doc){
             if(doc.task)invalidate(r,doc.task)
@@ -293,7 +296,7 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
         })
       }
       if(saved){
-        notify('已保存 '+displayPath)
+        notify(['已保存 '+displayPath,captureError].filter(Boolean).join(' · '))
         if(tab.root)void loadProject(tab.root,true).catch(e=>notify('已保存，刷新项目失败 · '+String(e)))
       }
     })

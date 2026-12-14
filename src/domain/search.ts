@@ -1,10 +1,11 @@
 import type {Pick,Project} from '../platform/projects'
 import {explorerPath,requestFiles,sessionProjects} from './explorer.ts'
-import {label,type DocumentPath,type Workspace} from './workflow.ts'
+import {label,visibleChatMessage,type DocumentPath,type Workspace} from './workflow.ts'
 import {matchSearch,parseLocation} from './searchMatch.ts'
 import {byScore,ContentIndex,inScope,projectKey} from './searchContent.ts'
 import {requestPlanPath} from './planFiles.ts'
 import {nodeReached} from './flowDefinition.ts'
+import {EDITOR_THEMES} from './editorThemes.ts'
 
 export const categories=['全部','类与类型','文件','符号','文本','需求与会话','操作'] as const
 export type Category=typeof categories[number]
@@ -69,7 +70,8 @@ const views=[
   ['设置','settings','常规 preferences settings'],
   ['主工作目录','settings','存储位置'],
   ['Agent 与调度设置','schedule','最大并发数 默认模型 Codex Claude'],
-  ['编辑器设置','codePrefs','编辑器主题 深色 浅色 字号 行号 自动换行 制表符 缩进 editor theme'],
+  ['编辑器设置','codePrefs','字号 行号 自动换行 制表符 缩进 editor preferences'],
+  ['编辑器主题','codePrefs',`${EDITOR_THEMES.map(theme=>theme.label).join(' ')} editor theme`],
   ['对话设置','chatPrefs','发送方式 消息字号'],
   ['Skill 管理 · 全局设置','skillPrefs','技能'],
   ['MCP 管理 · 全局设置','mcpPrefs','服务'],
@@ -109,19 +111,19 @@ export function searchNames(w:Workspace,files:SearchFile[],options:SearchQuery){
         const title=label(t)+' · '+r.title
         add({kind:'任务',title,id:t.id,index},t.project)
         if(!historyPattern)return
-        t.talk.messages.forEach((entry,message)=>history(entry.text,{kind:'历史消息',index,id:t.id,message,detail:title+' · '+entry.from}))
+        t.talk.messages.forEach((entry,message)=>visibleChatMessage(entry)&&history(entry.text,{kind:'历史消息',index,id:t.id,message,detail:title+' · '+entry.from}))
         t.changeComments?.forEach(entry=>history(entry.text,{kind:'审查评论',index,id:t.id,comment:entry.id,
           detail:title+' · v'+entry.version+' · '+entry.path+':'+entry.line}))
       })
       if(historyPattern&&r.flow)for(const node of r.flow.definition.nodes){
         if(!nodeReached(r.flow,node.id))continue
-        r.flow.sessions[node.id]?.messages.forEach((entry,message)=>history(entry.text,{kind:'历史消息',index,
+        r.flow.sessions[node.id]?.messages.forEach((entry,message)=>visibleChatMessage(entry)&&history(entry.text,{kind:'历史消息',index,
           node:node.id,message,detail:node.title+' · '+r.title+' · '+entry.from}))
       }
     })
     w.chats.forEach((c,chat)=>{
       add({kind:'会话',title:c.title,chat})
-      if(historyPattern)c.messages.forEach((entry,message)=>history(entry.text,{kind:'历史消息',chat,message,detail:c.title+' · '+entry.from}))
+      if(historyPattern)c.messages.forEach((entry,message)=>visibleChatMessage(entry)&&history(entry.text,{kind:'历史消息',chat,message,detail:c.title+' · '+entry.from}))
     })
   }
   if((all&&(!scope||slash))||category==='操作'){

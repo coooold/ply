@@ -17,18 +17,18 @@ function acceptedTask(r,name,before,after){
   return task
 }
 
-test('自动交付拒绝任务前未归属的编辑、外部改动、不同 HEAD 与未匹配的方案',()=>{
+test('归档自动提交按交付路径选择当前改动，保留未关联的路径',()=>{
   const r=request('合计','calc')
   r.primaryRoot=root
   const original=change('base','existing','100644:base','100644:prior:prior')
   const current=change('base','task after existing','100644:base','100644:now:now')
   const t=acceptedTask(r,'接口',[original],[current])
-  assert.throws(()=>deliverySelection(r,root,branch,head,[current]),/与已验收版本不一致/)
-  assert.throws(()=>deliverySelection(r,root,branch,head,[]),/已不在工作区/)
+  assert.deepEqual(deliverySelection(r,root,branch,head,[current]),[current])
+  assert.deepEqual(deliverySelection(r,root,branch,head,[]),[])
   assert.throws(()=>deliverySelection(r,root,branch,'other',[current]),/分支或版本已变化/)
   const unrelated=change('','user edit','','100644:unrelated:unrelated','mine.txt')
-  assert.throws(()=>deliverySelection(r,root,branch,head,[unrelated]),/mine.txt 不属于/)
   const {path}=requestPlanReferences(r)[0]
-  assert.throws(()=>deliverySelection(r,root,branch,head,[{...unrelated,path}]),/不属于/)
+  const plan={...unrelated,path}
+  assert.deepEqual(deliverySelection(r,root,branch,head,[unrelated,plan]),[plan])
   assert.equal(t.changes[0].commit,undefined)
 })

@@ -21,6 +21,7 @@ import {shell} from '@codemirror/legacy-modes/mode/shell'
 import {toml} from '@codemirror/legacy-modes/mode/toml'
 import {yaml} from '@codemirror/legacy-modes/mode/yaml'
 import {tags} from '@lezer/highlight'
+import {DEFAULT_EDITOR_THEME,EDITOR_THEMES,type EditorTheme} from '../domain/editorThemes.ts'
 import type {Settings} from '../domain/workflow.ts'
 import {preserveLineEndings,sourceText} from './editorLineEndings'
 import {useChatAttachments} from './useChatAttachments'
@@ -77,12 +78,16 @@ const highlighting=syntaxHighlighting(HighlightStyle.define([
   {tag:tags.function(tags.variableName),color:'var(--code-token-function,#accbff)'},
   {tag:tags.strong,fontWeight:'bold'},
   {tag:tags.emphasis,fontStyle:'italic'},
-  {tag:[tags.link,tags.url],textDecoration:'underline'}
+  {tag:[tags.link,tags.url],color:'var(--code-editor-accent,#96baff)',textDecoration:'underline'},
+  {tag:tags.monospace,color:'var(--code-token-string,#8cd9ad)'}
 ]))
 const editorAppearances={
-  dark:[EditorView.theme({}, {dark:true}),highlighting],
-  light:[EditorView.theme({}),highlighting]
-} satisfies Record<Settings['editorTheme'],Extension>
+  dark:EditorView.theme({}, {dark:true}),
+  light:EditorView.theme({})
+}
+function editorAppearance(theme:EditorTheme=DEFAULT_EDITOR_THEME):Extension{
+  return EDITOR_THEMES.find(option=>option.id===theme)?.dark?editorAppearances.dark:editorAppearances.light
+}
 const phrases=EditorState.phrases.of({
   Find:'查找',Replace:'替换',next:'下一处',previous:'上一处',all:'选择全部',
   'match case':'区分大小写',regexp:'正则', 'by word':'全字匹配',
@@ -129,7 +134,7 @@ export function CodeEditor(input:Props){
   const context=useRef({channel,add,documentPath})
   const options=useRef(new Compartment())
   const theme=useRef(new Compartment())
-  const editorTheme=settings.editorTheme??'dark'
+  const editorTheme=settings.editorTheme??DEFAULT_EDITOR_THEME
   useLayoutEffect(()=>{current.current=input;context.current={channel,add,documentPath}})
   useLayoutEffect(()=>{
     const props=current.current
@@ -151,7 +156,7 @@ export function CodeEditor(input:Props){
     let applied=props.text
     const config=(source:string,selection?:EditorState['selection'])=>EditorState.create({doc:source,selection,extensions:[
       preserveLineEndings(source),options.current.of(configure(current.current)),language(path),tools.extension,
-      theme.current.of(editorAppearances[current.current.settings.editorTheme??'dark']),
+      highlighting,theme.current.of(editorAppearance(current.current.settings.editorTheme)),
       // Returning from a modal can put the browser caret at the start of the
       // contenteditable. Restore CodeMirror's selection before the next input.
       EditorView.domEventHandlers({focus(_event,view){
@@ -214,7 +219,7 @@ export function CodeEditor(input:Props){
   },[settings.tabs,settings.wrap,settings.numbers])
   useLayoutEffect(()=>{
     const view=editor.current?.view
-    const appearance=editorAppearances[editorTheme]
+    const appearance=editorAppearance(editorTheme)
     if(view&&theme.current.get(view.state)!==appearance){
       view.dispatch({effects:theme.current.reconfigure(appearance)})
     }

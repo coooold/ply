@@ -23,7 +23,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 public static class Ply2NativeDialog {
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int command);
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out int value, int size);
     public static string Frame(IntPtr h) {
@@ -107,8 +106,10 @@ test('Ply2 real Node runner loads the updated value', () => {
     Invoke-Git @('init','-q','-b','main') | Out-Null
     Invoke-Git @('config','core.autocrlf','false')
     Invoke-Git @('config','core.hooksPath',(Join-Path $fixture.FullName 'empty-hooks'))
-    if ($AutoDelivery) {
+    if (!$ProjectsOnly) {
         [IO.File]::WriteAllText((Join-Path $repo.FullName 'package.json'), '{"private":true,"scripts":{"test":"node --test --test-reporter=tap"}}' + "`n")
+    }
+    if ($AutoDelivery) {
         Invoke-Git @('config','user.name','Ply2 test')
         Invoke-Git @('config','user.email','smoke@example.invalid')
         Invoke-Git @('config','commit.gpgsign','false')
@@ -221,45 +222,41 @@ function Assert-DisplayLanguage([string]$Label, [string]$Expected) {
     } | Out-Null
 }
 
-function Select-ComboBoundary([string]$Label, [ValidateSet('HOME','END')][string]$Key, [string]$Expected) {
-    # Chromium can change a closed HTML select with Home/End. SendKeys acts
-    # on the foreground window and can return before WebView commits the value.
-    # Keep the idempotent navigation and UIA readback in the same bounded step.
-    $shell = New-Object -ComObject WScript.Shell
-    $observations = [Collections.Generic.HashSet[string]]::new()
-    $dispatch = @{ Count = 0 }
-    Wait-For "$Label selected $Expected using $Key" {
-        $combo = Find-WebItem $Label ([System.Windows.Automation.ControlType]::ComboBox)
-        if (!$combo) { return }
-        $value = $combo.GetCurrentPattern($valuePattern).Current.Value
-        if ($value -ceq $Expected) {
-            Write-Host "$Label selected [$value] after $($dispatch.Count) key dispatch(es)"
-            return $true
+function Select-WebOption([string]$Label, [string]$Expected) {
+    $comboType = [System.Windows.Automation.ControlType]::ComboBox
+    $combo = Wait-For "$Label combo box" { Find-WebItem $Label $comboType }
+    if ($combo.GetCurrentPattern($valuePattern).Current.Value -ceq $Expected) { return }
+
+    $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
+    $expand = $combo.GetCurrentPattern($expandPattern)
+    if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+        $expand.Expand()
+    }
+    # Select the named option within this WebView control via UIA. Global
+    # keystrokes can miss the renderer even when UIA reports keyboard focus.
+    $selection = Wait-For "$Label option $Expected" {
+        $current = Find-WebItem $Label $comboType
+        if (!$current) { return }
+        foreach ($item in $current.FindAll($descendants, $condition)) {
+            if ($item.Current.Name -cne $Expected -or !$item.Current.IsEnabled) { continue }
+            $pattern = $null
+            if ($item.TryGetCurrentPattern($selectionPattern, [ref]$pattern)) { return $pattern }
         }
-        $window = Get-AppWindow
-        if (!$window) { return }
-        $handle = [IntPtr]$window.Current.NativeWindowHandle
-        $foreground = [Ply2NativeDialog]::GetForegroundWindow()
-        $focused = $combo.Current.HasKeyboardFocus
-        $expanded = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState
-        $offscreen = $window.Current.IsOffscreen
-        $observation = "$Label value=[$value], offscreen=[$offscreen], foreground=[$($foreground -eq $handle)], focused=[$focused], state=[$expanded]"
-        if ($observations.Add($observation)) { Write-Host $observation }
-        if ($offscreen) { $null = [Ply2NativeDialog]::ShowWindowAsync($handle,4); return }
-        if ($foreground -ne $handle) { $null = $shell.AppActivate($app.Id); return }
-        if (!$focused) { $combo.SetFocus(); return }
-        if ($expanded -ne [System.Windows.Automation.ExpandCollapseState]::Collapsed) { return }
-        if ([Ply2NativeDialog]::GetForegroundWindow() -ne $handle -or !$combo.Current.HasKeyboardFocus) { return }
-        $dispatch.Count++
-        Write-Host "$Label dispatch $($dispatch.Count): $Key with selected value [$value]"
-        $shell.SendKeys("{$Key}", $true)
-    } | Out-Null
+    }
+    $selection.Select()
+    $selected = Wait-For "$Label selected $Expected" {
+        $current = Find-WebItem $Label $comboType
+        if ($current -and $current.GetCurrentPattern($valuePattern).Current.Value -ceq $Expected) { $current }
+    }
+    $expand = $selected.GetCurrentPattern($expandPattern)
+    if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) {
+        $expand.Collapse()
+    }
+    Write-Host "$Label selected [$Expected] through UI Automation"
 }
 
 function Select-DisplayLanguage([string]$Label, [ValidateSet('简体中文','English')][string]$Name) {
-    # The language registry lists Simplified Chinese first and English last.
-    $key = if ($Name -ceq '简体中文') { 'HOME' } else { 'END' }
-    Select-ComboBoundary $Label $key $Name
+    Select-WebOption $Label $Name
     Assert-DisplayLanguage $Label $Name
 }
 
@@ -295,49 +292,203 @@ function Select-ProjectFolder {
     }
 }
 
-function Assert-SavedState {
+function Get-Conversation([string]$Title) {
+    Get-WebItems | Where-Object {
+        $_.Current.Name -ceq $Title -and !$_.Current.IsOffscreen -and
+        $_.Current.ControlType -ne $buttonType -and
+        $_.Current.ControlType -ne [System.Windows.Automation.ControlType]::Text -and
+        ($_.FindAll($descendants, $condition) | Where-Object {
+            $_.Current.ControlType -eq $editType -and $_.Current.Name -ceq '输入消息'
+        })
+    } | Select-Object -First 1
+}
+
+function Assert-ConversationControls([string]$Title) {
+    $chat = Wait-For "$Title conversation" { Get-Conversation $Title }
+    $expected = @{
+        '发送消息' = $buttonType
+        'Agent' = [System.Windows.Automation.ControlType]::ComboBox
+        '模型' = [System.Windows.Automation.ControlType]::ComboBox
+        '推理强度' = [System.Windows.Automation.ControlType]::ComboBox
+        'Fast' = [System.Windows.Automation.ControlType]::CheckBox
+    }
+    $controls = @($chat.FindAll($descendants, $condition) | Where-Object { $_.Current.ControlType -in $expected.Values })
+    foreach ($name in $expected.Keys) {
+        $matching = @($controls | Where-Object { $_.Current.Name -ceq $name -and $_.Current.ControlType -eq $expected[$name] })
+        if ($matching.Count -ne 1) { throw "Expected one $name control in the $Title conversation" }
+    }
+    if ($controls.Count -ne $expected.Count) {
+        throw "Unexpected controls in the $Title conversation: $($controls.Current.Name -join ', ')"
+    }
+}
+
+function Open-FixtureRequirement {
+    if (!(Find-WebItem '需求内容或链接' $editType)) {
+        if (!(Find-WebItem '新建需求' $buttonType) -and (Find-WebItem '需求与任务' $buttonType)) { Click-Web '需求与任务' }
+        Click-Web '新建需求'
+    }
+    Enter-WebText '需求内容或链接' $requirement
+    if (!(Find-WebItem "移除 $($repo.Name)" $buttonType)) { Click-Web $repo.Name }
+    Wait-For 'linked fixture project' { Find-WebItem "移除 $($repo.Name)" $buttonType } | Out-Null
+    if ($MergeBranch) {
+        Invoke-Element (Wait-For '独立分支' { Find-WebItem '独立分支' ([System.Windows.Automation.ControlType]::RadioButton) })
+        Invoke-Element (Wait-For '自动合并' { Find-WebItem '全部开发任务验收后自动合并到默认分支' ([System.Windows.Automation.ControlType]::CheckBox) })
+    }
+    Click-Web '创建需求'
+    $briefStart = $requirement.Split("`n")[0]
+    Wait-For 'original brief in the product design conversation' {
+        $chat = Get-Conversation '产品方案设计'
+        if ($chat) {
+            $chat.FindAll($descendants, $condition) | Where-Object {
+                $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text -and
+                $_.Current.Name.StartsWith($briefStart, [StringComparison]::Ordinal)
+            } | Select-Object -First 1
+        }
+    } -Seconds 30 | Out-Null
+    Wait-For 'isolated workspace database' { Test-Path -LiteralPath $database } | Out-Null
+}
+
+function Wait-Planning([ValidateSet('reply','submitted')][string]$Milestone, [string]$Reply = '') {
+    $program = @'
+const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const [database, brief, root, milestone, taskName, timeout, reply] = process.argv.slice(1);
+const deadline = performance.now() + Number(timeout) * 1000;
+const db = new DatabaseSync(database, { readOnly: true, timeout: 1000 });
+const read = db.prepare('SELECT data FROM workspaces WHERE name=?');
+const planning = ['product', 'technical', 'plan'];
+let previous = '';
+function check() {
+  const request = JSON.parse(read.get('local')?.data ?? '{}').requests?.find(r => r.brief === brief);
+  const flow = request?.flow;
+  const sessions = planning.map(node => flow?.sessions[node]);
+  const tasks = request?.tasks.filter(t => t.kind === '开发') ?? [];
+  const status = JSON.stringify({ node: flow?.current, paused: request?.paused, autoDeliver: !!request?.autoDeliver,
+    sessions: sessions.map((session, index) => ({ node: planning[index], done: !!flow?.results[planning[index]],
+      running: !!session?.active, queued: session?.queue?.length, hold: session?.hold, waiting: session?.awaitingReply })),
+    tasks: tasks.map(task => task.name) });
+  if (status !== previous) {
+    console.log(status);
+    previous = status;
+  }
+  const settled = sessions.every(session => !session?.active && !session?.queue?.length);
+  const reached = milestone === 'reply'
+    ? flow?.current === 'plan' && !!flow.sessions.plan?.awaitingReply
+    : flow?.current === 'review' && !!flow.results.plan;
+  const replied = reply && sessions[2]?.messages.some(message => message.from === '我' && message.text === reply);
+  if (settled && reached) {
+    assert.ok(request.primaryRoot, 'The requirement lost its fixture project');
+    assert.equal(!!request.autoDeliver, false, 'Development started without a delivery delegation');
+    assert.deepEqual(tasks.map(task => task.name), milestone === 'reply' ? [] : [taskName]);
+    assert.ok(tasks.every(task => !task.talk.active && !task.talk.queue?.length));
+    if (milestone === 'submitted') assert.ok(replied, 'The manual task confirmation is missing from the plan conversation');
+    for (const node of planning) {
+      const messages = flow.sessions[node]?.messages ?? [];
+      assert.ok(messages.some(message => message.from === '我'), 'Missing input for ' + node);
+      assert.ok(messages.some(message => message.from === 'Codex'), 'Missing Codex reply for ' + node);
+      assert.ok(messages.some(message => message.trace?.agent === 'Codex' && message.trace.outcome === 'done'),
+        'Missing completed Codex turn for ' + node);
+    }
+    assert.equal(flow.sessions.product.messages.find(message => message.from === '我').text, brief);
+    for (const node of ['product', 'technical']) {
+      assert.ok(flow.results[node]?.trim(), 'Missing result for ' + node);
+      const saved = request.tasks.filter(task => task.kind === '设计').flatMap(task => task.files)
+        .find(file => file.path.split('/').at(-1) === node + '.md');
+      assert.ok(saved?.text.trim(), 'Missing saved ' + node + ' plan');
+      assert.equal(readFileSync(join(root, '.ply2', 'requirements', request.id, node + '.md'), 'utf8'), saved.text);
+    }
+    db.close();
+    return;
+  }
+  if (sessions.some(session => session?.hold) || (settled && replied && flow?.current === 'plan' && sessions[2].awaitingReply) ||
+      (settled && milestone === 'reply' && flow?.results.plan) || performance.now() > deadline) {
+    throw Error(`Planning did not reach ${milestone}: ${status}`);
+  }
+  setTimeout(check, 500);
+}
+check();
+'@
+    & node -e $program $database $requirement $repo.FullName $Milestone $task $DeliveryTimeoutSeconds $Reply
+    if ($LASTEXITCODE -ne 0) { throw "Planning smoke assertions failed ($Milestone)" }
+}
+
+function Assert-PlanningConversations {
+    # Observe the automatic switch before clicking any node in the sidebar.
+    Assert-ConversationControls '开发计划拆解'
+    foreach ($title in @('产品方案设计','技术方案设计','开发计划拆解')) {
+        Click-Web $title
+        Assert-ConversationControls $title
+    }
+    Write-Host 'PASS automatic planning handoff and navigation between the three conversations'
+}
+
+function Send-ChatMessage([string]$Message) {
+    Enter-WebText '输入消息' $Message
+    Click-Web '发送消息'
+}
+
+function Wait-TaskPhase([string]$Phase) {
     $program = @'
 const { DatabaseSync } = require('node:sqlite');
 const assert = require('node:assert/strict');
-const [database, requirementTitle, taskTitle, head] = process.argv.slice(1);
-const db = new DatabaseSync(database, {readOnly: true});
-const row = db.prepare('SELECT data FROM workspaces WHERE name=?').get('local');
-assert.equal(db.prepare('SELECT COUNT(*) AS count FROM workspaces WHERE name=?').get('demo').count, 0);
-const task = JSON.parse(row.data).requests.find(r => r.brief === requirementTitle || r.title === requirementTitle).tasks.find(t => t.name === taskTitle || t.title === taskTitle);
-assert.equal(task.phase, '已验收');
-assert.deepEqual([task.rev,task.review,task.test,task.accepted], [2,2,2,2]);
-assert.equal(task.files[0].text, 'export const value = 2;\n');
-assert.equal(task.files[0].head, head);
-assert.match(task.run.output, /Ply2 real Node runner loads the updated value/);
-console.log(`SQLite persisted ${task.phase}, v${task.rev}, Git HEAD ${head}`);
-console.log(task.run.output.trim());
-db.close();
+const [database, requirementTitle, taskTitle, head, phase, timeout] = process.argv.slice(1);
+const db = new DatabaseSync(database, {readOnly: true, timeout: 1000});
+const read = db.prepare('SELECT data FROM workspaces WHERE name=?');
+const deadline = performance.now() + Number(timeout) * 1000;
+function check() {
+  const request = JSON.parse(read.get('local')?.data ?? '{}').requests?.find(
+    r => r.brief?.split('\n')[0] === requirementTitle || r.title === requirementTitle);
+  const task = request?.tasks.find(t => t.name === taskTitle || t.title === taskTitle);
+  if (task && phase.split('|').includes(task.phase) && !task.talk.active && !task.talk.queue?.length) {
+    if (task.phase === '已验收') {
+      assert.equal(db.prepare('SELECT COUNT(*) AS count FROM workspaces WHERE name=?').get('demo').count, 0);
+      assert.deepEqual([task.rev, task.review, task.test, task.accepted], [2, 2, 2, 2]);
+      const change = task.changes?.find(file => file.path === 'value.mjs') ?? task.files[0];
+      assert.equal(change.after ?? change.text, 'export const value = 2;\n');
+      assert.equal(change.head, head);
+      assert.match(task.run.output, /Ply2 real Node runner loads the updated value/);
+    }
+    console.log(task.phase);
+    db.close();
+    return;
+  }
+  if (task?.talk.hold || performance.now() > deadline) {
+    throw Error(`Task did not reach ${phase}: phase=${task?.phase}, hold=${task?.talk.hold}, rev=${task?.rev}`);
+  }
+  setTimeout(check, 500);
+}
+check();
 '@
-    & node -e $program $database $requirement $task $head
-    if ($LASTEXITCODE -ne 0) { throw 'SQLite smoke assertions failed' }
+    $result = & node -e $program $database ($requirement.Split("`n")[0]) $task $head $Phase $DeliveryTimeoutSeconds
+    if ($LASTEXITCODE -ne 0) { throw "SQLite task assertions failed ($Phase)" }
+    return $result
 }
 
-function Assert-AutoDelivery([string]$Mode) {
+function Assert-AutoDelivery([string]$Mode, [string]$Delegation, [switch]$Retry) {
     $program = @'
 const { DatabaseSync } = require('node:sqlite');
 const { existsSync, readFileSync } = require('node:fs');
 const { execFileSync } = require('node:child_process');
 const { join } = require('node:path');
 const assert = require('node:assert/strict');
-const [database, brief, root, baseline, mode, timeout] = process.argv.slice(1);
+const [database, brief, root, baseline, mode, timeout, delegation, retry] = process.argv.slice(1);
 const deadline = performance.now() + Number(timeout) * 1000;
 const db = new DatabaseSync(database, { readOnly: true, timeout: 1000 });
 const read = db.prepare('SELECT data FROM workspaces WHERE name=?');
 const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
 const nodes = ['product', 'technical', 'plan', 'review', 'archive'];
 const complete = task => task.phase === '已验收' && task.rev === task.review && task.rev === task.test && task.rev === task.accepted;
+const isRetry = retry === 'True';
 let previous = '';
+let resumed = !isRetry;
 function check() {
   const request = JSON.parse(read.get('local')?.data ?? '{}').requests?.find(r => r.brief === brief);
   const tasks = request?.tasks.filter(t => t.kind === '开发') ?? [];
   const status = JSON.stringify({ node: request?.flow?.current, completedNodes: Object.keys(request?.flow?.results ?? {}),
     tasks: tasks.map(t => ({ name: t.name, phase: t.phase, rev: t.rev, hold: t.talk.hold,
-      running: !!t.talk.active, queued: t.talk.queue?.length, reason: t.reason ?? t.changesError })),
+      running: !!t.talk.active, queued: t.talk.queue?.length, reason: t.reason })),
     planError: request?.planError, merge: request?.gitFlow?.completed, mergeError: request?.gitFlow?.mergeError });
   if (status !== previous) {
     console.log(status);
@@ -346,6 +497,9 @@ function check() {
   if (request?.flow?.current === null && tasks.length && tasks.every(complete) &&
       (mode !== 'branch' || request.gitFlow?.completed === 'merged')) {
     assert.equal(request.gitFlow.mode, mode);
+    assert.equal(request.autoDeliver, true);
+    assert.equal(tasks.length, 1);
+    assert.equal(request.flow.sessions.plan.messages.filter(message => message.from === '我' && message.text === delegation).length, 1);
     for (const node of nodes) assert.ok(request.flow.results[node]?.trim(), `Missing result for ${node}`);
     for (const task of tasks) {
       assert.equal(task.run?.rev, task.rev);
@@ -365,26 +519,50 @@ function check() {
     const head = git('rev-parse', 'HEAD').trim();
     const checkout = request.gitFlow.workspaces[0].branch;
     assert.equal(git('branch', '--show-current').trim(), checkout);
+    assert.notEqual(head, baseline);
+    assert.equal(request.deliveryHeads?.[request.gitFlow.workspaces[0].workspaceRoot], head);
+    assert.equal(git('status', '--porcelain'), '');
+    assert.equal(git('show', 'HEAD:value.mjs'), source);
     if (mode === 'branch') {
       assert.equal(checkout, 'ply2/' + request.id);
-      assert.notEqual(head, baseline);
       assert.equal(git('rev-parse', 'main').trim(), head, 'Default branch did not receive the accepted commit');
-      assert.ok(tasks.every(task => task.changeCommits?.some(commit => commit.hash === head)));
+      assert.ok(tasks.every(task => task.changeCommits?.some(commit => commit.hash === head && commit.paths.includes('value.mjs'))));
       assert.equal(git('show', 'main:value.mjs'), source);
-      assert.equal(git('status', '--porcelain'), '');
     } else assert.equal(checkout, 'main');
     console.log(`PASS ${mode} · ${tasks.length} development task(s) · actual Codex, Node, SQLite and Git · ${head}`);
     db.close();
     return;
   }
-  if (request?.planError || request?.gitFlow?.mergeError || tasks.some(task => task.talk.hold) || performance.now() > deadline) {
+  const current = request?.flow?.sessions[request.flow.current];
+  if (!current?.awaitingReply) resumed = true;
+  if (mode === 'default' && !isRetry && request?.flow?.current === 'archive' && !current?.active &&
+      current?.awaitingReply?.includes('提交剩余 Git 改动')) {
+    assert.ok(current.messages.some(message => message.from === '系统' && message.text.includes('提交剩余 Git 改动') &&
+      message.text.includes('value.mjs')), 'Archive did not report the pending repository paths');
+    assert.equal(request.flow.results.archive, undefined);
+    const base = '.ply2/requirements/' + request.id + '/';
+    git('add', '--', 'value.mjs', base + 'product.md', base + 'technical.md', base + 'handoff.json');
+    git('commit', '-m', 'External delivery commit');
+    db.close();
+    process.exitCode = 42;
+    return;
+  }
+  const delegated = request?.flow?.sessions.plan?.messages.some(message => message.from === '我' && message.text === delegation);
+  if (current?.hold || (resumed && delegated && current?.awaitingReply && !current.active && !current.queue?.length) ||
+      request?.gitFlow?.mergeError || tasks.some(task => task.talk.hold) || performance.now() > deadline) {
     throw Error(`Automatic delivery did not finish: ${status}`);
   }
   setTimeout(check, 1000);
 }
 check();
 '@
-    & node -e $program $database $requirement $repo.FullName $head $Mode $DeliveryTimeoutSeconds
+    & node -e $program $database $requirement $repo.FullName $head $Mode $DeliveryTimeoutSeconds $Delegation $Retry.IsPresent.ToString()
+    if ($LASTEXITCODE -eq 42) {
+        Click-Web '需求归档'
+        Send-ChatMessage '我已经提交归档会话列出的改动。请重试归档。'
+        Assert-AutoDelivery $Mode $Delegation -Retry
+        return
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Automatic delivery smoke assertions failed' }
 }
 
@@ -448,7 +626,7 @@ try {
         Assert-EditorTheme '深色'
         $frame = [Ply2NativeDialog]::Frame((Get-AppHandle))
         Write-Host "Native title before switch $frame"
-        Select-ComboBoundary '编辑器主题' 'END' '浅色'
+        Select-WebOption '编辑器主题' '浅色'
         Assert-EditorTheme '浅色'
         $previewFrame = [Ply2NativeDialog]::Frame((Get-AppHandle))
         Write-Host "Native title during preview $previewFrame"
@@ -537,91 +715,78 @@ try {
         Write-Host 'PASS native cancellation, Git root authorization, ordinary folder rejection, restart and storage migration'
         Click-Web '新建会话'
         Enter-WebText '输入消息' '原生窗口验证草稿'
-        if (Find-WebItem '执行时间线') { throw 'Details should start closed' }
-        Click-Web '会话详情'
-        foreach ($title in @('当前上下文','会话资源用量','执行时间线')) {
-            Wait-For $title { Find-WebItem $title } | Out-Null
+        Assert-ConversationControls '新会话'
+        Click-Web '设置'
+        Click-Web '取消'
+        $field = Wait-For 'conversation composer after closing settings' { Find-WebItem '输入消息' $editType }
+        if ($field.GetCurrentPattern($valuePattern).Current.Value.Trim() -cne '原生窗口验证草稿') {
+            throw 'Opening and closing settings lost the conversation draft'
         }
-        Click-Web '会话详情'
-        Wait-For 'closed details' { !(Find-WebItem '执行时间线') } | Out-Null
-        $field=Find-WebItem '输入消息' $editType
-        if($field.GetCurrentPattern($valuePattern).Current.Value.Trim() -ne '原生窗口验证草稿'){throw 'Draft lost on dismiss'}
-        Write-Host 'PASS conversation details toggle and draft preservation'
+        Write-Host 'PASS conversation configuration controls and draft preservation'
         return
     }
     if ($AutoDelivery) {
-        $requirement = "自动交付验收 $tag。请将 value.mjs 导出的 value 从 1 改为 2，保留现有导出。只需要一个开发任务。验收条件是现有 npm test 通过。保留现有测试文件、运行命令和忽略规则。"
-        Click-Web '添加本地项目'
-        Select-ProjectFolder
-        Click-Web '添加项目'
-        if (!(Find-WebItem '新建需求' $buttonType) -and (Find-WebItem '需求与任务' $buttonType)) { Click-Web '需求与任务' }
-        Click-Web '新建需求'
-        Enter-WebText '需求内容或链接' $requirement
-        if (!(Find-WebItem '自动交付' $buttonType) -and (Find-WebItem $repo.Name $buttonType)) { Click-Web $repo.Name }
-        if ($MergeBranch) {
-            Invoke-Element (Wait-For '独立分支' { Find-WebItem '独立分支' ([System.Windows.Automation.ControlType]::RadioButton) })
-            Invoke-Element (Wait-For '自动合并' { Find-WebItem '全部开发任务验收后自动合并到默认分支' ([System.Windows.Automation.ControlType]::CheckBox) })
-        }
-        Click-Web '自动交付'
-        $mode = if ($MergeBranch) { 'branch' } else { 'default' }
-        Write-Host "Submitted automatic delivery ($mode) with one click"
-        Wait-For 'isolated workspace database' { Test-Path -LiteralPath $database } | Out-Null
-        Assert-AutoDelivery $mode
-        return
+        $requirement = "自动交付验收 $tag`n请将 value.mjs 导出的 value 从 1 改为 2，保留现有导出。只需要一个开发任务。验收条件是现有 npm test 通过。保留现有测试文件、运行命令和忽略规则。请保存并提交产品和技术方案。进入开发计划拆解后，请先询问是否委托交付，收到我的回复后再创建任务和提交计划。"
+    } elseif (!$ResumeFixture) {
+        $requirement += "`n请为 value.mjs 的导出值从 1 改为 2 分别保存并提交产品和技术方案，验收使用现有 Node 测试。进入开发计划拆解后，请先询问我是否已手工创建任务，收到我的回复后再提交计划。"
     }
     if (!$ResumeFixture) {
         Click-Web '添加本地项目'
         Select-ProjectFolder
         Click-Web '添加项目'
         Write-Host 'Authorized fixture in native folder picker'
-        Wait-For 'selected repository' {
-            (Find-WebItem '创建需求' $buttonType) -or (Find-WebItem "刷新 $($repo.Name)" $buttonType)
-        } | Out-Null
-        if (!(Find-WebItem '创建需求' $buttonType)) {
-            if (!(Find-WebItem '新建需求' $buttonType) -and (Find-WebItem '需求与任务' $buttonType)) { Click-Web '需求与任务' }
-            Click-Web '新建需求'
+        Open-FixtureRequirement
+        Wait-Planning 'reply'
+        Assert-PlanningConversations
+        if ($AutoDelivery) {
+            $delegation = '我现在明确委托交付。请创建一个开发任务，提交计划并安排依赖执行，完成开发、审查、测试、验收及归档。'
+            Send-ChatMessage $delegation
+            $mode = if ($MergeBranch) { 'branch' } else { 'default' }
+            Write-Host "Delegated automatic delivery ($mode) in the planning conversation"
+            Assert-AutoDelivery $mode $delegation
+            return
         }
-        Enter-WebText '需求内容或链接' $requirement
-        Click-Web '创建需求'
         Click-Web '新建任务'
         Enter-WebText '任务名称' $task
         Click-Web '创建任务'
-        if (!(Find-WebItem 'value.mjs' $buttonType) -and (Find-WebItem '项目文件' $buttonType)) { Click-Web '项目文件' }
+        Click-Web '开发计划拆解'
+        $confirmation = "我已手工创建任务 $task。请使用这一个已有任务并提交开发计划，我会逐步安排开发、审查和验收。"
+        Send-ChatMessage $confirmation
+        Wait-Planning 'submitted' $confirmation
+    }
+    $taskRow = Wait-For 'development task' {
+        Get-WebItems | Where-Object {
+            $_.Current.ControlType -eq $buttonType -and $_.Current.Name -match ('^T\d+ ' + [regex]::Escape($task) + '(?: |$)')
+        } | Select-Object -First 1
+    }
+    Invoke-Element $taskRow
+    if (!$ResumeFixture) {
+        $taskId = ($taskRow.Current.Name -split ' ', 2)[0]
+        Assert-ConversationControls "$taskId $task"
         Click-Web 'value.mjs'
-        Wait-For 'read-only source preview' { Find-WebItem '只读预览' $null } | Out-Null
-        Write-Host 'Created the task and opened the actual source file in preview'
-
-        Click-Web '接管编辑'
-        Click-Web 'Codex 建议'
-        Enter-WebText '希望如何修改？' '只把这一行的数字从 1 改为 2。输出完整内容 export const value = 2; 并保留原本的换行。'
-        Click-Web '发送并生成'
-        Click-Web '采纳到草稿' -Seconds 90
-        Click-Web '交还并送审'
-        Click-Web '确认写回并送审'
-        Wait-For 'Git write-back' { [IO.File]::ReadAllText($featureFile) -ceq $after } | Out-Null
-        Write-Host "Codex suggestion adopted and verified on disk: $($after.TrimEnd())"
-        Click-Web '审查通过'
-    } else {
-        Wait-For 'restored linked task' { Find-WebItem '同步磁盘' $buttonType } | Out-Null
-        Write-Host "Restored $task and its saved repository after restart"
+        Wait-For 'linked source editor' { Find-WebItem '查看差异' $buttonType } | Out-Null
+        Send-ChatMessage '请把当前项目 value.mjs 导出的 value 从 1 改为 2，保留现有导出和原本的换行。改好后告诉我，接下来由我核对并登记审查结论。'
     }
-    if (!(Find-WebItem '修订' $buttonType)) {
-        Click-Web '验证版本'
-        Click-Web '运行项目测试'
-        Write-Host 'Running fixture command in the desktop app: node --test --test-reporter=tap'
-        Wait-For 'real Node test marker' { Test-Path -LiteralPath (Join-Path $repo.FullName 'verified-marker') } -Seconds 30 | Out-Null
-        Click-Web '确认验收'
+    $phase = Wait-TaskPhase '审查|测试|验收|已验收'
+    if ([IO.File]::ReadAllText($featureFile) -cne $after) { throw 'The development task did not write the expected source' }
+    if ($phase -eq '审查') {
+        Send-ChatMessage '审查通过'
+        $phase = Wait-TaskPhase '测试|验收|已验收'
     }
-    Wait-For 'accepted task action' { Find-WebItem '修订' $buttonType } | Out-Null
-    Start-Sleep -Milliseconds 350
-    Assert-SavedState
+    if ($phase -eq '测试') {
+        Send-ChatMessage '请运行项目测试，使用 Node 测试运行器。'
+        $phase = Wait-TaskPhase '验收|已验收'
+    }
+    Wait-For 'real Node test marker' { Test-Path -LiteralPath (Join-Path $repo.FullName 'verified-marker') } | Out-Null
+    if ($phase -eq '验收') { Send-ChatMessage '确认验收' }
+    Wait-TaskPhase '已验收' | Out-Null
     if ((Invoke-Git @('rev-parse','HEAD')) -ne $head) { throw 'Ply2 unexpectedly committed the working tree' }
     Stop-TestApp $app
     $app = Start-TestApp
     Wait-For 'restored accepted task with its original repository' {
         (Get-WebItems | Where-Object {
             $_.Current.ControlType -eq $buttonType -and $_.Current.Name -match ('^T\d+ ' + [regex]::Escape($task) + ' 已验收 已完成$')
-        } | Select-Object -First 1) -and (Find-WebItem '同步磁盘' $buttonType)
+        } | Select-Object -First 1) -and (Find-WebItem '输入消息' $editType)
     } | Out-Null
     if (Find-NativeDialog) { throw 'Restoring the accepted task opened the folder picker' }
     Write-Host 'Restart restored the accepted task and its saved repository'

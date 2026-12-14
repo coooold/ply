@@ -79,5 +79,4 @@ export function finishCheckpointRestore(request:Request,task:Task,plan:ReturnTyp
   if(!attributeChanges(request,task,plan.before.map(plain),plan.after.map(plain)))invalidate(request,task)
   const now=new Date().toISOString()
   for(const round of plan.rounds)round.restoredAt=now
-  delete task.changesError
 }

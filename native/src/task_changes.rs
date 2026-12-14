@@ -281,28 +281,6 @@ impl<'a> Entry<'a> {
         }
     }
 
-    fn matches_worktree_version(
-        &self,
-        git: &Git<'_>,
-        directory: &Dir,
-        path: &str,
-        recorded: Option<&str>,
-    ) -> Result<bool, String> {
-        // A Git entry alone cannot establish which worktree bytes were reviewed.
-        let version = self.version();
-        let Some(raw_oid) = recorded.and_then(|s| s.strip_prefix(&version)?.strip_prefix(':'))
-        else {
-            return Ok(false);
-        };
-        if self.mode == "160000" {
-            return Ok(
-                submodules::fingerprint(git.root, directory, path, self.oid)?.as_deref()
-                    == Some(raw_oid),
-            );
-        }
-        let bytes = Self::worktree_bytes(directory, path)?;
-        Ok(git.text(&["hash-object", "--stdin"], Some(&bytes))? == raw_oid)
-    }
 }
 
 fn text(bytes: &[u8]) -> Option<&str> {
@@ -452,16 +430,6 @@ pub fn snapshot(root: &Path, root_label: &str) -> Result<Vec<FileChange>, String
     capture(root, root_label, false)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CommittedPath {
-    path: String,
-    commit: String,
-    branch: Option<String>,
-    status: Status,
-    after_version: Option<String>,
-}
-
 fn tree(git: &Git<'_>, commit: &str) -> Result<Vec<u8>, String> {
     git.run(
         &[
@@ -483,158 +451,6 @@ fn tree_entries(tree: &[u8]) -> impl Iterator<Item = Result<(&[u8], &[u8]), Stri
             .ok_or("无法读取 Git 树")?;
         Ok((&entry[separator + 1..], &entry[..separator]))
     })
-}
-
-fn tree_paths(
-    git: &Git<'_>,
-    commit: &str,
-    paths: &BTreeSet<&[u8]>,
-) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, String> {
-    // Match the requested paths in the NUL-delimited result. ls-tree has no
-    // stdin pathspec support, and a large path list can exceed Windows argv.
-    let mut entries = BTreeMap::new();
-    for entry in tree_entries(&tree(git, commit)?) {
-        let (path, entry) = entry?;
-        if paths.contains(path) {
-            entries.insert(path.to_vec(), entry.to_vec());
-        }
-    }
-    Ok(entries)
-}
-
-fn working_entries(
-    root: &Path,
-    head: &str,
-    paths: &BTreeMap<Vec<u8>, Vec<u8>>,
-) -> Result<BTreeMap<Vec<u8>, Vec<Vec<u8>>>, String> {
-    // A new index seeded from HEAD has no stat cache or assume-unchanged
-    // flags from the real index. Git re-reads the selected worktree paths
-    // with the repository's normal mode, attributes and filters.
-    let scratch = tempfile::tempdir().map_err(io_error)?;
-    let index = scratch.path().join("index");
-    let objects = isolated_objects(root, scratch.path())?;
-    let git = Git {
-        root,
-        index: Some(&index),
-        objects: Some(&objects),
-    };
-    git.run(
-        &["read-tree", "--reset", "--no-sparse-checkout", head],
-        None,
-    )?;
-    let mut pathspec = Vec::new();
-    for path in paths.keys() {
-        pathspec.extend_from_slice(path);
-        pathspec.push(0);
-    }
-    git.run(
-        &[
-            "add",
-            "--all",
-            "--force",
-            "--sparse",
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-        ],
-        Some(&pathspec),
-    )?;
-    staging(&git)
-}
-
-pub fn verify_committed_paths(root: &Path, files: &[CommittedPath]) -> Result<Vec<bool>, String> {
-    check_root(root)?;
-    let checkout = Checkout::read(root)?;
-    let mut results = vec![false; files.len()];
-    if checkout.head.is_empty() || files.is_empty() {
-        return Ok(results);
-    }
-    let git = Git {
-        root,
-        index: None,
-        objects: None,
-    };
-    let dirty = paths(&git)?;
-    let mut groups = BTreeMap::<&str, Vec<(usize, &CommittedPath)>>::new();
-    for (i, file) in files.iter().enumerate() {
-        relative_path(&file.path)?;
-        if file
-            .branch
-            .as_ref()
-            .is_some_and(|branch| branch != &checkout.branch)
-            || dirty.contains(&file.path)
-            || !matches!(file.commit.len(), 40 | 64)
-            || !file.commit.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            continue;
-        }
-        groups.entry(&file.commit).or_default().push((i, file));
-    }
-    let all_paths = groups
-        .values()
-        .flatten()
-        .map(|(_, f)| f.path.as_bytes())
-        .collect::<BTreeSet<_>>();
-    if all_paths.is_empty() {
-        return Ok(results);
-    }
-    let head = tree_paths(&git, &checkout.head, &all_paths)?;
-    let working = if head.is_empty() {
-        BTreeMap::new()
-    } else {
-        working_entries(root, &checkout.head, &head)?
-    };
-    let directory = Dir::open_ambient_dir(root, ambient_authority()).map_err(io_error)?;
-    for (commit, group) in groups {
-        if commit_head(root, commit)?.is_none() {
-            continue;
-        }
-        let recorded = tree_paths(
-            &git,
-            commit,
-            &group
-                .iter()
-                .map(|(_, f)| f.path.as_bytes())
-                .collect::<BTreeSet<_>>(),
-        )?;
-        for (i, file) in group {
-            let path = file.path.as_bytes();
-            let expected = recorded.get(path);
-            if head.get(path) != expected || expected.is_none() != (file.status == Status::Deleted)
-            {
-                continue;
-            }
-            results[i] = if let Some(expected) = expected {
-                if !working
-                    .get(path)
-                    .is_some_and(|entries| entries.as_slice() == std::slice::from_ref(expected))
-                {
-                    continue;
-                }
-                Entry::from_staging(expected)?.matches_worktree_version(
-                    &git,
-                    &directory,
-                    &file.path,
-                    file.after_version.as_deref(),
-                )?
-            } else {
-                // A deleted path can be recreated as an ignored file and escape Git status.
-                match directory.symlink_metadata(&file.path) {
-                    Ok(entry) => entry.is_dir(),
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                        ) =>
-                    {
-                        true
-                    }
-                    Err(error) => return Err(io_error(error)),
-                }
-            };
-        }
-    }
-    checkout.verify(root)?;
-    Ok(results)
 }
 
 pub fn capture(root: &Path, root_label: &str, checkpoint: bool) -> Result<Vec<FileChange>, String> {
@@ -873,6 +689,9 @@ fn commit_selected(
             None,
         )?;
         for path in nul_entries(&staged) {
+            if !selected.contains(utf8(path)?) {
+                continue;
+            }
             let file = captured
                 .iter()
                 .find(|entry| entry.file.path.as_bytes() == path);
@@ -887,7 +706,7 @@ fn commit_selected(
             });
             if !matches {
                 return Err(format!(
-                    "{} 的暂存内容与已验收改动不一致，请先核对。",
+                    "{} 的暂存内容与工作区不同，请先处理暂存改动。",
                     utf8(path)?
                 ));
             }
@@ -1024,12 +843,6 @@ mod tests {
         let repo = Repo::new();
         repo.write("selected.txt", "original\n");
         repo.write(".gitattributes", "selected.txt text eol=crlf\n");
-        repo.write(
-            "line-endings.test.cjs",
-            "require('node:test')('preserve reviewed bytes', () => {\n\
-             require('node:assert/strict').equal(require('node:fs').readFileSync('selected.txt', 'utf8'), 'working version\\r\\n');\n\
-             });\n",
-        );
         repo.write("删除.txt", "remove me\n");
         repo.write("other.txt", "original other\n");
         repo.write(".gitignore", "*.ignored\n");
@@ -1086,206 +899,17 @@ mod tests {
             "任务提交\n\n详细说明"
         );
 
-        let mut recorded = selected
-            .iter()
-            .map(|file| CommittedPath {
-                path: file.path.clone(),
-                commit: commit.clone(),
-                branch: Some(file.branch.clone()),
-                status: file.status.clone(),
-                after_version: Some(file.after_version.clone()),
-            })
-            .collect::<Vec<_>>();
-        let verified = |files: &[CommittedPath]| verify_committed_paths(&repo.root, files).unwrap();
-        assert_eq!(verified(&recorded), [true, true, true]);
-        let version = recorded[1].after_version.take();
-        assert_eq!(verified(&recorded), [true, false, true]);
-        recorded[1].after_version = version;
-        assert!(crate::runner::run(&repo.root, "node").unwrap().passed);
-
-        // The clean filter preserves the blob identity while the test sees different bytes.
-        repo.git(&["update-index", "--assume-unchanged", "selected.txt"]);
-        repo.write("selected.txt", "working version\n");
-        assert_eq!(repo.git(&["status", "--porcelain"]), "MM other.txt");
-        assert!(!crate::runner::run(&repo.root, "node").unwrap().passed);
-        assert_eq!(
-            verified(&recorded),
-            [true, false, true],
-            "line endings changed"
-        );
-        repo.write("selected.txt", "working version\r\n");
-        repo.git(&["update-index", "--no-assume-unchanged", "selected.txt"]);
-
-        for flag in ["assume-unchanged", "skip-worktree"] {
-            repo.git(&["update-index", &format!("--{flag}"), "selected.txt"]);
-            repo.write("selected.txt", "hidden working change\n");
-            assert_eq!(repo.git(&["status", "--porcelain"]), "MM other.txt");
-            assert_eq!(verified(&recorded), [true, false, true]);
-            repo.write("selected.txt", "working version\r\n");
-            repo.git(&["update-index", &format!("--no-{flag}"), "selected.txt"]);
-        }
-
-        // Committing another associated path advances HEAD without changing these files.
-        let other = repo.changes().pop().unwrap();
-        let other_commit = repo.commit(&[other.clone()]).unwrap();
-        recorded.push(CommittedPath {
-            path: other.path,
-            commit: other_commit,
-            branch: Some(other.branch),
-            status: other.status,
-            after_version: Some(other.after_version),
-        });
-        assert_eq!(verified(&recorded), [true, true, true, true]);
-
-        repo.write("selected.txt", "outside rewrite\n");
-        repo.git(&["add", "selected.txt"]);
-        repo.git(&["commit", "-m", "outside rewrite"]);
-        repo.write("other.txt", "second task commit\n");
-        let other = repo.changes().pop().unwrap();
-        let last = recorded.last_mut().unwrap();
-        last.after_version = Some(other.after_version.clone());
-        last.commit = repo.commit(&[other]).unwrap();
-        repo.write("删除.txt", "recreated deletion\n");
-        assert_eq!(verified(&recorded), [true, false, false, true]);
-    }
-
-    #[test]
-    fn verifies_the_tested_worktree_of_committed_submodules() {
-        let repo = Repo::new();
-        let child = Repo::new();
-        let leaf = Repo::new();
-        leaf.write("dep.txt", "nested\n");
-        leaf.git(&["add", "."]);
-        leaf.git(&["commit", "-m", "nested"]);
-        child.git(&[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "add",
-            leaf.root.to_str().unwrap(),
-            "nested",
-        ]);
-        child.write("input.txt", "original\n");
-        child.git(&["add", "."]);
-        child.git(&["commit", "-m", "original"]);
-        repo.git(&[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "add",
-            child.root.to_str().unwrap(),
-            "module",
-        ]);
-        repo.git(&[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "update",
-            "--init",
-            "--recursive",
-        ]);
-        repo.write(
-            "submodule.test.cjs",
-            "require('node:test')('reviewed submodule input', () => {\n\
-             require('node:assert/strict').equal(require('node:fs').readFileSync('module/input.txt', 'utf8'), 'reviewed\\r\\n');\n\
-             });\n",
-        );
-        repo.git(&["add", "."]);
-        repo.git(&["commit", "-m", "initial"]);
-        let submodule = repo.root.join("module");
-        let subgit = |args: &[&str]| git(&submodule, args.iter().copied()).unwrap();
-        repo.write("module/.gitattributes", "input.txt text eol=crlf\n");
-        repo.write("module/input.txt", "reviewed\r\n");
-        subgit(&["add", "."]);
-        subgit(&[
-            "-c",
-            "user.name=Ply2 Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgSign=false",
-            "commit",
-            "-m",
-            "reviewed",
-        ]);
-        let reviewed = subgit(&["rev-parse", "HEAD"]);
-        let changes = repo.changes();
-        assert_eq!(changes.len(), 1);
-        assert!(crate::runner::run(&repo.root, "node").unwrap().passed);
-        let commit = repo.commit(&changes).unwrap();
-        let change = &changes[0];
-        let mut recorded = CommittedPath {
-            path: change.path.clone(),
-            commit,
-            branch: Some(change.branch.clone()),
-            status: change.status.clone(),
-            after_version: Some(change.after_version.clone()),
-        };
-        let verified = |record: &CommittedPath| {
-            verify_committed_paths(&repo.root, std::slice::from_ref(record)).unwrap()
-        };
-        assert_eq!(verified(&recorded), [true]);
-        subgit(&["update-index", "--assume-unchanged", "input.txt"]);
-        repo.write("module/input.txt", "reviewed\n");
-        assert_eq!(subgit(&["rev-parse", "HEAD"]), reviewed);
-        assert_eq!(
-            repo.git(&["status", "--porcelain", "--ignore-submodules=none"]),
-            ""
-        );
-        assert!(!crate::runner::run(&repo.root, "node").unwrap().passed);
-        assert_eq!(verified(&recorded), [false], "submodule bytes changed");
-        repo.write("module/input.txt", "reviewed\r\n");
-        assert_eq!(verified(&recorded), [true]);
-        let nested_path = "module/nested/dep.txt";
-        let nested_bytes = fs::read(repo.root.join(nested_path)).unwrap();
-        subgit(&["-C", "nested", "update-index", "--skip-worktree", "dep.txt"]);
-        repo.write(nested_path, "changed dependency\n");
-        assert_eq!(
-            repo.git(&["status", "--porcelain", "--ignore-submodules=none"]),
-            ""
-        );
-        assert_eq!(
-            verified(&recorded),
-            [false],
-            "nested submodule bytes changed"
-        );
-        repo.write(nested_path, nested_bytes);
-        assert_eq!(verified(&recorded), [true]);
-        recorded.after_version = Some(format!("160000:{reviewed}"));
-        assert_eq!(
-            verified(&recorded),
-            [false],
-            "legacy record has no worktree evidence"
-        );
-    }
-
-    #[test]
-    fn verifies_a_commit_with_more_paths_than_fit_on_a_windows_command_line() {
-        let repo = Repo::new();
-        let paths = (0..330)
-            .map(|i| format!("{i:04} {}.txt", "x".repeat(106)))
-            .collect::<Vec<_>>();
-        for path in &paths {
-            repo.write(path, "reviewed\n");
-        }
-        repo.git(&["add", "."]);
-        repo.git(&["commit", "-m", "reviewed"]);
-        let commit = repo.git(&["rev-parse", "HEAD"]);
-        let oid = repo.git(&["hash-object", "--no-filters", &paths[0]]);
-        let files = paths
+        repo.write("selected.txt", "delivery version\r\n");
+        let delivery = repo
+            .changes()
             .into_iter()
-            .map(|path| CommittedPath {
-                path,
-                commit: commit.clone(),
-                branch: Some("refs/heads/main".into()),
-                status: Status::Added,
-                after_version: Some(format!("100644:{oid}:{oid}")),
-            })
+            .filter(|file| file.path == "selected.txt")
             .collect::<Vec<_>>();
-        assert_eq!(
-            verify_committed_paths(&repo.root, &files).unwrap(),
-            vec![true; files.len()]
-        );
+        let hash = commit_delivery_files(&repo.root, "my root", "交付", &delivery).unwrap();
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), hash);
+        assert_eq!(repo.git(&["show", "HEAD:selected.txt"]), "delivery version");
+        assert_eq!(repo.git(&["show", ":other.txt"]), "staged other");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "MM other.txt");
     }
 
     #[test]

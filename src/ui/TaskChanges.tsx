@@ -1,63 +1,25 @@
 import {useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {FileDiff,GitCommit,MessageSquare,Plus,RefreshCw,X} from 'lucide-react'
-import {projectsBusy,requestScope} from '../domain/directories.ts'
+import {projectsBusy} from '../domain/directories.ts'
 import {checkpointDiff,checkpointRestore,finishCheckpointRestore} from '../domain/checkpoints.ts'
-import {markChanged} from '../domain/taskRuns.ts'
+import {canPassReviewAndCommit,markChanged} from '../domain/taskRuns.ts'
 import {checkInvalidation,label,type Request,type Task,type TaskChange,type TaskChangeComment} from '../domain/workflow.ts'
 import {readFile} from '../platform/projects'
-import {commitFiles,restoreCheckpoint,snapshot,type FileChange} from '../platform/taskChanges'
-import {useApp} from './context'
+import {restoreCheckpoint,snapshot,type FileChange} from '../platform/taskChanges'
+import {fileKey,groupFiles,latestTaskChanges,matches,projectRoots} from '../application/taskCommits.ts'
+import {passReviewAndCommit} from '../application/passReviewAndCommit.ts'
+import {useApp,type TaskChangesMode} from './context'
+import {useI18n} from '../i18n/index.ts'
 import {conversationOptions} from '../domain/agents.ts'
 import {lineAnchor,taskDiff,type ChangeSide} from './taskChangesDiff'
 import './task-changes.css'
 
-type View='diff'|'comments'|'checkpoints'|'import'|'commit'
+type View='diff'|'comments'|'checkpoints'|'import'|'commits'
 type Anchor=Pick<TaskChangeComment,'side'|'line'|'code'>
-type ProjectRoot={root:string,name:string,projectRoot:string}
 
-const fileKey=(file:Pick<FileChange,'root'|'path'>)=>JSON.stringify([file.root,file.path])
 const location=(side:ChangeSide,line:number)=>(side==='old'?'原第 ':'新第 ')+line+' 行'
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error)
 const fileStatus:Record<string,string>={added:'新增',modified:'修改',deleted:'删除'}
-
-function projectRoots(request:Request,task:Task):ProjectRoot[]{
-  const scope=requestScope(request).filter(project=>!task.scopedProject||project.name===task.project)
-  const projects=scope.flatMap(project=>{
-    if(!project.root)return []
-    const workspace=request.gitFlow?.workspaces.find(ws=>ws.workspaceRoot===project.root||ws.projectRoot===project.root)
-    return [{root:workspace?.workspaceRoot??project.root,projectRoot:workspace?.projectRoot??project.root,name:project.name}]
-  })
-  for(const root of [...(task.root?[task.root]:[]),...(task.changes??[]).map(file=>file.root)]){
-    if(!projects.some(project=>project.root===root||project.projectRoot===root)){
-      projects.push({root,projectRoot:root,name:root.split(/[\\/]/).at(-1)||task.project})
-    }
-  }
-  return projects
-}
-
-function matches(current:FileChange,tracked:TaskChange){
-  return current.before===tracked.base&&current.after===tracked.after&&
-    Boolean(current.binary)===Boolean(tracked.binary)&&
-    (current.status==='deleted')===(tracked.status==='deleted')&&
-    (!tracked.branch||current.branch===tracked.branch)&&
-    (tracked.baseVersion===undefined||current.beforeVersion===tracked.baseVersion)&&
-    (tracked.afterVersion===undefined||current.afterVersion===tracked.afterVersion)
-}
-
-function hasEarlierChanges(file:TaskChange){
-  return file.before!==file.base||
-    (file.beforeVersion!==undefined&&file.baseVersion!==undefined&&file.beforeVersion!==file.baseVersion)
-}
-
-function groupFiles<T extends FileChange>(files:T[]){
-  const groups=new Map<string,T[]>()
-  for(const file of files){
-    const group=groups.get(file.root)
-    if(group)group.push(file)
-    else groups.set(file.root,[file])
-  }
-  return [...groups]
-}
 
 function CommentState({comment,version}:{comment:TaskChangeComment,version:number}){
   if(comment.resolved)return <small className="green">已解决</small>
@@ -161,9 +123,14 @@ function FileSelection({files,checked,toggle,projectName}:{files:FileChange[],ch
   </fieldset>)}</div>
 }
 
-export function TaskChanges({request,task,onClose}:{request:Request,task:Task,onClose:()=>void}){
-  const {w,running,locked,exclusive,send,edit,loadProject,historyJump}=useApp()
-  const commentJump=historyJump&&'task' in historyJump&&historyJump.task===task?historyJump:undefined
+export function TaskChanges({request,task,mode,rev,onClose}:{
+  request:Request,task:Task,mode:TaskChangesMode,rev:number,onClose:()=>void
+}){
+  const app=useApp()
+  const {w,running,locked,exclusive,send,edit,loadProject,historyJump}=app
+  const {t}=useI18n()
+  const reviewing=mode==='review'
+  const commentJump=!reviewing&&historyJump&&'task' in historyJump&&historyJump.task===task?historyJump:undefined
   const [view,setView]=useState<View>(commentJump?'comments':'diff')
   useLayoutEffect(()=>{if(commentJump)setView('comments')},[commentJump])
   const [selected,select]=useState('')
@@ -171,18 +138,17 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
   const [loading,setLoading]=useState(false)
   const [sending,setSending]=useState(false)
   const [checked,setChecked]=useState<Set<string>>(new Set())
-  const [message,setMessage]=useState('')
   const [error,setError]=useState('')
   const [result,setResult]=useState('')
   const [roundId,setRound]=useState('')
   const [roundSelection,selectRoundFile]=useState('')
-  const changes=[...new Map(task.changes?.map(file=>[fileKey(file),file])).values()]
+  const changes=latestTaskChanges(task)
   const projects=projectRoots(request,task)
   const name=(root:string)=>projects.find(project=>project.root===root||project.projectRoot===root)?.name??root
   const active=changes.find(file=>fileKey(file)===selected)??changes[0]
   const comments=task.changeComments??[]
   const pending=comments.filter(comment=>comment.version===task.rev&&!comment.sentAt&&!comment.resolved)
-  const committable=changes.filter(change=>!change.commit)
+  const canApprove=reviewing&&canPassReviewAndCommit(request,task,running,rev)
   const associated=request.tasks.flatMap(item=>item.changes??[]).filter(change=>!change.commit)
   const importable=scanned.filter(file=>!associated.some(change=>fileKey(change)===fileKey(file)&&matches(file,change)))
   const rounds=task.changeCheckpoints??[]
@@ -245,7 +211,6 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
       const existing=task.changes??[]
       task.changes=[...existing.filter(change=>change.commit||!files.some(file=>fileKey(change)===fileKey(file))),
         ...files.map(file=>({...file,base:file.before,baseVersion:file.beforeVersion}))]
-      delete task.changesError
     })
     if(imported){
       select(fileKey(files[0]))
@@ -254,41 +219,15 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
     }
   }
 
-  async function commitSelected(){
-    const text=message.trim()
-    const files=committable.filter(file=>checked.has(fileKey(file)))
-    if(!text||!files.length||locked)return
+  async function approve(){
     setError('')
     setResult('')
-    const errors:string[]=[]
-    let committed=0
-    await exclusive(async()=>{
-      for(const [root,items] of groupFiles(files)){
-        try{
-          const project=projects.find(project=>project.root===root)
-          const roots=[root,project?.projectRoot??root]
-          if(running.some(job=>job.roots?.some(activeRoot=>roots.includes(activeRoot)))||
-            projectsBusy(w,running.filter(job=>!job.roots),roots))throw Error('请等待项目中的 Agent 结束后提交。')
-          const live=await snapshot(root)
-          const selectedFiles=items.map(item=>{
-            const fresh=live.find(file=>file.path===item.path)
-            if(!fresh||!matches(fresh,item))throw Error(`${item.path} 已变化，请从项目变更重新关联。`)
-            return fresh
-          })
-          const hash=await commitFiles(root,text,selectedFiles)
-          edit(()=>{
-            for(const item of items)item.commit=hash
-            const history=task.changeCommits??=[]
-            history.push({root,hash,paths:items.map(item=>item.path),message:text,at:new Date().toISOString()})
-          })
-          committed+=items.length
-          await loadProject(root,true).catch(error=>{errors.push(`${name(root)} · 提交已完成，刷新失败 · ${errorText(error)}`)})
-        }catch(error){errors.push(`${name(root)} · ${errorText(error)}`)}
-      }
-    })
-    if(committed)setResult(`已提交 ${committed} 个文件。`)
-    if(errors.length)setError(errors.join('\n'))
-    else setMessage('')
+    try{
+      const {receipt,failed}=await passReviewAndCommit(app,request,task,
+        {source:'page',rev,options:conversationOptions(task.talk)})
+      if(failed)setError(receipt)
+      else setResult(receipt)
+    }catch(error){setError(errorText(error))}
   }
 
   async function restoreRound(){
@@ -332,8 +271,7 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
     })
   }
 
-  const available=view==='commit'?committable:importable
-  const selectionCount=available.filter(file=>checked.has(fileKey(file))).length
+  const selectionCount=importable.filter(file=>checked.has(fileKey(file))).length
   return <section className="task-changes" aria-label="任务代码变更">
     <header className="task-changes-header"><FileDiff aria-hidden="true"/><h2>代码变更</h2>
       <small title={label(task)}>{label(task)} · v{task.rev}</small>
@@ -344,14 +282,15 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
       <button type="button" className={view==='comments'?'active':''} aria-pressed={view==='comments'} onClick={()=>switchView('comments')}>评论 <small>{comments.length}</small></button>
       {rounds.length>0&&<button type="button" className={view==='checkpoints'?'active':''} aria-pressed={view==='checkpoints'} onClick={()=>switchView('checkpoints')}>执行轮次 <small>{rounds.length}</small></button>}
       <span className="task-changes-spacer"/>
-      {projects.length>0&&<button type="button" className={view==='import'?'active':''} aria-pressed={view==='import'} onClick={()=>{switchView('import');void readProjectChanges()}}>
-        <Plus aria-hidden="true"/> 添加项目变更
+      {!reviewing&&projects.length>0&&<button type="button" className={view==='import'?'active':''} aria-pressed={view==='import'} onClick={()=>{switchView('import');void readProjectChanges()}}>
+        <Plus aria-hidden="true"/> {t('taskChanges.addProjectChanges')}
       </button>}
-      {(committable.length>0||!!task.changeCommits?.length)&&<button type="button" className={view==='commit'?'active':''} aria-pressed={view==='commit'} onClick={()=>switchView('commit')}>
-        <GitCommit aria-hidden="true"/> Git 提交
+      {!!task.changeCommits?.length&&<button type="button" className={view==='commits'?'active':''} aria-pressed={view==='commits'} onClick={()=>switchView('commits')}>
+        <GitCommit aria-hidden="true"/> {t('taskChanges.commitHistory')}
       </button>}
+      {canApprove&&<button type="button" className="primary" disabled={locked} onClick={()=>void approve()}>{t('taskChanges.passAndCommit')}</button>}
     </nav>
-    {(error||task.changesError)&&<p role="alert" className="task-change-notice amber">{error||task.changesError}</p>}
+    {error&&<p role="alert" className="task-change-notice amber">{error}</p>}
     {result&&<p role="status" className="task-change-notice green">{result}</p>}
     {view==='diff'&&(active?<div className="task-changes-split">
       <div className="task-changes-files" aria-label="已关联文件">{groupFiles(changes).map(([root,files])=><section key={root}>
@@ -382,27 +321,18 @@ export function TaskChanges({request,task,onClose}:{request:Request,task:Task,on
         <ChangesDiff key={`${round.id}:${fileKey(roundFile)}`} file={roundFile} comments={[]} version={round.version}/>
       </div>
     </>}
-    {view==='import'&&<div className="task-change-action-area">
+    {!reviewing&&view==='import'&&<div className="task-change-action-area">
       <header><h3>选择要关联的项目文件</h3><button type="button" aria-label="刷新项目变更" title="刷新项目变更" disabled={loading} onClick={()=>void readProjectChanges()}><RefreshCw/></button></header>
       {loading?<p role="status" className="muted">正在读取项目变更…</p>:importable.length?<FileSelection files={importable} checked={checked} toggle={toggle} projectName={name}/>:
         <p className="muted">没有可添加的项目变更。</p>}
       <button type="button" className="primary" disabled={loading||!selectionCount||locked} onClick={importFiles}>关联{selectionCount?` ${selectionCount} 个`:'选中的'}文件</button>
     </div>}
-    {view==='commit'&&<div className="task-change-action-area">
-      {committable.length>0&&<form onSubmit={event=>{event.preventDefault();void commitSelected()}}>
-        <h3>选择要提交的文件</h3>
-        <FileSelection files={committable} checked={checked} toggle={toggle} projectName={name}/>
-        {committable.some(file=>checked.has(fileKey(file))&&hasEarlierChanges(file))&&<p className="amber">选中的文件包含任务开始前已有的变更。Git 将提交文件的全部变更。</p>}
-        <label className="task-change-message">提交信息<textarea rows={2} required value={message} onChange={event=>setMessage(event.target.value)} placeholder="概述本次提交"/></label>
-        <button type="submit" className="primary" disabled={locked||!selectionCount||!message.trim()}>{locked?'正在处理…':`提交${selectionCount?` ${selectionCount} 个`:'选中的'}文件`}</button>
-      </form>}
-      {task.changeCommits?.length?<section className="task-change-commit-history" aria-label="提交记录"><h3>提交记录</h3>
-        {[...task.changeCommits].reverse().map(commit=><article key={JSON.stringify([commit.root,commit.hash])}>
-          <header><strong>{name(commit.root)}</strong><code title={commit.hash}>{commit.hash.slice(0,12)}</code></header>
-          <p>{commit.message}</p><small>{commit.paths.join('、')}</small>
-        </article>)}
-      </section>:null}
-    </div>}
+    {view==='commits'&&<section className="task-change-history task-change-commit-history" aria-label={t('taskChanges.commitHistory')}>
+      {[...task.changeCommits??[]].reverse().map(commit=><article key={JSON.stringify([commit.root,commit.hash])}>
+        <header><strong>{name(commit.root)}</strong><code title={commit.hash}>{commit.hash.slice(0,12)}</code></header>
+        <p>{commit.message}</p><small>{commit.paths.join('、')}</small>
+      </article>)}
+    </section>}
     {(view==='diff'||view==='comments')&&pending.length>0&&<footer className="task-change-feedback">
       <span>{pending.length} 条评论待发送</span>
       <button type="button" className="primary" disabled={sending||locked} onClick={()=>void sendFeedback()}>

@@ -1,31 +1,30 @@
 import type {ChatActionKey,ChatMessage,ChatRound,ChatStep,ChatTrace} from '../domain/workflow.ts'
-import type {ToolCall} from '../domain/requestFlow.ts'
-import {basePack,languagePacks} from '../i18n/registry.ts'
+import {visibleFlowText,type ToolCall} from '../domain/requestFlow.ts'
+import {basePack} from '../i18n/registry.ts'
 import type {createI18n} from '../i18n/messages.ts'
 import {cancelAsk,type AgentEvent} from '../platform/persistence'
 
 const actionKeys=Object.keys(basePack.messages).filter(key=>key.startsWith('chat.action.')) as ChatActionKey[]
 const actionKeySet=new Set<string>(actionKeys)
-const historicalTitles=new Map(languagePacks.flatMap(({messages})=>
-  actionKeys.map(key=>[messages[key],key] as const)))
-
-function stepTitleKey(step:ChatStep){
-  // Older local steps persisted only their rendered title. Provider events use different IDs.
-  const key=step.titleKey??(step.id.startsWith('local-')?historicalTitles.get(step.title):undefined)
-  return key&&actionKeySet.has(key)?key:undefined
-}
+const providerStepKeys=new Map<string,Parameters<ReturnType<typeof createI18n>['t']>[0]>([
+  ['执行命令','chat.step.command'],
+  ['更改文件','chat.step.changeFiles'],
+  ['调用工具','chat.step.tool'],
+  ['管理子任务','chat.step.manageTasks'],
+  ['搜索网页','chat.step.webSearch'],
+  ['更新计划','chat.step.plan'],
+  ['读取文件','chat.step.readFiles'],
+  ['写入文件','chat.step.writeFiles'],
+  ['编辑文件','chat.step.editFiles'],
+  ['查找文件','chat.step.findFiles'],
+  ['搜索内容','chat.step.searchContent'],
+  ['打开网页','chat.step.openWeb'],
+  ['委派子任务','chat.step.delegate']
+])
 
 export function chatStepTitle(step:ChatStep,t:ReturnType<typeof createI18n>['t']){
-  const key=stepTitleKey(step)
+  const key=step.titleKey??providerStepKeys.get(step.title)
   return key?t(key):step.title
-}
-
-export function chatStepDetail(step:ChatStep,t:ReturnType<typeof createI18n>['t']){
-  if(stepTitleKey(step)==='chat.action.write_plan'){
-    if(step.detail===basePack.messages['chat.plan.product'])return t('chat.plan.product')
-    if(step.detail===basePack.messages['chat.plan.technical'])return t('chat.plan.technical')
-  }
-  return step.detail
 }
 
 // UI subscribers observe live output. The scheduler saves checkpoints independently of the active tab.
@@ -58,20 +57,20 @@ export class ChatRun {
   check(){
     if(this.stopping)throw Error('已停止生成')
   }
-  async stop(){
-    if(this.stopping)return
+  async stop(keepStopped=false){
+    if(this.stopping||this.question.trace)return
     this.stopping=true
     this.publish()
     if(this.requestId){
       try{await cancelAsk(this.requestId)}
       catch(error){
-        this.stopping=false
+        if(!keepStopped)this.stopping=false
         this.publish()
         throw error
       }
     }
   }
-  async ask(invoke:(live:{runId:string,onEvent:(event:AgentEvent)=>void})=>Promise<string>,structured:boolean){
+  async ask(invoke:(live:{runId:string,onEvent:(event:AgentEvent)=>void})=>Promise<string>){
     this.check()
     const runId=this.requestId=crypto.randomUUID()
     const index=this.rounds.length
@@ -89,8 +88,9 @@ export class ChatRun {
         if(this.stopping)return
         if('type' in event){
           if(event.type==='session'){this.session?.(event.id);return}
-          if(structured||/^\s*(?:```(?:json)?\s*)?\{\s*"(?:ply2|message|calls)"\s*:/.test(event.text))return
-          this.text=event.text
+          const text=visibleFlowText(event.text)
+          if(text===undefined||text===this.text)return
+          this.text=text
         }else{
           const id=index+'-'+event.id
           const previous=this.steps.get(id)
@@ -101,6 +101,7 @@ export class ChatRun {
         this.publish()
       }})
       this.check()
+      this.text=visibleFlowText(answer,true)??this.text
       round.outcome='done'
       return answer
     }catch(error){
@@ -137,6 +138,9 @@ export class ChatRun {
     this.steps.set(id,{id,title:titleKey?basePack.messages[titleKey]:name,titleKey,detail,status,startedAt:now,finishedAt:now})
     this.publish()
   }
+  clearText(){
+    this.text=''
+  }
   finish(outcome:ChatTrace['outcome']){
     const steps=this.actions
     const duration=this.elapsed()
@@ -146,5 +150,6 @@ export class ChatRun {
     }
     this.question.trace={agent:this.agent,model:this.model,steps,rounds:this.rounds,startedAt:this.started,duration,outcome,
       partial:outcome!=='done'&&this.text?this.text:undefined}
+    if(outcome==='done')this.clearText()
   }
 }

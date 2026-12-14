@@ -1,4 +1,4 @@
-import {taskReasonText, waiting, type Task, type Workspace} from './workflow.ts'
+import {manualAcceptance, taskReasonText, waiting, type Task, type Workspace} from './workflow.ts'
 
 export type PlanningEvent = {
   rev: number
@@ -7,13 +7,16 @@ export type PlanningEvent = {
   detail?: string
 }
 
-type Snapshot = Pick<Task, 'phase' | 'rev' | 'review' | 'test' | 'accepted' | 'evidence' | 'reason'> & {manual: boolean}
+type Outcomes = Pick<Task, 'phase' | 'rev' | 'review' | 'test' | 'accepted' | 'manualAcceptance' | 'evidence' | 'reason'>
+type Snapshot = Outcomes & {manual: boolean}
+const manualAcceptanceDetail = '用户明确授权当前版本验收。'
 
-function knownOutcomes(task: Pick<Task, 'rev' | 'phase' | 'review' | 'test' | 'accepted' | 'evidence' | 'reason'>): PlanningEvent[] {
+function knownOutcomes(task: Outcomes): PlanningEvent[] {
   const events: PlanningEvent[] = []
   if (task.review === task.rev) events.push({kind: '审查通过', rev: task.rev})
   if (task.test === task.rev) events.push({kind: '测试通过', rev: task.rev, detail: task.evidence})
-  if (task.accepted === task.rev) events.push({kind: '已验收', rev: task.rev})
+  if (task.accepted === task.rev) events.push({kind: '已验收', rev: task.rev,
+    ...(manualAcceptance(task) ? {detail: manualAcceptanceDetail} : {})})
   if (task.reason) events.push({kind: '已退回', rev: task.rev, detail: taskReasonText(task.reason)})
   return events
 }
@@ -29,8 +32,8 @@ export function trackPlanning(workspace: Workspace, edit: () => void) {
   const previous = new Map<Task, Snapshot>()
   for (const request of workspace.requests) {
     for (const task of request.tasks) {
-      const {phase, rev, review, test, accepted, evidence, reason} = task
-      previous.set(task, {phase, rev, review, test, accepted, evidence, reason, manual: !!task.draft})
+      const {phase, rev, review, test, accepted, manualAcceptance, evidence, reason} = task
+      previous.set(task, {phase, rev, review, test, accepted, manualAcceptance, evidence, reason, manual: !!task.draft})
     }
   }
   edit()
@@ -54,7 +57,8 @@ export function trackPlanning(workspace: Workspace, edit: () => void) {
       if (task.reason && (before.reason !== task.reason || before.rev !== task.rev)) add('已退回', taskReasonText(task.reason))
       if (task.review === task.rev && before.review !== task.review) add('审查通过')
       if (task.test === task.rev && before.test !== task.test) add('测试通过', task.evidence)
-      if (task.accepted === task.rev && before.accepted !== task.accepted) add('已验收')
+      if (task.accepted === task.rev && before.accepted !== task.accepted)
+        add('已验收', manualAcceptance(task) ? manualAcceptanceDetail : undefined)
       if (task.phase === '审查' && (task.phase !== before.phase || task.rev !== before.rev) && task.review !== task.rev && !waiting(request, task).length) add('提交审查')
       if (task.phase === '开发' && task.phase !== before.phase && task.rev === before.rev) add('阶段更新', task.phase)
     }

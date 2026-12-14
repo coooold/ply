@@ -408,49 +408,12 @@ async fn verify_project_files(
 async fn run_tests(
     state: State<'_, Repositories>,
     root: String,
-    path: String,
-    expected: String,
-    head: String,
     runner: String,
 ) -> Result<ply_store::runner::Report, String> {
-    run_project_tests(state, root, runner, move |projects, root| {
-        projects.verify(root, &path, &expected, &head)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn run_tests_files(
-    state: State<'_, Repositories>,
-    root: String,
-    files: Vec<repository::FileChange>,
-    runner: String,
-) -> Result<ply_store::runner::Report, String> {
-    run_project_tests(state, root, runner, move |projects, root| {
-        projects.verify_files(root, &files)
-    })
-    .await
-}
-
-async fn run_project_tests(
-    state: State<'_, Repositories>,
-    root: String,
-    runner: String,
-    verify_files: impl Fn(&repository::Projects, &str) -> Result<(), String> + Send + 'static,
-) -> Result<ply_store::runner::Report, String> {
-    let repositories = Arc::clone(state.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        let verify = || {
-            let projects = repositories.lock().map_err(|e| e.to_string())?;
-            verify_files(&projects, &root)?;
-            projects.authorized_root(&root)
-        };
-        let report = ply_store::runner::run(&verify()?, &runner)?;
-        verify()?;
-        Ok(report)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let directory = with_projects(&state, move |projects| projects.authorized_root(&root)).await?;
+    tauri::async_runtime::spawn_blocking(move || ply_store::runner::run(&directory, &runner))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -535,6 +498,7 @@ fn main() {
             workflow::storage_info,
             workflow::choose_storage_root,
             workflow::configure_storage,
+            workflow::git_workspace_status,
             workflow::prepare_git_flow,
             workflow::verify_git_flow,
             workflow::activate_git_flow,
@@ -543,7 +507,6 @@ fn main() {
             workflow::auto_merge_git_flow,
             checkpoints::restore_task_checkpoint,
             workflow::snapshot_task_changes,
-            workflow::verify_committed_task_paths,
             workflow::commit_task_changes,
             workflow::run_auto_tests,
             ask,
@@ -576,8 +539,7 @@ fn main() {
             verify_project,
             write_project_files,
             verify_project_files,
-            run_tests,
-            run_tests_files
+            run_tests
         ])
         .run(context)
         .expect("Ply2 启动失败");

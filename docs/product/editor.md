@@ -4,6 +4,21 @@
 
 在[设置 → 编辑器](../settings.md#编辑器主题)切换深色和浅色。代码、Markdown 源码、Markdown 所见即所得和设置示例即时预览。保存后由 `Workspace.settings.editorTheme` 持有偏好，旧工作区默认深色。预览值随设置窗口关闭而清除。CodeMirror 通过 `Compartment` 就地换色，Markdown 使用局部样式，切换时保留草稿、选区、撤销历史和读写状态。
 
+### 共享配色接入
+
+[主题目录](../../src/domain/editorThemes.ts)定义显示顺序、主题 ID 和深浅属性。`Workspace.settings.editorTheme` 保存 ID，工作区加载时通过 `resolveEditorTheme` 解析。缺失或未知值使用 `dark`。
+
+[共享配色表](../../src/ui/editor-theme.css)按 ID 列出完整的变量和值。设置示例、源码编辑区和文件 Markdown 编辑区各自在容器上设置 `data-editor-theme={editorTheme}`，子元素按需继承变量。设置对话框、工作台、差异视图和技能编辑器沿用各自的配色。
+
+| 变量 | 用途 |
+| --- | --- |
+| `--editor-color-scheme` | 编辑器容器的原生控件深浅模式，用于局部 `color-scheme`。 |
+| `--code-editor-*` | 源码和设置示例的背景、正文、行号和分隔线。也包含光标、选区、搜索命中、补全和导航等状态配色。 |
+| `--code-token-*` | 设置示例和源码共用的关键字、字符串、数字、类型、注释和函数配色。 |
+| `--md-*` | 所见即所得 Markdown 的正文、标题、链接、代码块、工具栏、选区和查找配色。 |
+
+源码编辑器用目录中的 `dark` 属性选择 CodeMirror 深浅基底，保留现有 `Compartment` 更新路径。组件在原有容器上更新主题属性，并保留编辑器实例和文件标识。
+
 ## 打开文件和管理标签
 
 - 在项目文件树单击文件，或双击 Shift 打开全局搜索。搜索可按文件、类与类型、符号、文本、需求与会话、操作筛选。在文件类别中，路径末尾可加 `:行:列` 定位。内容搜索可以匹配尚未保存的编辑缓冲。按 Esc 关闭搜索。

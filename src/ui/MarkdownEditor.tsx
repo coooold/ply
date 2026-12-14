@@ -1,12 +1,13 @@
 import {useLayoutEffect,useRef,useState} from 'react'
 import {Editor} from '@tiptap/core'
 import {CodeXml,SquarePen} from 'lucide-react'
-import type {EditorTheme} from '../domain/workflow.ts'
+import type {EditorTheme} from '../domain/editorThemes.ts'
 import {MarkdownToolbar} from './MarkdownToolbar'
 import {MarkdownInsert} from './MarkdownInsert'
 import {MarkdownFind,clearFindHighlights,findHighlight,type FindRequest} from './MarkdownFind'
 import {pasteMarkdown} from './markdownPaste'
 import {extensions,markdownWriter,parseMarkdown} from './markdownDocument'
+import './editor-theme.css'
 import './markdown-editor.css'
 
 export const isMarkdown=(path:string)=>/\.(md|markdown)$/i.test(path)
@@ -35,7 +36,7 @@ type MarkdownDocument=ReturnType<typeof createDocument>
 const documents=new WeakMap<object,MarkdownDocument>()
 
 export function MarkdownEditor(props:Props){
-  const {scope,path,text,writable,focusEmpty,editorTheme='dark'}=props
+  const {scope,path,text,writable,focusEmpty,editorTheme}=props
   const host=useRef<HTMLDivElement>(null)
   const [active,setActive]=useState<MarkdownDocument>()
   const [search,find]=useState<FindRequest & {owner:Editor}>()

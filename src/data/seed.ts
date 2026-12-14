@@ -1,16 +1,34 @@
-import {defaults, done, needsProjectTests, passedRun, type ChatProject, type SoloChat, type Workspace} from '../domain/workflow.ts'
+import {defaults, done, manualAcceptance, needsProjectTests, passedRun, thread, type ChatProject, type Request, type SoloChat, type Workspace} from '../domain/workflow.ts'
 import {planningHistory} from '../domain/planning.ts'
-import {createFlow, nodeReached, upgradePlanningDefinition} from '../domain/flowDefinition.ts'
+import {resolveEditorTheme} from '../domain/editorThemes.ts'
+import {createFlow, nodeReached, planningStep, upgradePlanningDefinition} from '../domain/flowDefinition.ts'
+import {conversationOptions} from '../domain/agents.ts'
 import {resolveLocale} from '../i18n/registry.ts'
+
+function migratePlanning(request:Request&{needsPlan?:boolean,planError?:string,planSupplement?:string}){
+  const flow=request.flow!
+  const {current}=flow
+  const legacy=request.needsPlan||request.planError||request.planSupplement||
+    request.autoDeliver&&current===flow.definition.nodes[0].id&&request.brief
+  if(legacy&&current&&planningStep(flow.definition,current)){
+    const channel=flow.sessions[current]??={...thread(request.talk.agent),model:request.talk.model}
+    if(!channel.active&&!channel.queue?.length&&!channel.hold&&!channel.awaitingReply&&
+      channel.messages.every(message=>message.planning)){
+      const text=request.planSupplement||request.brief||'请继续当前节点。'
+      channel.queue=[{id:crypto.randomUUID(),at:Date.now(),text,options:conversationOptions(channel)}]
+    }
+    if(request.planError)channel.messages.push({from:'系统',text:request.planError,planning:true})
+  }
+  delete request.needsPlan
+  delete request.planError
+  delete request.planSupplement
+}
 
 export function upgrade(workspace: Workspace) {
   const defaultSettings = defaults()
   workspace.settings = {...defaultSettings, ...workspace.settings}
   workspace.settings.locale = resolveLocale(workspace.settings.locale)
-  const {editorTheme} = workspace.settings
-  if (editorTheme !== 'dark' && editorTheme !== 'light') {
-    workspace.settings.editorTheme = defaultSettings.editorTheme
-  }
+  workspace.settings.editorTheme = resolveEditorTheme(workspace.settings.editorTheme)
   delete (workspace.settings as {width?:number}).width
   const legacy: Workspace & {queue?: string[]} = workspace
   delete legacy.queue
@@ -21,11 +39,12 @@ export function upgrade(workspace: Workspace) {
   for (const request of workspace.requests) {
     request.flow??=createFlow()
     request.flow.definition=upgradePlanningDefinition(request.flow.definition)
+    migratePlanning(request)
     if (request.activeNode && !nodeReached(request.flow, request.activeNode)) delete request.activeNode
     delete (request as {overview?: boolean}).overview
     delete (request as {pendingPlanId?: string}).pendingPlanId
     for (const task of request.tasks) {
-      if (!needsProjectTests(task) || !['验收', '已验收'].includes(task.phase) || passedRun(task)) continue
+      if (manualAcceptance(task) || !needsProjectTests(task) || !['验收', '已验收'].includes(task.phase) || passedRun(task)) continue
       if (done(task)) {
         if (task.legacyManualAcceptance === task.rev) continue
         task.legacyManualAcceptance = task.rev

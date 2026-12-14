@@ -10,7 +10,7 @@ const writePlan=tool('write_plan')
 const createTasks=tool('create_tasks')
 const product='# 订单导出\n\n## 产品目标\n下载最近一个月的订单\n\n## 验收条件\n- 导出的订单数量等于筛选结果'
 
-test('方案修订保留验证历史并同步快照，重试或遇到分歧时保留状态',()=>{
+test('方案修订保留验证历史并同步快照，重试不增版本，旧副本跟随最新写入',()=>{
   const w=seed(),r=request('订单导出','web')
   w.requests.push(r)
   r.primaryRoot='C:/web'
@@ -39,9 +39,10 @@ test('方案修订保留验证历史并同步快照，重试或遇到分歧时�
   assert.deepEqual(r,unchanged)
 
   legacy.source.text='# 尚未核对的方案'
-  const before=structuredClone(r)
-  assert.throws(()=>writePlan(r,{document:'product',markdown:revised+'\n- 保留导出日志'}),/方案文档已有其他修改/)
-  assert.deepEqual(r,before)
+  const latest=revised+'\n- 保留导出日志'
+  writePlan(r,{document:'product',markdown:latest})
+  assert.equal(t.rev,rev+2)
+  assert.deepEqual([source.text,legacy.source.text,current.source.text],[latest,latest,latest])
 })
 
 test('跨项目开发任务保留交接和前向依赖，重试稳定且无效批次不落盘',()=>{

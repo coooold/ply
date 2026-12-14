@@ -804,8 +804,9 @@ pub fn finish(
     requirement_id: &str,
     workspaces: &[ProjectWorkspace],
     merge_to_default: bool,
+    expected_heads: Option<&[String]>,
 ) -> Result<(), String> {
-    match finish_workspaces(requirement_id, workspaces, merge_to_default, None)? {
+    match finish_workspaces(requirement_id, workspaces, merge_to_default, expected_heads)? {
         MergeResult::Merged => Ok(()),
         MergeResult::Conflict { conflicts } => Err(conflicts
             .iter()

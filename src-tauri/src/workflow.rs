@@ -2,7 +2,7 @@ use crate::{storage::Storage, with_projects, Database, Repositories};
 use ply_store::{
     auto_tests,
     git_flow::{self, Mode, ProjectInput, ProjectWorkspace, SwitchBlocker},
-    repository::Projects,
+    repository::{GitWorkspaceStatus, Projects},
     task_changes::{self, FileChange},
 };
 use serde_json::Value;
@@ -12,6 +12,14 @@ use std::{
     sync::Arc,
 };
 use tauri::State;
+
+#[tauri::command]
+pub async fn git_workspace_status(
+    state: State<'_, Repositories>,
+    root: String,
+) -> Result<GitWorkspaceStatus, String> {
+    with_projects(&state, move |projects| projects.git_workspace_status(&root)).await
+}
 
 #[tauri::command]
 pub async fn run_auto_tests(
@@ -43,19 +51,6 @@ pub async fn snapshot_task_changes(
         } else {
             task_changes::snapshot(&directory, &root)
         }
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn verify_committed_task_paths(
-    state: State<'_, Repositories>,
-    root: String,
-    files: Vec<task_changes::CommittedPath>,
-) -> Result<Vec<bool>, String> {
-    with_projects(&state, move |projects| {
-        let directory = projects.authorized_root(&root)?;
-        task_changes::verify_committed_paths(&directory, &files)
     })
     .await
 }
@@ -199,10 +194,11 @@ pub async fn finish_git_flow(
     id: String,
     workspaces: Vec<ProjectWorkspace>,
     merge: bool,
+    expected_heads: Option<Vec<String>>,
 ) -> Result<(), String> {
     with_projects(&state, move |projects| {
         authorize(projects, &workspaces)?;
-        git_flow::finish(&id, &workspaces, merge)
+        git_flow::finish(&id, &workspaces, merge, expected_heads.as_deref())
     })
     .await
 }

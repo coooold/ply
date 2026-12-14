@@ -1,67 +1,112 @@
+import {requestScope} from '../domain/directories.ts'
 import {requestHandoffPath,requestPlanFile,requestPlanPath,requestPlanReferences} from '../domain/planFiles.ts'
-import {done,type Request,type Task,type TaskChange} from '../domain/workflow.ts'
-import type {FileChange} from '../platform/taskChanges.ts'
-import {handoffText} from './agentHandoff.ts'
+import {done,type Request,type Task,type Workspace} from '../domain/workflow.ts'
+import {checkDrafts,gitWorkspaceStatus,type GitWorkspaceStatus} from '../platform/gitFlow.ts'
+import {commitFiles,snapshot,type FileChange} from '../platform/taskChanges.ts'
+import {persistAgentHandoff} from './agentHandoff.ts'
 
-type RecordedChange={task:Task,file:TaskChange}
-
-function acceptedChanges(file:FileChange,records:RecordedChange[]){
-  if(!file.beforeVersion&&file.status!=='added'||!file.afterVersion&&file.status!=='deleted')return false
-  // A later task may continue an earlier task's accepted edit to the same file.
-  // Every change must connect Git's base to the exact file we are about to commit.
-  const remaining=new Set(records)
-  let version=file.beforeVersion
-  let content=file.before
-  while(remaining.size){
-    const next=[...remaining].filter(({file:change})=>change.beforeVersion===version&&change.before===content)
-    if(next.length!==1)return false
-    const record=next[0],change=record.file
-    if(change.branch!==file.branch||change.baseVersion!==file.beforeVersion)return false
-    remaining.delete(record)
-    version=change.afterVersion
-    content=change.after
+function deliveryOwners(request:Request,root:string){
+  const owners=new Map<string,Set<Task>>()
+  function add(path:string,task:Task){
+    const tasks=owners.get(path)??new Set()
+    tasks.add(task)
+    owners.set(path,tasks)
   }
-  return version===file.afterVersion&&content===file.after
+  for(const task of request.tasks.filter(done)){
+    for(const file of task.changes??[])if(file.root===root)add(file.path,task)
+  }
+  for(const {document,path} of requestPlanReferences(request)??[]){
+    if(requestPlanPath(request,path)?.root===root)add(path,requestPlanFile(request,document)!.task)
+  }
+  return owners
 }
 
-export function deliverySelection(request:Request,root:string,branch:string,head:string,files:FileChange[]){
-  const plans=new Map((requestPlanReferences(request)??[]).flatMap(({document,path})=>{
-    const {source,task}=requestPlanFile(request,document)!
-    return requestPlanPath(request,path)?.root===root?[[path,{source,task}] as const]:[]
-  }))
-  const pending=new Map<string,RecordedChange[]>()
-  for(const task of request.tasks.filter(done))for(const file of task.changes??[]){
-    if(file.commit||file.root!==root)continue
-    const records=pending.get(file.path)??[]
-    records.push({task,file})
-    pending.set(file.path,records)
-  }
-  const sources=new Map<Task,string[]>()
+export function deliverySelection(request:Request,root:string,branch:string,head:string,files:FileChange[],
+  changes:GitWorkspaceStatus['changes']=[]){
+  const known=new Set(deliveryOwners(request,root).keys())
   const handoff=requestHandoffPath(request)
-  const selected=files.map(file=>{
-    const {path}=file
-    if(file.root!==root||file.branch!==branch||file.head!==head)throw Error(`${path} 的 Git 分支或版本已变化，请核对需求分支。`)
-    const records=pending.get(path)
-    const plan=plans.get(path)
-    if(plan&&file.status!=='deleted'&&!file.binary&&file.after===plan.source.text){
-      sources.set(plan.task,[...sources.get(plan.task)??[],path])
-    }else if(handoff?.root===root&&handoff.path===path&&file.status!=='deleted'&&!file.binary&&file.after===handoffText(request)){
-      return {file,records:[]}
-    }else if(!records)throw Error(`${path} 不属于当前需求的已验收变更，请先处理该文件。`)
-    if(records&&!acceptedChanges(file,records))throw Error(`${path} 包含与已验收版本不一致的改动，请核对任务变更。`)
-    pending.delete(path)
-    return {file,records:records??[]}
+  if(handoff?.root===root)known.add(handoff.path)
+
+  const available=new Set(files.map(file=>file.path))
+  for(const {path,originalPath} of changes){
+    if(originalPath&&![path,originalPath].every(path=>known.has(path)&&available.has(path))){
+      known.delete(path)
+      known.delete(originalPath)
+    }
+  }
+  return files.filter(file=>{
+    if(file.root!==root||file.branch!==branch||file.head!==head)
+      throw Error(`${file.path} 的 Git 分支或版本已变化，请重新检查交付改动。`)
+    return known.has(file.path)
   })
-  if(pending.size)throw Error(`${pending.keys().next().value} 的已验收改动已不在工作区，请核对任务变更。`)
-  return {selected,sources}
 }
 
-export function recordDeliveryCommit(selection:ReturnType<typeof deliverySelection>,root:string,hash:string,message:string){
-  const paths=new Map(selection.sources)
-  const at=new Date().toISOString()
-  for(const {file,records} of selection.selected)for(const record of records){
-    record.file.commit=hash
-    paths.set(record.task,[...new Set([...paths.get(record.task)??[],file.path])])
+type DeliveryProject={root:string,branch?:string}
+
+export class PendingDeliveryError extends Error {}
+
+function deliveryProjects(request:Request,w:Workspace):DeliveryProject[]{
+  if(request.gitFlow?.workspaces.length)
+    return request.gitFlow.workspaces.map(({workspaceRoot:root,branch})=>({root,branch}))
+  const roots=new Set([request.primaryRoot,...request.projectRoots??[],...requestScope(request).map(p=>p.root)])
+  return [...roots].flatMap(root=>root&&!w.projects?.some(p=>p.root===root&&p.folder)?[{root}]:[])
+}
+
+async function readStatus({root,branch}:DeliveryProject){
+  try{
+    const status=await gitWorkspaceStatus(root)
+    if(branch&&status.branch!==branch)throw Error('请切回需求分支 '+branch+'。')
+    return {root,...status}
+  }catch(error){throw Error(root+' · '+messageOf(error))}
+}
+
+const messageOf=(error:unknown)=>error instanceof Error?error.message:String(error)
+
+function recordCommit(request:Request,root:string,files:FileChange[],hash:string,message:string){
+  const owners=deliveryOwners(request,root)
+  const pathsByTask=new Map<Task,string[]>()
+  for(const {path} of files)for(const task of owners.get(path)??[]){
+    const paths=pathsByTask.get(task)??[]
+    paths.push(path)
+    pathsByTask.set(task,paths)
   }
-  for(const [task,files] of paths)(task.changeCommits??=[]).push({root,hash,paths:files,message,at})
+  const at=new Date().toISOString()
+  // A delivery commit records the paths Git committed. The stored task diff remains its historical snapshot.
+  for(const [task,paths] of pathsByTask)(task.changeCommits??=[]).push({root,hash,paths,message,at})
+}
+
+export async function commitDelivery(request:Request,w:Workspace,check:()=>void,edit:(action:()=>void)=>boolean){
+  const projects=deliveryProjects(request,w)
+  const flow=request.gitFlow
+  const autoCommit=request.autoDeliver&&flow?.mode==='branch'&&flow.merge&&flow.autoMerge===true
+  if(autoCommit)checkDrafts(w,flow.workspaces.flatMap(ws=>[ws.workspaceRoot,ws.projectRoot]))
+  await persistAgentHandoff(request,check)
+  check()
+  const initial=await Promise.all(projects.map(readStatus))
+  const errors:string[]=[]
+  if(autoCommit){
+    for(const {root,branch,head,changes} of initial){
+      if(!changes.length)continue
+      try{
+        const files=deliverySelection(request,root,'refs/heads/'+branch,head,await snapshot(root),changes)
+        check()
+        if(!files.length)continue
+        const message='交付 '+request.title
+        const hash=await commitFiles(root,message,files,true)
+        if(!edit(()=>recordCommit(request,root,files,hash,message)))throw Error('已创建 Git 提交 '+hash+'，保存提交记录失败。')
+      }catch(error){
+        check()
+        errors.push(root+' · '+messageOf(error))
+      }
+    }
+  }
+  const statuses=autoCommit?await Promise.all(projects.map(readStatus)):initial
+  check()
+  const pending=statuses.flatMap(({root,changes})=>{
+    const paths=new Set(changes.flatMap(({path,originalPath})=>originalPath?[originalPath,path]:[path]))
+    return paths.size?[root+'\n'+[...paths].map(path=>'  '+path).join('\n')]:[]
+  })
+  if(pending.length||errors.length)
+    throw new PendingDeliveryError(['请在以下仓库提交剩余 Git 改动，然后重试归档。',...pending,...errors].join('\n'))
+  return Object.fromEntries(statuses.map(({root,head})=>[root,head]))
 }

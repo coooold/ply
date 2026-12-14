@@ -1,9 +1,58 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {seed} from '../src/data/seed.ts'
+import {EDITOR_THEMES,resolveEditorTheme} from '../src/domain/editorThemes.ts'
+import {sessionEditor} from '../src/domain/sessionEditor.ts'
 import {flush,load,persist,saveWorkspaceSettings} from '../src/platform/persistence.ts'
 
-test('a failed language save can be retried without losing concurrent workspace edits',async()=>{
+test('the editor theme directory exposes ordered choices with stable settings values',()=>{
+  assert.deepEqual(EDITOR_THEMES,[
+    {id:'dark',label:'深色',dark:true},
+    {id:'light',label:'浅色',dark:false},
+    {id:'midnight',label:'午夜蓝',dark:true},
+    {id:'warm-light',label:'暖白',dark:false},
+    {id:'high-contrast-dark',label:'高对比深色',dark:true},
+  ])
+  for(const {id} of EDITOR_THEMES)assert.equal(resolveEditorTheme(id),id)
+})
+
+test('workspace load restores saved editor themes and defaults when the saved theme is unavailable',async t=>{
+  const {load}=await import('../src/platform/persistence.ts?editor-theme-load')
+  const w=seed()
+  const draft='unsent draft'
+  const fileDraft='const unsaved = true'
+  const project={name:'Project',root:'C:/fixtures/project'}
+  w.chats.push({title:'Conversation',agent:'Codex',draft,messages:[],projects:[project],
+    editor:{active:0,tabs:[{...project,path:'src/sample.ts',draft:fileDraft}]}})
+  w.chat=0
+  let stored
+  globalThis.window={__TAURI__:{core:{invoke:async(command)=>{
+    assert.equal(command,'load')
+    return stored
+  }}}}
+  try{
+    const cases=[
+      {name:'original dark',theme:'dark',expected:'dark'},
+      {name:'original light',theme:'light',expected:'light'},
+      {name:'midnight',theme:'midnight',expected:'midnight'},
+      {name:'warm light',theme:'warm-light',expected:'warm-light'},
+      {name:'high contrast dark',theme:'high-contrast-dark',expected:'high-contrast-dark'},
+      {name:'older workspace missing a theme',theme:undefined,expected:'dark'},
+      {name:'unknown theme',theme:'unknown-theme',expected:'dark'},
+    ]
+    for(const {name,theme,expected} of cases)await t.test(name,async()=>{
+      stored={revision:1,data:JSON.stringify({...w,settings:{...w.settings,editorTheme:theme}})}
+      const reopened=await load()
+      assert.equal(reopened.settings.editorTheme,expected)
+      assert.equal(reopened.chats[reopened.chat].draft,draft)
+      assert.equal(sessionEditor(reopened).documentPath?.draft,fileDraft)
+    })
+  }finally{
+    delete globalThis.window
+  }
+})
+
+test('a failed settings save can be retried without losing concurrent workspace edits',async()=>{
   const w=seed()
   w.chats.push({title:'原始会话',agent:'Codex',draft:'初始草稿',messages:[]})
   w.chat=0
@@ -15,28 +64,30 @@ test('a failed language save can be retried without losing concurrent workspace 
     if(command==='load')return stored
     assert.equal(command,'save')
     assert.equal(expected,stored.revision)
-    writes.push(JSON.parse(data).settings.locale)
+    const {locale,editorTheme}=JSON.parse(data).settings
+    writes.push({locale,editorTheme})
     if(writes.length===1)throw Error('temporary write failure')
     if(writes.length===2){started.resolve();await release.promise}
     stored={revision:expected+1,data}
     return stored.revision
   }}}}
   try{
-    const prefs={locale:'en-US'}
+    const originalSettings={locale:'zh-CN',editorTheme:'dark'}
+    const prefs={locale:'en-US',editorTheme:'midnight'}
     await assert.rejects(saveWorkspaceSettings(w,prefs,w.limit),/temporary write failure/)
-    assert.equal(w.settings.locale,'zh-CN')
-    assert.equal((await load()).settings.locale,'zh-CN')
+    assert.partialDeepStrictEqual(w.settings,originalSettings)
+    assert.partialDeepStrictEqual((await load()).settings,originalSettings)
     const retry=saveWorkspaceSettings(w,prefs,w.limit)
     await started.promise
-    assert.equal(w.settings.locale,'zh-CN')
+    assert.partialDeepStrictEqual(w.settings,originalSettings)
     w.chats[0].draft='并发更新的草稿 English'
     persist(w,assert.fail)
     release.resolve()
     await retry
     await flush()
-    assert.equal(w.settings.locale,'en-US')
+    assert.partialDeepStrictEqual(w.settings,prefs)
     assert.deepEqual(await load(),w)
-    assert.deepEqual(writes,['en-US','en-US','en-US'])
+    assert.deepEqual(writes,[prefs,prefs,prefs])
   }finally{
     delete globalThis.window
   }

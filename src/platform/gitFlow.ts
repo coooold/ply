@@ -1,9 +1,15 @@
 import type {GitFlow,GitMergeConflict,GitMode,GitWorkspace,Request,Thread,Workspace} from '../domain/workflow.ts'
 import type {Association} from '../domain/requirements.ts'
-import {flush,invoke} from './persistence'
+import {flush,invoke} from './persistence.ts'
 import {projectsBusy,requestThreads} from '../domain/directories.ts'
+import type {GitChange} from './projects.ts'
 
 export const workflowNames={default:'默认分支',branch:'独立分支',worktree:'独立 Worktree'}
+
+export type GitWorkspaceStatus={branch:string,head:string,changes:GitChange[]}
+export function gitWorkspaceStatus(root:string){
+  return invoke<GitWorkspaceStatus>('git_workspace_status',{root})
+}
 
 function hasDrafts(w:Workspace,roots:string[]){
   const affected=(root?:string)=>!!root&&roots.includes(root)
@@ -35,17 +41,23 @@ export async function verifyGitFlow(r:Request){
   await invoke('verify_git_flow',{workspaces:r.gitFlow.workspaces})
 }
 
-export async function changeGitFlow(w:Workspace,flow:GitFlow,action:'activate'|'merge'|'keep'){
+function mergeHeads(flow:GitFlow,heads=flow.deliveryHeads){
+  if(heads)return flow.workspaces.map(({workspaceRoot})=>heads[workspaceRoot])
+}
+
+export async function changeGitFlow(w:Workspace,flow:GitFlow,action:'activate'|'merge'|'keep',heads?:Request['deliveryHeads']){
   const {id,workspaces}=flow
   checkDrafts(w,workspaces.flatMap(ws=>[ws.workspaceRoot,ws.projectRoot]))
   await flush()
   if(action==='activate')await invoke('activate_git_flow',{id,workspaces})
-  else await invoke('finish_git_flow',{id,workspaces,merge:action==='merge'})
+  else await invoke('finish_git_flow',{id,workspaces,merge:action==='merge',
+    expectedHeads:action==='merge'?mergeHeads(flow,heads):undefined})
 }
 
-export async function autoMergeGitFlow(w:Workspace,flow:GitFlow,expectedHeads?:string[]){
+export async function autoMergeGitFlow(w:Workspace,flow:GitFlow,heads?:Request['deliveryHeads']){
   const {id,workspaces}=flow
   checkDrafts(w,workspaces.flatMap(ws=>[ws.workspaceRoot,ws.projectRoot]))
   await flush()
-  return invoke<{status:'merged'}|{status:'conflict',conflicts:GitMergeConflict[]}>('auto_merge_git_flow',{id,workspaces,expectedHeads})
+  return invoke<{status:'merged'}|{status:'conflict',conflicts:GitMergeConflict[]}>('auto_merge_git_flow',
+    {id,workspaces,expectedHeads:mergeHeads(flow,heads)})
 }

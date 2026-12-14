@@ -57,6 +57,8 @@
 .sidebar-status button { padding: 4px; flex: none; }
 .sidebar-status svg { width: var(--tree-icon); height: var(--tree-icon); }
 .sidebar-context { flex: 1; padding: 4px; }
+.sidebar-context:has(> .sidebar-project-trigger) { padding: 0; }
+.sidebar-context > .sidebar-project-trigger { flex: 1; justify-content: flex-start; }
 #workspace-inbox-toggle {
   flex: 1;
   display: flex;
@@ -132,13 +134,13 @@
 .sidebar-flow-row[data-selected='true'] > .sidebar-flow-line { color: #c5dbff; background: var(--select); }
 .sidebar-flow-row:is([data-state='running'], [data-state='current']) { --flow-color: var(--blue); }
 .sidebar-flow-row[data-state='complete'] { --flow-color: var(--green); }
-.sidebar-flow-row[data-state='paused'] { --flow-color: var(--amber); }
+.sidebar-flow-row:is([data-state='paused'],[data-state='queued'],[data-state='held'],[data-state='blocked'],[data-state='awaitingReply']) { --flow-color: var(--amber); }
 .workspace-sidebar .line.sidebar-flow-node { flex: 1; gap: 3px; padding-right: 1px; }
 .sidebar-flow-node:disabled { color: var(--dim); }
 .sidebar-plan-add { color: var(--blue); width: 22px; height: 22px; }
 .workspace-sidebar .sidebar-flow-node > svg { width: 12px; height: 12px; }
 .sidebar-flow-node > :is(svg, small) { color: var(--flow-color); }
-.sidebar-flow-node > small { flex: none; white-space: nowrap; }
+.sidebar-flow-node > small { flex: none; max-width: 44%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sidebar-flow-run { width: 22px; height: 22px; }
 .sidebar-flow-run svg { width: 12px; height: 12px; }
 .sidebar-flow-row:is([data-state='running'], [data-state='current']) .sidebar-flow-run { color: var(--blue); }
@@ -158,6 +160,25 @@
 .sidebar-task:active { cursor: grabbing; }
 .sidebar-task-add { width: 22px; height: 22px; opacity: 0; }
 .sidebar-task-row:is(:hover, :focus-within) .sidebar-task-add { opacity: 1; }
+.sidebar-task-actions {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px 4px;
+  padding-bottom: 3px;
+}
+.sidebar-task-actions button {
+  gap: 4px;
+  min-height: 20px;
+  padding: 2px 4px;
+  color: var(--dim);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.sidebar-task-actions svg { width: 12px; height: 12px; }
+.sidebar-task-actions .sidebar-task-review { color: var(--blue); background: var(--select); }
+.sidebar-task-actions button:is(:hover, :focus-visible) { color: #d7dbe3; background: var(--select); }
 .sidebar-task-tree li[data-drop="before"] { box-shadow: inset 0 2px var(--blue); }
 .sidebar-task-tree li[data-drop="after"] { box-shadow: inset 0 -2px var(--blue); }
 .sidebar-task-tree li[data-drop="inside"] > .sidebar-task-row {

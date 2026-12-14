@@ -1,5 +1,6 @@
 import {requestHandoffPath,requestPlanFile,requestPlanReferences,savedPlan} from '../domain/planFiles.ts'
 import {handoffWorkflow,type HandoffWorkflow} from '../domain/requestFlow.ts'
+import {archived} from '../domain/flowDefinition.ts'
 import type {Request} from '../domain/workflow.ts'
 import {flush} from '../platform/persistence.ts'
 import {queuePlanOperation,readPlan,writePlan} from '../platform/planStorage.ts'
@@ -8,13 +9,15 @@ export function handoffText(request:Request){
   return JSON.stringify({schema:1,requirementId:request.id,workflow:handoffWorkflow(request)})
 }
 
-export function persistAgentHandoff(request:Request){
+export function persistAgentHandoff(request:Request,check:()=>void=()=>{}){
   return queuePlanOperation(request,async()=>{
     const location=requestHandoffPath(request)
     if(!location)return
     await flush()
     const {root,path}=location
     const disk=await readPlan(request,root,path)
+    check()
+    if(archived(request.flow))return disk?{path,text:disk.text}:undefined
     const text=handoffText(request)
     if(disk?.text!==text)await writePlan(request,root,path,text,disk)
     return {path,text}

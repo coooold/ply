@@ -1,36 +1,48 @@
 import {recordCheckpoint} from '../domain/checkpoints.ts'
-import {acceptVerifiedTask,nextDeliveryNode,prepareDeliveryNode,staleDeliveryFile} from '../domain/autoDelivery.ts'
-import {applyReview,applyTests,currentStep,deferAcceptance,guidance,soloGuidance,matchesVersion,repaired,reviewPrompt,reviewTask} from '../domain/automation.ts'
+import {acceptVerifiedTask,nextDeliveryNode,prepareDeliveryNode} from '../domain/autoDelivery.ts'
+import {applyReview,applyTests,changePathKey,currentStep,deferAcceptance,guidance,soloGuidance,repaired,reviewContext,reviewPrompt,reviewTask} from '../domain/automation.ts'
 import {testReceiptText} from '../domain/testReports.ts'
 import {autoTests} from '../platform/autoTests.ts'
 import {useEffect,useRef} from 'react'
 import {conversationOptions,supportsFast} from '../domain/agents.ts'
-import {flowOf,InvalidToolCallsError,nodeCapability,parseFlowReply,selectNode,type ToolCall} from '../domain/requestFlow.ts'
+import {flowOf,InvalidToolCallsError,nodeCapability,parseFlowReply,selectNode,toolResponse,type ToolCall} from '../domain/requestFlow.ts'
 import {continuationPrompt} from '../domain/sessionPrompt.ts'
 import {attachmentDisplayName,prepareContext} from '../domain/chatAttachments.ts'
 import {executionContext,soloContext} from '../domain/chatContext.ts'
 import {nodeStage,taskStage} from '../domain/pstack.ts'
-import {invalidate,openTask,waiting,type ChatMessage,type QueuedTurn,type Request,type Thread,type Checkpoint} from '../domain/workflow.ts'
+import {waiting,type ChatMessage,type QueuedTurn,type Request,type Thread,type Checkpoint} from '../domain/workflow.ts'
 import {taskDecision} from '../domain/conversation.ts'
-import {attributeChanges,blocked,nextTurn,planCandidates,readyTurns,runScope,targets,type Target} from '../domain/taskRuns.ts'
+import {attributeChanges,blocked,nextTurn,readyTurns,resumeInterrupted,runScope,scheduleDevelopment,targetIsBound,targets,type Target} from '../domain/taskRuns.ts'
 import {ChatRun} from './ChatRun'
-import {ask,flush} from '../platform/persistence'
+import {ask,flush,invoke as desktopInvoke} from '../platform/persistence'
 import {verifyGitFlow} from '../platform/gitFlow'
-import {readCommittedChanges,snapshot} from '../platform/taskChanges.ts'
+import {snapshot} from '../platform/taskChanges.ts'
 import {saveNodePlans,syncPlans} from '../application/planActions.ts'
 import {loadAgentHandoff,persistAgentHandoff} from '../application/agentHandoff.ts'
+import {commitDelivery,PendingDeliveryError} from '../application/commitDelivery.ts'
 import {isRequestHandoffFile,requestHandoffPath,withRequestPlanPaths} from '../domain/planFiles.ts'
 import {projectsBusy} from '../domain/directories.ts'
 import {createI18n,errorText,LocalizedError} from '../i18n/messages.ts'
 import type {Controller} from './context'
 import {conversationOptionsTool,conversationTools} from './conversationTools'
-import {planWithHost} from './usePlanning'
+import {requirementLink} from '../domain/requirements.ts'
 
 export {defaultsFor} from '../domain/agents.ts'
 
 type SessionHost=Pick<Controller,'w'|'edit'|'running'|'setRunning'|'loadProject'|'notify'|'locked'|'exclusive'|'showChanges'|'modal'>&
   Pick<Parameters<typeof conversationTools>[3],'saveConversationOptions'>
 const parseConversationReply=(reply:string)=>parseFlowReply(reply,conversationOptionsTool)
+
+async function linkedContent(url:string){
+  const source=await desktopInvoke<string>('read_requirement_link',{url})
+  const template=document.createElement('template')
+  template.innerHTML=source
+  template.content.querySelectorAll('script,style,noscript,svg,nav,footer,template').forEach(el=>el.remove())
+  const body=template.content.querySelector('article,main')??template.content
+  const text=body.textContent?.replace(/\s+/g,' ').trim()
+  if(!text)throw Error('链接中没有可读取的需求正文。')
+  return text.slice(0,7000)
+}
 
 function turnFor(channel:Thread,text:string,automatic:boolean,retryOf?:number):QueuedTurn{
   const attachments=retryOf!==undefined?channel.messages[retryOf]?.attachments:automatic?undefined:channel.attachments
@@ -40,70 +52,131 @@ function turnFor(channel:Thread,text:string,automatic:boolean,retryOf?:number):Q
 export function useSessionActions(host:SessionHost){
   const {w,edit,running,setRunning,loadProject,notify,locked}=host
   const runningJobs=useRef(running)
-  runningJobs.current=running
+  const pausing=useRef(new WeakMap<Request,Promise<void>>())
   function showNode(r:Request,id:string){
     return edit(()=>selectNode(w,r,id))
   }
   function openNode(request:Request,id:string){
     if(!showNode(request,id))return
     const flow=flowOf(request)
-    if(flow.sessions[id].active||flow.sessions[id].queue?.length)return
+    const channel=flow.sessions[id]
+    if(request.paused||id!==flow.current||channel.active)return
+    if(channel.hold){retryNode(request);return}
     const title=flow.definition.nodes.find(n=>n.id===id)!.title
-    void send(flow.sessions[id],'请执行「'+title+'」节点。')
+    if(channel.awaitingReply||channel.queue?.length||blocked({request,channel,node:id,title}))return
+    void send(channel,'请执行「'+title+'」节点。')
   }
 
-  function queueTasks(request:Request,candidates=planCandidates(request)){
-    for(const t of candidates){
-      const turn=turnFor(t.talk,'请根据需求方案完成当前任务，验证改动并说明结果。',true)
-      turn.execute=true
-      t.talk.queue=[turn]
+  function retryNode(request:Request){
+    const flow=request.flow
+    const channel=flow?.current?flow.sessions[flow.current]:undefined
+    if(!channel||channel.active||request.paused)return
+    edit(()=>resumeInterrupted(channel))
+  }
+  async function setRequestPaused(request:Request,paused:boolean,origin?:Thread){
+    const stopping=pausing.current.get(request)
+    if(stopping){
+      if(paused)return true
+      await stopping
     }
+    if(!w.requests.includes(request)||!edit(()=>{
+      const resuming=request.paused&&!paused
+      request.paused=paused
+      if(resuming){
+        const flow=request.flow
+        const channel=flow?.current?flow.sessions[flow.current]:undefined
+        if(channel&&(!channel.active||channel===origin)){
+          if(channel.hold==='已停止')resumeInterrupted(channel)
+          else if(!channel.hold&&!channel.awaitingReply&&!channel.queue?.length&&flow?.current&&
+            ['product','technical','plan'].includes(flow.current))
+            channel.queue=[turnFor(channel,'根据当前会话的补充和已保存的成果继续。',true)]
+        }
+      }
+    }))return false
+    if(paused){
+      const sessions=Object.values(request.flow?.sessions??{})
+      const stopped=Promise.all(runningJobs.current.filter(job=>job.channel!==origin&&sessions.includes(job.channel)&&
+        !job.channel.active?.continueQueue).map(async({run})=>{
+        try{await run.stop(true)}
+        catch(error){notify(String(error))}
+        await run.settled
+      })).then(()=>{})
+      pausing.current.set(request,stopped)
+      try{await stopped}
+      finally{pausing.current.delete(request)}
+    }
+    return true
   }
   function enqueuePlan(request:Request){
-    const candidates=planCandidates(request)
-    if(!candidates.length)return notify('没有尚未安排的开发任务')
-    edit(()=>queueTasks(request,candidates))
-    notify('已安排 '+candidates.length+' 个任务，按依赖执行')
+    let count=0
+    if(edit(()=>{count=scheduleDevelopment(request)}))
+      notify(count?'已安排 '+count+' 个任务，按依赖执行':'没有尚未安排的开发任务')
   }
 
-  async function send(channel:Thread,automatic?:string,retryIndex?:number,execute=false){
-    const text=(automatic??channel.draft).trim()
-    const turn=turnFor(channel,text,automatic!==undefined,retryIndex)
+  function sendUserText(channel:Thread,text:string){
+    return enqueue(channel,{kind:'explicit',text})
+  }
+  function send(channel:Thread,automatic?:string,retryIndex?:number,execute=false){
+    return enqueue(channel,automatic===undefined?{kind:'composer'}:{kind:'automatic',text:automatic,retryIndex,execute})
+  }
+  async function enqueue(channel:Thread,source:{kind:'composer'}|{kind:'explicit',text:string}|
+    {kind:'automatic',text:string,retryIndex?:number,execute:boolean}){
+    const text=(source.kind==='composer'?channel.draft:source.text).trim()
+    const retryIndex=source.kind==='automatic'?source.retryIndex:undefined
+    const turn=turnFor(channel,text,source.kind!=='composer',retryIndex)
+    if(source.kind==='explicit'){
+      if(!text||[channel.active?.turn,...channel.queue??[]].some(item=>item?.preserveDraft&&item.text===text))return false
+      turn.automatic=false
+      turn.preserveDraft=true
+    }
+    const execute=source.kind==='automatic'&&source.execute
     if(execute)turn.execute=true
     if(!text&&!turn.attachments?.length)return false
-    return edit(()=>{
+    const target=source.kind!=='automatic'?targets(w).find(item=>item.channel===channel):undefined
+    if(source.kind==='explicit'&&!target)return false
+    const interrupt=target?.node&&target.request?.flow?.current===target.node&&channel.active&&
+      !channel.messages[channel.active.index]?.trace&&
+      !channel.active.turn.control&&!channel.active.continueQueue?
+      runningJobs.current.find(job=>job.channel===channel)?.run:undefined
+    const saved=edit(()=>{
       const queue=channel.queue??=[]
-      const target=automatic===undefined?targets(w).find(item=>item.channel===channel):undefined
+      if(target?.task&&channel.hold&&!channel.interrupted)delete channel.hold
       // A blocked turn can still ask the Agent to resolve its own blocker. A
       // request about queued messages must be considered before those messages.
-      if(target&&(!!blocked(target)||!!target.request?.planError&&target.node===target.request.flow?.definition.nodes[0]?.id||
+      if(target&&((!target.node||target.request?.paused||channel.hold)&&!!blocked(target)||
         queue.length>0&&/排队|队列|queued|queue/i.test(text)))turn.control=true
       if(target?.task&&channel.pending)
         turn.editConfirmationId=channel.pending.confirmationId??=crypto.randomUUID()
       if(target?.task)turn.taskDecision=taskDecision(target.task,text)
+      if(interrupt&&channel.active)channel.active.continueQueue=true
       if(channel.hold&&!turn.control){
         delete channel.hold
         delete channel.interrupted
         queue.unshift(turn)
       }else queue.push(turn)
-      if(automatic===undefined){channel.draft='';delete channel.attachments}
+      if(source.kind==='composer'){channel.draft='';delete channel.attachments}
       else if(retryIndex!==undefined&&channel.draft.trim()===text)channel.draft=''
     })
+    // Let the node Agent handle the new message before the previous proposal can commit.
+    if(saved&&interrupt)void interrupt.stop(true).catch(error=>notify(String(error)))
+    return saved
   }
 
   // Re-evaluate after every workspace or running-set change. Claim slots before the first await.
   useEffect(()=>{
     if(locked)return
     for(const r of w.requests){
-      if(!r.autoDeliver||running.some(job=>job.channel===r.talk))continue
       const id=nextDeliveryNode(r)
       if(id)edit(()=>{
         const {channel,text}=prepareDeliveryNode(r,id)
         channel.queue=[turnFor(channel,text,true)]
-        if(id==='plan'&&r===w.requests[w.active]&&w.chat<0&&!r.activeNode&&r.selected===1)r.activeNode=id
+        const nodes=r.flow!.definition.nodes
+        const previous=nodes[nodes.findIndex(n=>n.id===id)-1]
+        if((id==='technical'||id==='plan')&&w.requests[w.active]===r&&w.chat<0&&w.panel==='需求与任务'&&
+          r.activeNode===previous?.id&&!r.flow!.sessions[previous.id]?.draft)selectNode(w,r,id)
       })
     }
-    for(const target of readyTurns(w,running))void start(target)
+    for(const target of readyTurns(w,runningJobs.current))void start(target)
   })
 
   async function start(target:Target){
@@ -111,7 +184,7 @@ export function useSessionActions(host:SessionHost){
     const tr:ReturnType<typeof createI18n>['t']=(key,params)=>createI18n(w.settings.locale).t(key,params)
     const queued=nextTurn(target)
     if(!queued||channel.active)return
-    const turn=!queued.automatic&&!queued.resume&&!queued.quality&&!queued.publishOnly&&queued.deferredNode===undefined?
+    const turn=!queued.automatic&&!queued.resume&&!queued.quality&&!queued.publishOnly?
       {...queued,options:conversationOptions(channel)}:queued
     const control=!!turn.control
     const {options:tuning,text:input,attachments,retryOf}=turn
@@ -130,7 +203,7 @@ export function useSessionActions(host:SessionHost){
     const prior=channel.nativeSession
     const continuing=!separate&&(agent==='Codex'||roots.length>0)&&prior?.scope===scope&&prior.agent===agent&&(retryOf===undefined||turn.resume)
     const pstack=id?nodeStage(id):task?taskStage(task):undefined
-    const question:ChatMessage={from:'我',quality:stage?.kind,text:input,attachments,retryOf:saved?.index??retryOf}
+    const question:ChatMessage={from:'我',turnId:turn.id,automatic:turn.automatic,quality:stage?.kind,text:input,attachments,retryOf:saved?.index??retryOf}
     const checkpoint:Checkpoint={turn,index:channel.messages.length,started:Date.now(),scope}
     const run=new ChatRun(question,agent,nativeId=>{
       if(!separate&&channel.active===checkpoint)edit(()=>{channel.nativeSession={id:nativeId,agent,scope}})
@@ -143,20 +216,18 @@ export function useSessionActions(host:SessionHost){
     const projectHandoff=request&&requestHandoffPath(request)
     const prompt=continuation+(projectHandoff&&stage?.kind==='修复'?context.prompt.split('\n')[0]:context.prompt)
     const inputWithHistory=continuing?prompt:continuationPrompt(prompt,history)
-    const invoke=(message:string,structured=!!id||control)=>run.ask(live=>ask(agent,message,tuning.model,directories,{
+    const invoke=(message:string)=>run.ask(live=>ask(agent,message,tuning.model,directories,{
       effort:tuning.effort,fast:tuning.fast&&supportsFast(tuning),...(pstack&&!control?{pstack}:{}),
       ...(context.images.length?{images:context.images}:{}),sessionId:separate?'':channel.nativeSession?.id??''
-    },live),structured)
-    let retryPlanning:Request|undefined
-    const toolOperations={...host,send,queueTasks,
-      projectBusy:(roots:string[])=>projectsBusy(w,runningJobs.current.filter(job=>job.channel!==channel),roots),
-      retryPlanning:(r:Request)=>{retryPlanning=r},
-      syncPlanning:(r:Request)=>run.perform('chat.action.syncPlans',async()=>{
-        await syncPlans(r,edit)
-        await persistAgentHandoff(r)
-        if(r.primaryRoot)await loadProject(r.primaryRoot,true)
-        edit(()=>{delete r.planError})
-      })}
+    },live))
+    function checkRunning(){
+      run.check()
+      if(!targetIsBound(w,target)||channel.active!==checkpoint)throw new LocalizedError('chat.tool.closed')
+      if(id&&!control&&request?.paused)throw new LocalizedError('chat.flow.paused')
+    }
+    const toolOperations={...host,send,commitHost:{...host,get running(){return runningJobs.current}},
+      setRequestPaused:(r:Request,paused:boolean)=>setRequestPaused(r,paused,channel),
+      projectBusy:(roots:string[])=>projectsBusy(w,runningJobs.current.filter(job=>job.channel!==channel),roots)}
     const tools=conversationTools(w,target,turn,toolOperations,checkpoint)
     async function askConversation(message:string){
       const reply=parseConversationReply(await invoke(tools.prompt(message)))
@@ -164,19 +235,19 @@ export function useSessionActions(host:SessionHost){
       if(reply.calls.length!==1||call.name!=='list_projects'||!tools.has(call.name))return reply
       const result=await tools.execute(call)
       run.record(call,'done')
-      return parseConversationReply(await invoke(tools.prompt(message,{call:call.name,result:JSON.parse(result)})))
+      return parseConversationReply(await invoke(tools.prompt(message,toolResponse(reply.message,reply.calls,[result]))))
     }
     function finishTool(call:ToolCall,output:string,failed:boolean,message=''){
       run.record(call,failed?'failed':'done')
       edit(()=>{
         if(message&&!failed)channel.messages.push({from:agent,text:message})
         channel.messages.push({from:'系统',text:output})
-        if(failed&&call.name===conversationOptionsTool)checkpoint.continueQueue=true
+        if(failed&&(call.name===conversationOptionsTool||call.name==='update_task_stage'))checkpoint.continueQueue=true
         run.finish(failed?'failed':'done')
       })
     }
     async function handleTool(message:string,calls:ToolCall[]){
-      run.check()
+      checkRunning()
       const configCall=calls.find(call=>call.name===conversationOptionsTool)
       if(calls.length!==1&&!configCall)throw new LocalizedError('chat.tool.single')
       const call=configCall??calls[0]
@@ -189,10 +260,10 @@ export function useSessionActions(host:SessionHost){
         // the action to the version created by collection in that one case.
         const capability=call.name==='update_task_stage'&&call.arguments.action==='submit'&&collectedChanges?
           conversationTools(w,target,turn,toolOperations):tools
-        output=await capability.execute(call,()=>run.check())
+        output=await capability.execute(call,checkRunning)
         if(task&&(call.name==='edit_task'||call.name==='update_task_stage'))handoffChanged=true
       }catch(error){
-        if(configCall)run.check()
+        if(configCall||run.stopping)checkRunning()
         output=errorText(error,tr)
         failed=true
       }
@@ -213,7 +284,9 @@ export function useSessionActions(host:SessionHost){
       channel.active=checkpoint
       channel.messages.push(question)
     }))return
-    setRunning(prev=>[...prev,{channel,agent,run,roots,testing}])
+    const job={channel,agent,run,roots,testing}
+    runningJobs.current=[...runningJobs.current,job]
+    setRunning(prev=>[...prev,job])
     // The native process can disappear without a final event if the window closes.
     let timer:ReturnType<typeof setTimeout>|undefined
     function saveProgress(){
@@ -230,19 +303,18 @@ export function useSessionActions(host:SessionHost){
     })
     window.addEventListener('pagehide',saveProgress)
     const capture=async()=> (await Promise.all(roots.map(root=>snapshot(root,true)))).flat().filter(f=>!isRequestHandoffFile(f.path))
-    const committedChanges=()=>readCommittedChanges(task?.changes??[])
-    let collectedFiles:Awaited<ReturnType<typeof capture>>|undefined
+    const reportCaptureFailure=(error:unknown)=>edit(()=>channel.messages.push({from:'系统',
+      text:tr('chat.quality.captureFailed',{error:errorText(error,tr)})}))
     let finished=false,handoffChanged=false,collectedChanges=false
     async function collect(interrupted=false){
       if(!task||!request||!checkpoint.baseline||finished)return false
       finished=true
       try{
         const after=await capture()
-        collectedFiles=after
         let changed=false
         edit(()=>{
           const plain=(files:typeof after)=>files.map(({afterBytes,...file})=>file)
-          const resumeRepair=interrupted&&stage?.kind==='修复'&&currentStep(task,stage)
+          const resumeRepair=(interrupted||run.stopping)&&stage?.kind==='修复'&&currentStep(task,stage)
           changed=attributeChanges(request,task,plain(checkpoint.baseline!),plain(after))
           if(changed){
             collectedChanges=true
@@ -251,15 +323,15 @@ export function useSessionActions(host:SessionHost){
           }
           // Keep the same repair attempt when its partial edits advance the version.
           if(changed&&resumeRepair)checkpoint.turn={...checkpoint.turn,quality:{...stage,rev:task.rev}}
-          delete task.changesError
         })
         return changed
-      }catch(error){edit(()=>{task.changesError=String(error)});return false}
+      }catch(error){reportCaptureFailure(error);return false}
     }
     try{
       if(control){
         await flush()
         const {message,calls}=await askConversation(inputWithHistory)
+        checkRunning()
         if(calls.length)await handleTool(message,calls)
         else edit(()=>{channel.messages.push({from:agent,text:message});run.finish('done')})
         return
@@ -272,7 +344,7 @@ export function useSessionActions(host:SessionHost){
       }
       if(request){
         if(request.gitFlow)await run.perform('chat.action.verifyBranch',()=>verifyGitFlow(request))
-        if(projectHandoff&&!request.needsPlan)
+        if(projectHandoff)
           await run.perform('chat.action.syncPlans',()=>syncPlans(request,edit))
       }
       const loadHandoff=()=>projectHandoff?run.perform('chat.action.readHandoff',()=>loadAgentHandoff(request!)):undefined
@@ -280,24 +352,14 @@ export function useSessionActions(host:SessionHost){
       if(task&&request&&((stage&&!currentStep(task,stage))||waiting(request,task).length))
         throw new LocalizedError('chat.run.dependenciesChanged')
       run.check()
-      if(task&&task.kind!=='设计'&&roots.length){
-        try{checkpoint.baseline=saved?.baseline??await capture();edit(()=>{})}
-        catch(error){edit(()=>{task.changesError=String(error)})}
+      if(task&&task.kind!=='设计'&&roots.length&&!testing){
+        try{checkpoint.baseline=(reviewing?undefined:saved?.baseline)??await capture();edit(()=>{})}
+        catch(error){reportCaptureFailure(error)}
       }
       await flush()
       if(stage&&task&&request){
-        const current=saved?await capture():checkpoint.baseline
-        const committed=await committedChanges()
         run.check()
         if(!currentStep(task,stage))throw new LocalizedError('chat.tool.stageVersion')
-        if(!current||!matchesVersion(task,current,committed)){
-          edit(()=>{
-            run.finish('done')
-            task.changesError=tr('chat.quality.missingChanges')
-            channel.messages.push({from:'系统',text:task.changesError})
-          })
-          return
-        }
         if(stage.kind==='验收'){
           edit(()=>{
             run.finish('done')
@@ -311,25 +373,18 @@ export function useSessionActions(host:SessionHost){
         }
         if(testing){
           const result=await run.perform('chat.action.runTests',()=>autoTests(roots))
-          const current=await capture()
-          const committed=await committedChanges()
           run.check()
           if(!currentStep(task,stage))throw new LocalizedError('chat.tool.stageVersion')
           edit(()=>{
             run.finish('done')
-            if(!matchesVersion(task,current,committed)){
-              task.changesError=tr('chat.quality.testChanges')
-              channel.messages.push({from:'系统',text:task.changesError})
-            }else{
-              const receipt=applyTests(request,task,stage,result,tr)
-              if(!receipt){
-                channel.messages.push({from:'系统',text:tr('chat.quality.staleTests')})
-                return
-              }
-              const testReceipt=acceptVerifiedTask(request,task)?{...receipt,state:'accepted' as const}:receipt
-              handoffChanged=true
-              channel.messages.push({from:'系统',text:testReceiptText(testReceipt,tr),testReceipt})
+            const receipt=applyTests(request,task,stage,result,tr)
+            if(!receipt){
+              channel.messages.push({from:'系统',text:tr('chat.quality.staleTests')})
+              return
             }
+            const testReceipt=acceptVerifiedTask(request,task)?{...receipt,state:'accepted' as const}:receipt
+            handoffChanged=true
+            channel.messages.push({from:'系统',text:testReceiptText(testReceipt,tr),testReceipt})
           })
           return
         }
@@ -351,8 +406,10 @@ export function useSessionActions(host:SessionHost){
             任务说明:source.description,验收条件:source.acceptanceCriteria,项目:runScope(target).map(p=>p.name),
             版本:source.rev,前置成果:dependencies,方案:plans,项目交接:handoff?.path,
             ...(current&&stage?.kind==='修复'?{修复反馈:current.reason,验证记录:current.verification}:{})}
+          const paths=reviewing?new Set(task.changes?.map(changePathKey)):undefined
+          const liveReviewFiles=paths&&checkpoint.baseline?.filter(file=>paths.has(changePathKey(file)))
           message=JSON.stringify(details)+'\n'+guidance(w,request,task,handoff?.workflow.contracts)+
-            (reviewing?reviewPrompt(task,current?.reviewContext):message)
+            (reviewing?reviewPrompt(task,liveReviewFiles?reviewContext(task,24000,liveReviewFiles):current?.reviewContext):message)
           if(request.autoDeliver&&!reviewing)
             message+='\n请在工作区保留本轮文件改动，交由 Ply2 按需求的开发方式统一处理提交。说明实现与实测结果，最终验收由 Ply2 在独立审查和测试后判定。'
           message=withRequestPlanPaths(request,message)
@@ -360,9 +417,7 @@ export function useSessionActions(host:SessionHost){
         const reply=reviewing||stage?.kind==='修复'?{message:await invoke(message),calls:[]}:await askConversation(message)
         const answer=reply.message
         const changed=await collect()
-        const staleReview=reviewing&&task&&!changed&&!task.changesError&&
-          (!collectedFiles||!matchesVersion(task,collectedFiles,await committedChanges()))
-        if(reviewing)run.check()
+        checkRunning()
         if(reply.calls.length){
           await handleTool(answer,reply.calls)
           return
@@ -370,9 +425,10 @@ export function useSessionActions(host:SessionHost){
         edit(()=>{
           run.finish('done')
           if(request&&task&&stage&&reviewing){
-            if(changed||task.changesError||staleReview){
+            if(!changed&&!currentStep(task,stage)){
+              channel.messages.push({from:'系统',text:tr('chat.quality.staleReview')})
+            }else if(changed){
               task.phase='审查'
-              if(staleReview)task.changesError=tr('chat.quality.missingChanges')
               channel.messages.push({from:'系统',text:tr('chat.quality.reviewChanges')})
             }else{
               handoffChanged=true
@@ -390,7 +446,7 @@ export function useSessionActions(host:SessionHost){
             handoffChanged=true
             task.result=answer
             task.phase='审查'
-            if(request.autoDeliver&&!task.changes?.length&&!task.changesError)
+            if(request.autoDeliver&&!task.changes?.length)
               task.reason={key:'chat.quality.noChanges'}
             if(turn.execute||request.autoDeliver)reviewTask(request,task,tuning)
           }
@@ -399,46 +455,35 @@ export function useSessionActions(host:SessionHost){
       }
       const outputs:unknown[]=[]
       const queries=new Set<string>()
-      const deferNode=(reply?:QueuedTurn['deferredNode'])=>edit(()=>{
-        run.finish('done')
-        ;(channel.queue??=[]).unshift({...turn,id:crypto.randomUUID(),deferredNode:reply??null})
-      })
-      let deferred=turn.deferredNode??undefined
+      const link=input===request.brief?requirementLink(input):undefined
+      if(link&&!request.briefContent){
+        const content=await run.perform('chat.action.readRequirementLink',()=>linkedContent(link.href))
+        checkRunning()
+        if(!edit(()=>{request.briefContent=content}))throw new LocalizedError('chat.flow.saveFailed')
+        await flush()
+      }
       for(;;){
-        if(request.paused&&request.autoDeliver){deferNode(deferred);return}
-        if(request.paused)throw new LocalizedError('chat.flow.paused')
+        checkRunning()
         const capability=nodeCapability(request,id,undefined,handoff)
         question.context=[...new Map([...(question.context??[]),...executionContext(w,request,id)]
           .map(reference=>[JSON.stringify(reference),reference])).values()]
         if(handoff&&!question.context.some(reference=>reference.path===handoff?.path))
           question.context.push({kind:'上游成果',label:'需求交接',path:handoff.path})
-        const answer=deferred?.snapshot===capability.snapshot?deferred.answer:
-          await invoke(capability.prompt(guidance(w,request,undefined,handoff?.workflow.contracts)+inputWithHistory,outputs,tools.descriptors))
-        deferred=undefined
-        if(request.paused&&request.autoDeliver){deferNode({snapshot:capability.snapshot,answer});return}
+        const source=request.briefContent?'\n需求链接正文\n'+request.briefContent:''
+        const answer=await invoke(capability.prompt(guidance(w,request,undefined,handoff?.workflow.contracts)+inputWithHistory+source,outputs,tools.descriptors))
+        checkRunning()
         const {message,calls}=parseConversationReply(answer)
         if(calls.some(call=>tools.has(call.name))){
           await handleTool(message,calls)
           return
         }
-        if(request.autoDeliver&&(id==='review'||id==='archive')&&calls.at(-1)?.name==='advance_node'){
-          const stale=await run.perform('chat.action.verifyAcceptedFiles',async()=>{
-            const committed=await readCommittedChanges(request.tasks.flatMap(t=>t.changes??[]))
-            return staleDeliveryFile(request,await capture(),committed)
-          })
-          run.check()
-          if(request.paused){deferNode({snapshot:capability.snapshot,answer});return}
-          if(stale){
-            edit(()=>{
-              invalidate(request,stale.task)
-              handoffChanged=true
-              stale.task.changesError=tr('chat.quality.acceptedChanges',{path:stale.path})
-              channel.messages.push({from:'系统',text:stale.task.changesError})
-              run.finish('done')
-            })
-            return
-          }
+        const advancing=calls.at(-1)?.name==='advance_node'
+        function checkHandoff(){
+          checkRunning()
+          if(advancing&&channel.queue?.some(turn=>!turn.automatic&&!turn.control))
+            throw new LocalizedError('chat.flow.pendingInput')
         }
+        checkHandoff()
         const receipts:string[]=[]
         const execute=()=>calls.length?capability.execute(calls,text=>receipts.push(text),(call,status)=>run.record(call,status),tr):[]
         let followUp=false
@@ -447,54 +492,54 @@ export function useSessionActions(host:SessionHost){
           receipts.push(errorText(error,tr))
         }
         const publishReply=(results:ReturnType<typeof execute>)=>{
-          if(results.some(result=>!result.query))handoffChanged=true
           try{
-            if(message)channel.messages.push({from:agent,text:message})
+            if(message){
+              channel.messages.push({from:agent,text:message})
+              delete checkpoint.partial
+              run.clearText()
+            }
             for(const [i,result] of results.entries()){
-              const output={call:calls[i],result:result.result}
-              const key=JSON.stringify(output)
+              const {name,arguments:args}=calls[i]
+              const key=JSON.stringify([name,args,result.result])
               if(queries.has(key))throw new LocalizedError('chat.flow.repeatedResult')
               queries.add(key)
-              outputs.push(output)
             }
+            if(results.length)outputs.push(...toolResponse(message,calls,results.map(item=>item.result)))
             const advanced=results.at(-1)?.name==='advance_node'
-            if(advanced&&id==='plan'&&request.autoDeliver){
-              const candidates=planCandidates(request)
-              queueTasks(request,candidates)
-              if(candidates.length&&w.chat<0&&w.requests[w.active]===request&&request.activeNode==='plan')
-                openTask(w,w.active,candidates[0])
-            }
-            if(!advanced&&message&&!calls.length&&flowOf(request).current===id)channel.awaitingReply=message
+            if(results.length)delete channel.awaitingReply
+            if(!advanced&&message&&!calls.length&&flowOf(request).current===id&&
+              !channel.queue?.some(turn=>!turn.automatic&&!turn.control))channel.awaitingReply=message
             const summary=flowOf(request).results[id]
             if(advanced&&summary!==message)channel.messages.push({from:agent,text:summary})
-            followUp=results.length>0&&!advanced&&(results.some(x=>x.query)||!message||!!request.autoDeliver)
+            followUp=results.length>0&&!advanced
           }catch(error){failReply(error)}
           for(const text of receipts)channel.messages.push({from:'系统',text})
         }
-        const writingPlan=calls.some(call=>call.name==='write_plan')
-        if(projectHandoff&&calls.some(call=>call.name!=='get_workflow'&&call.name!=='read_task')){
-          await run.perform(writingPlan?'chat.action.savePlans':'chat.action.writeHandoff',()=>saveNodePlans(request,()=>{
-            run.check()
-            return capability.preview(calls)
-          },()=>{
-            let failure:{error:unknown}|undefined
-            const edited=edit(()=>{
-              try{publishReply(execute())}
-              catch(error){failure={error}}
-            })
-            if(failure)throw failure.error
-            if(!edited)throw new LocalizedError('chat.flow.saveFailed')
-          }))
-        }else edit(()=>{
-          try{publishReply(execute())}
-          catch(error){failReply(error);for(const text of receipts)channel.messages.push({from:'系统',text})}
-        })
-        if(!followUp){
-          if(!question.trace)run.finish('done')
-          return
+        const changes=calls.some(call=>call.name!=='get_workflow'&&call.name!=='read_task')
+        if(projectHandoff&&calls.some(call=>call.name==='write_plan')){
+          await run.perform('chat.action.savePlans',()=>saveNodePlans(request,capability.preview(calls),checkHandoff))
+          checkHandoff()
         }
+        let deliveryHeads:Request['deliveryHeads']
+        if(advancing&&id==='archive'){
+          capability.preview(calls)
+          deliveryHeads=await run.perform('chat.action.checkDelivery',()=>commitDelivery(request,w,checkHandoff,edit))
+          checkHandoff()
+        }
+        if(!edit(()=>{
+          try{
+            const result=execute()
+            if(deliveryHeads)request.deliveryHeads=deliveryHeads
+            if(advancing)checkpoint.continueQueue=true
+            if(changes)handoffChanged=true
+            publishReply(result)
+          }catch(error){failReply(error);for(const text of receipts)channel.messages.push({from:'系统',text})}
+          if(!followUp&&!question.trace)run.finish('done')
+        }))throw new LocalizedError('chat.flow.saveFailed')
+        if(changes)await flush()
+        if(!followUp)return
         handoff=await loadHandoff()
-        run.check()
+        checkRunning()
       }
     }catch(error){
       if(error instanceof InvalidToolCallsError&&error.tool===conversationOptionsTool&&!run.stopping){
@@ -506,11 +551,21 @@ export function useSessionActions(host:SessionHost){
       }
       if(!testing)await collect(true)
       edit(()=>{
-        run.finish(run.stopping?'stopped':'failed')
+        // An interrupted CLI may have emitted its session ID before saving the session.
+        if(id&&run.stopping&&!control)delete channel.nativeSession
+        const pendingInput=error instanceof LocalizedError&&error.key==='chat.flow.pendingInput'
+        const pendingDelivery=error instanceof PendingDeliveryError
+        if(pendingInput||pendingDelivery)checkpoint.continueQueue=true
+        run.finish(run.stopping||pendingInput?'stopped':'failed')
         if(!run.stopping){
           if(!separate&&String(error).includes('原生会话不可用'))delete channel.nativeSession
-          channel.messages.push({from:'系统',text:errorText(error,tr)})
-          if(!turn.automatic&&!channel.draft&&!channel.attachments?.length&&!attachments?.length)channel.draft=input
+          const text=errorText(error,tr)
+          channel.messages.push({from:'系统',text})
+          if(pendingDelivery)channel.awaitingReply=text
+          if(!pendingInput&&!pendingDelivery&&!turn.automatic&&!turn.preserveDraft&&!channel.draft&&!channel.attachments?.length){
+            channel.draft=input
+            if(attachments?.length)channel.attachments=attachments
+          }
         }
       })
     }finally{
@@ -537,10 +592,10 @@ export function useSessionActions(host:SessionHost){
         delete channel.active
       })
       setRunning(prev=>prev.filter(job=>job.channel!==channel))
+      runningJobs.current=runningJobs.current.filter(job=>job.channel!==channel)
       run.settle()
       for(const root of roots)void loadProject(root,true).catch(error=>notify(String(error)))
-      if(retryPlanning)void planWithHost(host)(retryPlanning)
     }
   }
-  return {showNode,openNode,send,enqueuePlan}
+  return {showNode,openNode,send,sendUserText,enqueuePlan,setRequestPaused}
 }
