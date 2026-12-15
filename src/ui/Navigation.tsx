@@ -230,7 +230,7 @@ function PlanTree({request, index, current, statuses, rename}: {request: Request
           onDragStart={event => {
             drag.current = {task, branch: event.currentTarget.closest('li')!}
             event.dataTransfer.effectAllowed = 'move'
-            event.dataTransfer.setData('application/x-ply2-task', String(task.id))
+            event.dataTransfer.setData('application/x-ply-task', String(task.id))
           }} onDragEnd={finishDrag}
           data-task={task.id} aria-current={active ? 'true' : undefined} title={detail.join(' · ')}
           onClick={() => edit(() => openTaskSession(w, index, task))}>

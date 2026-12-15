@@ -74,10 +74,13 @@ test('a failed settings save can be retried without losing concurrent workspace 
   try{
     const originalSettings={locale:'zh-CN',editorTheme:'dark'}
     const prefs={locale:'en-US',editorTheme:'midnight'}
-    await assert.rejects(saveWorkspaceSettings(w,prefs,w.limit),/temporary write failure/)
+    const knowledge={...w.knowledge,"/projects/shop":"沿用项目交付流程"}
+    const before=w.knowledge
+    await assert.rejects(saveWorkspaceSettings(w,prefs,w.limit,knowledge),/temporary write failure/)
     assert.partialDeepStrictEqual(w.settings,originalSettings)
     assert.partialDeepStrictEqual((await load()).settings,originalSettings)
-    const retry=saveWorkspaceSettings(w,prefs,w.limit)
+    assert.deepEqual(w.knowledge,before)
+    const retry=saveWorkspaceSettings(w,prefs,w.limit,knowledge)
     await started.promise
     assert.partialDeepStrictEqual(w.settings,originalSettings)
     w.chats[0].draft='并发更新的草稿 English'
@@ -87,6 +90,7 @@ test('a failed settings save can be retried without losing concurrent workspace 
     await flush()
     assert.partialDeepStrictEqual(w.settings,prefs)
     assert.deepEqual(await load(),w)
+    assert.deepEqual(w.knowledge,knowledge)
     assert.deepEqual(writes,[prefs,prefs,prefs])
   }finally{
     delete globalThis.window

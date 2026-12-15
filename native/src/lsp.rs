@@ -408,7 +408,7 @@ impl Process {
         };
         let write_errors = responses.clone();
         thread::Builder::new()
-            .name("ply2-lsp-write".into())
+            .name("ply-lsp-write".into())
             .spawn(move || {
                 let mut stdin = stdin;
                 while let Ok(message) = requests.recv() {
@@ -421,7 +421,7 @@ impl Process {
             .map_err(|error| error.to_string())?;
         let outgoing = process.outgoing.clone();
         thread::Builder::new()
-            .name("ply2-lsp-read".into())
+            .name("ply-lsp-read".into())
             .spawn(move || {
                 let mut stdout = BufReader::new(stdout);
                 loop {

@@ -3,11 +3,11 @@ import {reviewContext} from './automation.ts'
 import {createFlow,nodeReached,nodeTitle,planningStep,upgradePlanningDefinition,type FlowNode} from './flowDefinition.ts'
 import {createI18n,LocalizedError} from '../i18n/messages.ts'
 import {deliverableTools} from './flowDeliverables.ts'
-import {planFiles,requestHandoffPath,requestPlanFile,requestPlanPath,requestPlanReferences,savedPlan,submittedPlan} from './planFiles.ts'
+import {planFiles,requestHandoffPath,requestPlanFile,requestPlanPath,requestPlanReferences,requestReviewReportPath,savedPlan,submittedPlan} from './planFiles.ts'
 import {selectNodeDocument} from './sessionEditor.ts'
 import {planChildrenByParent} from './planTree.ts'
 import {scheduleDevelopment} from './taskRuns.ts'
-import {done,get,manualAcceptance,nextTaskId,state,taskReasonText,thread,type Request,type Task,type Workspace} from './workflow.ts'
+import {done,get,manualAcceptance,nextTaskId,state,taskReasonText,thread,type ChatProject,type Request,type Task,type Workspace} from './workflow.ts'
 
 type Args=Record<string,unknown>
 export type FlowTool={
@@ -19,11 +19,17 @@ export type ToolCall={id?:string,name:string,arguments:Args}
 
 // The desktop CLIs transport assistant messages as text.
 export const toolProtocol='普通回复和提问直接用文字。调用工具时，单独返回标准 assistant 消息 JSON，如 '+JSON.stringify({
-  role:'assistant',content:null,tool_calls:[{id:'call_1',type:'function',function:{name:'工具名',arguments:'{}'}}]
-})+'。每次调用使用唯一 id，arguments 是 JSON 字符串。工具结果通过 role=tool 和对应的 tool_call_id 返回。'
+  role:'assistant',content:null,tool_calls:[{id:'call_1',type:'function',function:{name:'工具名',arguments:{}}}]
+})+'。每次调用使用唯一 id，直接把参数对象填入 arguments，不要再编码成字符串。工具结果通过 role=tool 和对应的 tool_call_id 返回。'
 
 export function toolRequest(tools:unknown[],input:string,history:unknown[]=[]){
   return {tools:tools.map(fn=>({type:'function',function:fn})),messages:[{role:'user',content:input},...history]}
+}
+
+// The provider already has the turn's instructions and original user message.
+export function toolContinuation(messages:unknown[]){
+  return '这是本轮上一次调用后的增量消息。请继续处理本轮请求，不要重复已执行的工具调用。\n'+
+    JSON.stringify({messages})
 }
 
 export function toolResponse(content:string,calls:ToolCall[],results:string[]){
@@ -33,6 +39,12 @@ export function toolResponse(content:string,calls:ToolCall[],results:string[]){
     ...tool_calls.map(({id},i)=>({role:'tool',tool_call_id:id,content:results[i]}))]
 }
 export const flowOf=(r:Request)=>r.flow??=createFlow()
+
+export function nodeProjectGuidance(_node:string,projects:readonly ChatProject[]){
+  const bound=projects.filter(project=>project.root)
+  if(!bound.length)return ''
+  return '关联项目（主项目在前）：'+JSON.stringify(bound)+'\n'
+}
 
 export function selectNode(w:Workspace,r:Request,id:string){
   const flow=flowOf(r)
@@ -68,13 +80,13 @@ function snapshot(r:Request){
   const brief=r.brief?.replace(/^(https?:\/\/[^?#\s]+)[?#].*$/i,'$1')
   return {
     definition:upgradePlanningDefinition(definition),current,results,paused:r.paused,autoDeliver:r.autoDeliver,
-    requirement:{title:r.title,brief,projects:requestScope(r),gitFlow:r.gitFlow,plans:requestPlanReferences(r)},
+    requirement:{title:r.title,brief,projects:requestScope(r),gitFlow:r.gitFlow,plans:requestPlanReferences(r),reviewReport:requestReviewReportPath(r)?.path},
     plan:{tasks:planEntries(r),nextTaskId:nextTaskId(r)},
     tasks:r.tasks.map(t=>({
       id:t.id,name:t.name,project:t.project,kind:t.kind,parentId:t.parentId,deps:t.deps,phase:t.phase,status:state(r,t),
       rev:t.rev,review:t.review,test:t.test,accepted:t.accepted,manualAcceptance:acceptanceSummary(t),
       evidence:t.evidence,
-      description:t.description,acceptanceCriteria:t.acceptanceCriteria,
+      description:t.description,acceptanceCriteria:t.acceptanceCriteria,goTests:t.goTests,
       ...(r.autoDeliver&&t.kind!=='设计'?{
         result:t.result?.slice(-1500),changes:t.changes?.map(f=>({path:f.path,status:f.status,commit:f.commit})),
         verification:t.qualityLog?.filter(entry=>entry.rev===t.rev).map(entry=>({...entry,summary:entry.summary.slice(-1200)}))
@@ -89,7 +101,7 @@ function taskRounds(task:Task){
   let input:number|undefined
   const messages=task.talk.messages
   for(const [index,message] of messages.entries()){
-    if(message.from==='我')input=index
+    if(message.from==='我')input=!message.trace||message.trace.outcome==='done'?index:undefined
     else if(input!==undefined&&message.from!=='系统'){
       const question=messages[input]
       turns.push({index:input,input:question.text,stage:question.quality,agent:message.from,result:message.text})
@@ -290,6 +302,11 @@ export function nodeCapability(r:Request,selectedNode:string,extensions:FlowTool
   const tools=[...readTools,...extensions.filter(tool=>node.tools?.includes(tool.name)),advance]
   const descriptors=tools.map(({name,description,parameters})=>({name,description,parameters}))
   const initial=JSON.stringify(workflow)
+  // Full task conversation history belongs to the handoff file, not each model request.
+  const promptWorkflow=handoff&&{
+    ...handoff.workflow,
+    tasks:handoff.workflow.tasks.map(({rounds:_,...task})=>task)
+  }
   function checkCurrent(){
     if(r.paused)throw new LocalizedError('chat.flow.paused')
     if(requestHandoffPath(r)?.root!==projectRoot||r.flow!==flow||
@@ -313,7 +330,7 @@ export function nodeCapability(r:Request,selectedNode:string,extensions:FlowTool
         }
         // The disk snapshot predates this batch. Reads after a write use the staged state.
         if(!modified&&handoff&&tool===readTools[0])
-          return {tool,query,result:JSON.stringify(handoff.workflow)}
+          return {tool,query,result:JSON.stringify(promptWorkflow)}
         if(!modified&&handoff&&tool===readTools[1]){
           if(typeof args.id!=='number')throw new LocalizedError('chat.flow.taskId')
           const task=handoff.workflow.tasks.find(t=>t.id===args.id)
@@ -337,25 +354,19 @@ export function nodeCapability(r:Request,selectedNode:string,extensions:FlowTool
       runBatch(preview,calls,createI18n(undefined).t)
       return preview
     },
-    prompt(input:string,outputs:unknown[]=[],conversation?:{instructions:string,state:unknown,tools:unknown[]}){
+    prompt(input:string,outputs:unknown[]=[],conversation?:{instructions:string,state:unknown,tools:unknown[]},delta=false){
+      if(delta)return toolContinuation(outputs)
+      const {tools:toolSchemas,messages}=toolRequest([...descriptors,...conversation?.tools??[]],input,outputs)
       return [
-        '你正在 Ply2 需求节点会话中工作。按 selectedNode 的 instruction 执行，结合用户本轮要求和已有成果。',
-        '用户本轮要求暂停或恢复时，优先单独调用 set_request_paused。用户补充或纠正要求时，以最新消息为准，再完成当前节点。',
+        '按本轮用户消息和 selectedNode 的 instruction 工作；节点状态以 workflow.current 为准。',
         toolProtocol,
-        '写入和推进可在同一回复中依次调用。完成当前节点时最后调用 advance_node，summary 记录成果和交接信息。',
-        ...(upstreamPlans?.length?['upstreamPlans 包含本节点所需的已保存上游方案正文及版本。']:[]),
-        ...(workflow.requirement.plans?['workflow.requirement.plans 列出方案在主项目中的相对路径。']:[]),
-        ...(tools.some(tool=>tool.name==='create_tasks')?[
-          'workflow.plan.tasks 按显示顺序列出开发任务树，编号对应 workflow.tasks 中的任务。workflow.plan.nextTaskId 是下一新任务的编号。',
-          '新建开发任务时，通过 description 和 acceptanceCriteria 把范围、交付物和可验证结果交给后续开发与审查会话。先核对已有任务及其交付范围。',
-          ...(step&&'developmentTasks' in step?['用户本轮明确委托交付时，可在提交计划的 advance_node 中设置 deliver；如果计划已经提交，使用 queue_development。']:[]),
-          '例如 {"description":"在订单列表中增加按状态筛选。","acceptanceCriteria":["选择已支付后，列表仅显示已支付的订单。"]}。'
+        ...(step&&r.primaryRoot&&tools.some(tool=>tool.name==='advance_node')?[
+          '明确委托自动交付时，可在 advance_node 设置 deliver:true；只记录委托或取消用 set_request_delivery。'
         ]:[]),
-        '有疑问或阻塞时直接回复具体问题。若所选节点不是当前节点，结合现状答疑或梳理准备工作，流程按定义顺序推进。',
         ...(conversation?[conversation.instructions]:[]),
-        JSON.stringify({workflow:handoff?.workflow??JSON.parse(initial),workflowPath:handoff?.path,selectedNode,upstreamPlans,
-          conversation:conversation?.state,...toolRequest([...descriptors,...conversation?.tools??[]],input,outputs)})
-      ].join('\n')
+        JSON.stringify({selectedNode,upstreamPlans,tools:toolSchemas,workflowPath:handoff?.path,workflow:promptWorkflow??workflow,
+          trigger:checkpoint?.turn.automatic?'automation':'chat',conversation:conversation?.state,messages})
+      ].filter(Boolean).join('\n')
     },
     execute(calls:ToolCall[],receipt?:(text:string)=>void,onAction?:(call:ToolCall,status:'done'|'failed')=>void,
       translate=createI18n(undefined).t){

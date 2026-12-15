@@ -11,7 +11,7 @@ const logo=`<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" v
   </g>
 </svg>`
 
-const temp=await mkdtemp(join(tmpdir(),'ply2-icons-'))
+const temp=await mkdtemp(join(tmpdir(),'ply-icons-'))
 try {
   const source=join(temp,'icon.svg')
   await writeFile(source,logo)

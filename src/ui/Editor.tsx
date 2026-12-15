@@ -8,7 +8,7 @@ import {attributeChanges} from '../domain/taskRuns.ts'
 import {snapshot,type FileChange} from '../platform/taskChanges.ts'
 import {affected,done,label,invalidate,type DocumentPath,type EditorTab,type EditorTheme,type Source} from '../domain/workflow.ts'
 import {planDocument} from '../domain/planFiles.ts'
-import {savePlanDraft} from '../application/planActions.ts'
+import {savePlan} from '../application/planActions.ts'
 import {closeDocument} from '../domain/sessionEditor.ts'
 import {sameDocument} from '../domain/documents.ts'
 import {explorerPath} from '../domain/explorer.ts'
@@ -207,9 +207,11 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
     (job.channel===designChannel&&!job.channel.active?.turn.control))
   const disk=loaded?.tab===tab?loaded:undefined
   const displayPath=plan?r.title+' / '+plan.source.path:tab.path
-  const source=tab.original??(tab.root&&!plan?disk?.source:doc?.source)
-  const text=tab.draft??source?.text
-  const dirty=tab.draft!==undefined
+  const source=plan?.source??tab.original??(tab.root?disk?.source:doc?.source)
+  const [revision,proposeRevision]=useState<{tab:EditorTab,text:string}>()
+  const proposal=revision?.tab===tab?revision:undefined
+  const text=plan?proposal?.text??source?.text:tab.draft??source?.text
+  const dirty=!plan&&tab.draft!==undefined
   const comparing=diff===tab
   useEffect(()=>showDiff(undefined),[tab])
   useEffect(()=>{
@@ -233,8 +235,27 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
     })
     return ()=>cancelAnimationFrame(frame)
   },[jump,tab,!!source,visual])
+  const revisionDialog=useRef<HTMLDialogElement>(null)
+  useLayoutEffect(()=>{
+    if(proposal)revisionDialog.current?.showModal()
+  },[proposal])
+  const upstream=doc?.task??(w.chat<0&&r&&!r.activeNode&&t?.kind==='开发'&&(!t.scopedProject||t.project===tab.name)?t:undefined)
+  const impact=upstream&&(plan||dirty)&&r?affected(r,upstream):[]
+  const accepted=impact.filter(done)
+  const blocked=impact.some(x=>x!==upstream&&(x.draft||x.talk.active))
+  const writable=!writing&&!(plan&&blocked)
+  function updatePlan(value:string){
+    if(!plan||!writable)return
+    void savePlan(r,plan.task!,plan.source,value,edit).catch(error=>notify(String(error)))
+  }
   function change(value:string){
-    if(!source)return
+    if(!source||!writable)return
+    if(plan){
+      if(value===source.text)return
+      if(accepted.length)proposeRevision({tab,text:value})
+      else updatePlan(value)
+      return
+    }
     edit(()=>{
       if(value===source.text){
         delete tab.draft
@@ -245,14 +266,10 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
       }
     })
   }
-  const revisionDialog=useRef<HTMLDialogElement>(null)
-  const upstream=doc?.task??(w.chat<0&&r&&!r.activeNode&&t?.kind==='开发'&&(!t.scopedProject||t.project===tab.name)?t:undefined)
-  const impact=upstream&&dirty&&r?affected(r,upstream):[]
-  const accepted=impact.filter(done)
   function save(confirmed=false){
-    if(!source||text===undefined||writing||(!folder&&!dirty))return
+    if(plan||!source||text===undefined||writing||(!folder&&!dirty))return
     if(!folder&&accepted.length&&!confirmed){revisionDialog.current?.showModal();return}
-    if(impact.some(x=>x!==upstream&&(x.draft||x.talk.active))){
+    if(blocked){
       notify('请先处理受影响任务的编辑或执行。')
       return
     }
@@ -261,40 +278,35 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
         if(await exportSource(text))notify('已另存副本，原文件不变。')
         return
       }
-      let saved=true
       let captureError:string|undefined
-      if(plan){
-        await savePlanDraft(r,plan.task!,plan.source,tab,text,edit)
-      }else{
-        const owner=w.chat<0&&r&&!r.activeNode&&t?.kind==='开发'&&(!t.scopedProject||t.project===tab.name)?t:undefined
-        let current:FileChange[]|undefined
-        if(tab.root){
-          await flush()
-          await invoke('write_project',{root:tab.root,path:tab.path,expected:source.text,head:source.head??'',text,branch:expectedBranch??source.branch})
-          setLoaded({tab,source:{...source,text}})
-          if(owner){
-            try{current=(await snapshot(tab.root)).filter(file=>file.path===tab.path)}
-            catch(error){captureError=tr('chat.quality.captureFailed',{error:String(error)})}
-          }
-        }else if(!doc||doc.source.text!==source.text){
-          throw Error('工作区文件已更新，已保留当前草稿。')
+      const owner=w.chat<0&&r&&!r.activeNode&&t?.kind==='开发'&&(!t.scopedProject||t.project===tab.name)?t:undefined
+      let current:FileChange[]|undefined
+      if(tab.root){
+        await flush()
+        await invoke('write_project',{root:tab.root,path:tab.path,expected:source.text,head:source.head??'',text,branch:expectedBranch??source.branch})
+        setLoaded({tab,source:{...source,text}})
+        if(owner){
+          try{current=(await snapshot(tab.root)).filter(file=>file.path===tab.path)}
+          catch(error){captureError=tr('chat.quality.captureFailed',{error:String(error)})}
         }
-        saved=edit(()=>{
-          if(tab.root&&owner){
-            if(current){
-              const previous:FileChange={root:tab.root,path:tab.path,before:source.base,after:source.text,
-                head:source.head??'',status:current[0]?.status==='added'?'added':'modified'}
-              attributeChanges(r,owner,[previous],current)
-            }else invalidate(r,owner)
-          }
-          if(!tab.root&&doc){
-            if(doc.task)invalidate(r,doc.task)
-            doc.source.text=text
-          }
-          delete tab.original
-          delete tab.draft
-        })
+      }else if(!doc||doc.source.text!==source.text){
+        throw Error('工作区文件已更新，已保留当前草稿。')
       }
+      const saved=edit(()=>{
+        if(tab.root&&owner){
+          if(current){
+            const previous:FileChange={root:tab.root,path:tab.path,before:source.base,after:source.text,
+              head:source.head??'',status:current[0]?.status==='added'?'added':'modified'}
+            attributeChanges(r,owner,[previous],current)
+          }else invalidate(r,owner)
+        }
+        if(!tab.root&&doc){
+          if(doc.task)invalidate(r,doc.task)
+          doc.source.text=text
+        }
+        delete tab.original
+        delete tab.draft
+      })
       if(saved){
         notify(['已保存 '+displayPath,captureError].filter(Boolean).join(' · '))
         if(tab.root)void loadProject(tab.root,true).catch(e=>notify('已保存，刷新项目失败 · '+String(e)))
@@ -302,6 +314,7 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
     })
   }
   useEffect(()=>{
+    if(plan)return
     function shortcut(event:KeyboardEvent){
       if(!(event.metaKey||event.ctrlKey)||event.key.toLowerCase()!=='s'||document.querySelector('dialog[open]'))return
       event.preventDefault()
@@ -312,36 +325,40 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
   })
   const action=folder?'另存副本':'保存'
   return <section className="file-pane" role="tabpanel">
-    {source&&!!accepted.length&&<dialog ref={revisionDialog} aria-label="修订影响">
+    {source&&(proposal||dirty&&!!accepted.length)&&<dialog ref={revisionDialog} aria-label="修订影响" onCancel={()=>proposeRevision(undefined)}>
       <b>修订影响 · {accepted.length} 项验收将失效</b>
       <div className="dialogBody">
         <Changes f={source} before={source.text} after={text}/>
         {impact.map(task=><p key={task.id}>{label(task)} · v{task.rev} · {task.phase}
           <br/><small>{[...new Set([...task.files,...task.changes??[]].map(f=>f.path))].join('、')}</small></p>)}
       </div>
-      <div className="row"><button className="btn" onClick={()=>revisionDialog.current?.close()}>取消</button>
-        <button className="primary" onClick={()=>{revisionDialog.current?.close();save(true)}}>确认修订</button></div>
+      <div className="row"><button className="btn" onClick={()=>{revisionDialog.current?.close();proposeRevision(undefined)}}>取消</button>
+        <button className="primary" onClick={()=>{
+          revisionDialog.current?.close()
+          if(proposal){proposeRevision(undefined);updatePlan(proposal.text)}
+          else save(true)
+        }}>确认修订</button></div>
     </dialog>}
     <div className="row file-toolbar">
       {canBack()&&<button title="返回跳转前的位置 (Alt + ←)" aria-label="返回跳转前的位置" onClick={back}><ArrowLeft/></button>}
       {canForward()&&<button title="前进 (Alt + →)" aria-label="前进" onClick={forward}><ArrowRight/></button>}
       <span title={(tab.root??tab.name)+' / '+tab.path}>{tab.name} / {displayPath}</span>
-      {writing?<small className="blue">{writing.testing?tr('chat.editorTesting'):tr('chat.editorWriting',{agent:writing.agent})}</small>:folder?<small>编辑副本</small>:dirty?<small className="blue">未保存</small>:null}
+      {writing?<small className="blue">{writing.testing?tr('chat.editorTesting'):tr('chat.editorWriting',{agent:writing.agent})}</small>:plan&&blocked?<small>请先处理受影响任务的编辑或执行</small>:folder?<small>编辑副本</small>:dirty?<small className="blue">未保存</small>:null}
       {source&&!comparing&&markdown&&<MarkdownMode source={!visual} onChange={switchMode}/>}
       {source&&!comparing&&!markdown&&<>
         <button title="转到定义 (F12 或 ⌘ / Ctrl + 单击)" aria-label="转到定义" onClick={()=>code.current?.definition()}><ListTree/></button>
         {!writing&&<button title="代码补全 (Ctrl + 空格)" aria-label="代码补全" onClick={()=>code.current?.complete()}><Braces/></button>}
       </>}
       <button title="查看差异" aria-label="查看差异" disabled={!source} aria-pressed={comparing} onClick={()=>showDiff(comparing?undefined:tab)}><FileDiff/></button>
-      <button title={action+' (⌘ / Ctrl + S)'} aria-label={action} disabled={!source||!!writing||(!folder&&!dirty)} onClick={()=>save()}><Save/></button>
+      {!plan&&<button title={action+' (⌘ / Ctrl + S)'} aria-label={action} disabled={!source||!!writing||(!folder&&!dirty)} onClick={()=>save()}><Save/></button>}
     </div>
     <div className="content">
       {!source?<p className="muted" role="status">{disk?.error||'正在读取文件…'}</p>:
         comparing?<Changes f={source} before={dirty?source.text:source.base} after={text}/>:
-        visual?<MarkdownEditor scope={tab} path={tab.path} text={text!} writable={!writing} onChange={change} focusEmpty editorTheme={editorTheme}/>:
+        visual?<MarkdownEditor scope={tab} path={tab.path} text={text!} writable={writable} onChange={change} focusEmpty editorTheme={editorTheme}/>:
         <CodeEditor ref={code} root={tab.root} path={tab.path} scope={tab} notify={notify} onBack={back} onForward={forward}
           canBack={canBack} canForward={canForward}
-          onDefinition={navigate} settings={{...w.settings,editorTheme}} text={text!} writable={!writing} onChange={change}/>}
+          onDefinition={navigate} settings={{...w.settings,editorTheme}} text={text!} writable={writable} onChange={change}/>}
     </div>
   </section>
 }

@@ -1,6 +1,6 @@
 import {selectDocument,sessionEditor} from './domain/sessionEditor.ts'
 import {bindChatProject,requestScope,setRequestProjects} from './domain/directories.ts'
-import {MessageSquare,Plus} from 'lucide-react'
+import {FolderOpen,MessageSquare,Plus} from 'lucide-react'
 import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {I18nProvider,useI18n} from './i18n/index.ts'
@@ -30,14 +30,17 @@ import './preferences.css'
 import './projects.css'
 import './ui/editor-theme.css'
 
-function StartChat({onStart}:{onStart:()=>void}){
+function StartChat({onStart,onAddProject}:{onStart:()=>void,onAddProject?:()=>void}){
   const {t}=useI18n()
   const title=t('chat.emptyTitle')
   return <section id="workspace-chat" className="chat start-chat" aria-label={title}>
     <div className="row chatHead"><MessageSquare aria-hidden="true"/>{title}</div>
     <div className="workspace-start">
       <p>{t('chat.emptyHint')}</p>
-      <button className="btn" onClick={onStart}><Plus aria-hidden="true"/>{t('chat.startConversation')}</button>
+      <div className="row">
+        <button className="btn" onClick={onStart}><Plus aria-hidden="true"/>{t('chat.startConversation')}</button>
+        {onAddProject&&<button className="btn" onClick={onAddProject}><FolderOpen aria-hidden="true"/>{t('sidebar.addLocalProject')}</button>}
+      </div>
     </div>
   </section>
 }
@@ -82,6 +85,7 @@ function App({initial}:{initial:Workspace}){
   const last=useRef(-1000)
   const r=w.requests[w.active],t=r&&get(r,r.selected),jobs=schedule(w)
   const solo=w.chat>=0
+  const emptyHome=!solo&&!r&&!(w.projects??[]).some(p=>p.root&&!p.folder)
   const chatOnly=solo&&!session.scope.some(project=>project.root)
   const primary=projects.find(p=>p.root===(r?.primaryRoot??r?.projectRoots?.[0]))
   const activePlan=documentPath?.root&&planRequestId(documentPath.path)===r?.id?documentPath:undefined
@@ -199,8 +203,8 @@ function App({initial}:{initial:Workspace}){
     <WorkspaceLayout locked={locked} widths={w.panelWidths}
       onResize={({panel,width})=>edit(()=>{w.panelWidths={...w.panelWidths,[panel]:width}})}
       sidebar={<Navigation/>}
-      chat={solo||t?<Chat/>:<StartChat onStart={newChat}/>}
-      work={chatOnly?undefined:changesOpen?<TaskChanges key={changesOpen.key} request={r} task={changesOpen.task}
+      chat={solo||t?<Chat/>:<StartChat onStart={newChat} onAddProject={emptyHome?()=>connect():undefined}/>}
+      work={chatOnly||emptyHome?undefined:changesOpen?<TaskChanges key={changesOpen.key} request={r} task={changesOpen.task}
         mode={changesOpen.mode} rev={changesOpen.rev} onClose={()=>showChanges()}/>:<Editor editorTheme={editorTheme}/>}/>
     {dialog&&(typeof dialog==='object'?<Actions {...dialog}/>:<Dialogs key={dialog} kind={dialog} previewEditorTheme={setEditorThemePreview}/>)}
     {selection&&<ProjectDialog key={selection.project?.root??'error'} selection={selection} finish={finish}/>}

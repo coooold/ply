@@ -13,6 +13,7 @@ use std::{
 
 pub(crate) mod images;
 mod progress;
+mod review;
 pub use images::ImageAttachment;
 
 #[derive(Deserialize)]
@@ -20,6 +21,7 @@ pub struct SessionDirectories {
     cwd: Option<String>,
     #[serde(default)]
     related: Vec<String>,
+    review: Option<(String, String)>,
 }
 
 pub struct AuthorizedDirectories {
@@ -35,6 +37,7 @@ pub struct QuestionOptions<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub fast: Option<bool>,
+    pub review: bool,
 }
 
 impl SessionDirectories {
@@ -50,6 +53,9 @@ impl SessionDirectories {
                 related.push(path);
             }
         }
+        if let Some((root, path)) = self.review {
+            related.push(projects.review_directory(&root, &path)?);
+        }
         Ok(AuthorizedDirectories { cwd, related })
     }
 }
@@ -59,6 +65,7 @@ impl SessionDirectories {
 struct Runtime {
     process_local: Vec<String>,
     codex_sandbox: String,
+    codex_macos_fallback_dir: PathBuf,
 }
 
 fn runtime() -> Runtime {
@@ -167,6 +174,7 @@ pub fn ask_with_progress(
         return Err("消息为空".into());
     }
     extensions.validate()?;
+    let options = options.with_review_model(agent);
     let cwd = directories.as_ref().and_then(|paths| paths.cwd.as_deref());
     let servers: Vec<_> = extensions
         .servers
@@ -174,9 +182,10 @@ pub fn ask_with_progress(
         .filter(|server| server.enabled)
         .collect();
     let use_claude_mcp = agent == "Claude" && !servers.is_empty();
+    let use_codex_reviewer = agent == "Codex" && options.review;
     let mut command = question_command(agent, &options, directories.as_ref())?;
     let use_codex_images = agent == "Codex" && !options.images.is_empty();
-    let mut temporary = (cwd.is_none() || use_claude_mcp || use_codex_images)
+    let mut temporary = (cwd.is_none() || use_claude_mcp || use_codex_images || use_codex_reviewer)
         .then(QuestionDirectory::new)
         .transpose()?;
     if let Some(temporary) = temporary.as_ref().filter(|_| cwd.is_none()) {
@@ -188,8 +197,9 @@ pub fn ask_with_progress(
         None
     };
     configure_mcp(&mut command, agent, &servers, config);
+    review::configure(&mut command, agent, options.review, temporary.as_mut())?;
     resume_session(&mut command, agent, options.session)?;
-    let mut message = question_message(prompt, directories.as_ref(), extensions);
+    let mut message = question_message(prompt, directories.as_ref());
     if agent == "Codex" {
         if use_codex_images {
             let temporary = temporary.as_mut().expect("created for Codex images");
@@ -266,6 +276,15 @@ impl QuestionDirectory {
         Ok(path)
     }
 
+    fn write_codex_reviewer(&mut self) -> Result<&Path, String> {
+        let (mut file, path) = self
+            .create_file("ply-cr-reviewer.toml")
+            .map_err(|e| format!("无法创建代码评审 Agent 配置。{e}"))?;
+        file.write_all(review::CODEX_REVIEWER.as_bytes())
+            .map_err(|e| format!("无法写入代码评审 Agent 配置。{e}"))?;
+        Ok(path)
+    }
+
     fn write_image(&mut self, index: usize, image: &ImageAttachment) -> Result<&Path, String> {
         let name = format!("attachment-{index}.{}", image.extension());
         let (mut file, path) = self
@@ -295,26 +314,36 @@ fn absolute_search_path() -> Vec<PathBuf> {
 }
 
 pub fn is_available(agent: &str) -> bool {
-    spec(agent)
-        .ok()
-        .is_some_and(|(program, _)| resolve_command(program, &absolute_search_path()).is_some())
+    spec(agent).ok().is_some_and(|(program, _)| {
+        let home = env::var_os("HOME");
+        resolve_command(
+            program,
+            &absolute_search_path(),
+            home.as_deref().map(Path::new),
+        )
+        .is_some()
+    })
 }
 
-fn resolve_command(program: &str, search_path: &[PathBuf]) -> Option<Command> {
+fn is_executable(path: &Path) -> bool {
+    path.metadata().is_ok_and(|info| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            info.is_file() && info.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            info.is_file()
+        }
+    })
+}
+
+fn resolve_command(program: &str, search_path: &[PathBuf], home: Option<&Path>) -> Option<Command> {
     let executable = format!("{program}{}", env::consts::EXE_SUFFIX);
     for directory in search_path {
         let path = directory.join(&executable);
-        if path.is_file() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if !path
-                    .metadata()
-                    .is_ok_and(|info| info.permissions().mode() & 0o111 != 0)
-                {
-                    continue;
-                }
-            }
+        if is_executable(&path) {
             return Some(Command::new(path));
         }
         #[cfg(windows)]
@@ -324,7 +353,14 @@ fn resolve_command(program: &str, search_path: &[PathBuf]) -> Option<Command> {
             }
         }
     }
-    None
+    if !cfg!(target_os = "macos") || program != "codex" {
+        return None;
+    }
+    let home = home.filter(|path| path.is_absolute())?;
+    let path = home
+        .join(runtime().codex_macos_fallback_dir)
+        .join(executable);
+    is_executable(&path).then(|| Command::new(path))
 }
 
 #[cfg(windows)]
@@ -396,7 +432,8 @@ fn question_command(
     let option_args = question_options(agent, options)?;
     // Resolve the executable before changing cwd and exclude relative PATH entries.
     let search_path = absolute_search_path();
-    let mut command = resolve_command(program, &search_path)
+    let home = env::var_os("HOME");
+    let mut command = resolve_command(program, &search_path, home.as_deref().map(Path::new))
         .ok_or_else(|| format!("找不到本机 {agent} CLI，请检查安装及 PATH。"))?;
     // Same contract as scripts/autopilot/agent.mjs. A standalone CLI cannot
     // inherit the desktop parent's connection to its provisioning service.
@@ -410,8 +447,12 @@ fn question_command(
     );
     command
         .args(args.iter().filter(|arg| {
-            options.session.is_none()
-                || !matches!(**arg, "--ephemeral" | "--no-session-persistence")
+            match **arg {
+                // Codex native delegation reads its parent's saved rollout.
+                "--ephemeral" => options.session.is_none() && !options.review,
+                "--no-session-persistence" => options.session.is_none(),
+                _ => true,
+            }
         }))
         .args(option_args);
     if agent == "Codex" {
@@ -553,31 +594,22 @@ fn question_options(agent: &str, options: &QuestionOptions<'_>) -> Result<Vec<St
     Ok(args)
 }
 
-fn question_message(
-    prompt: &str,
-    directories: Option<&AuthorizedDirectories>,
-    extensions: &Extensions,
-) -> String {
-    let mut message = String::new();
+fn question_message(prompt: &str, directories: Option<&AuthorizedDirectories>) -> String {
     if let Some(directories) = directories {
         let context = serde_json::json!({"cwd": directories.cwd, "related": directories.related});
-        message.push_str(&format!("当前会话的项目目录（JSON）：{context}\n\n"));
+        format!("当前会话的项目目录（JSON）：{context}\n\n{prompt}")
+    } else {
+        prompt.into()
     }
-    let skills: Vec<_> = extensions
-        .skills
-        .iter()
-        .filter(|skill| skill.enabled)
-        .map(|skill| serde_json::json!({"name": skill.name, "content": skill.content}))
-        .collect();
-    if !skills.is_empty() {
-        let skills = serde_json::json!(skills);
-        message.push_str(&format!("Ply2 全局 Skill（JSON）：{skills}\n\n"));
-    }
-    message.push_str(prompt);
-    message
 }
 
-fn cli_failure(agent: &str, options: &QuestionOptions<'_>, stderr: &[u8], stdout: &[u8]) -> String {
+fn cli_failure(
+    agent: &str,
+    options: &QuestionOptions<'_>,
+    stderr: &[u8],
+    stdout: &[u8],
+    context_full: bool,
+) -> String {
     // Classify locally. Diagnostics can include prompts, paths and provider response bodies.
     let detail = format!(
         "{}\n{}",
@@ -586,10 +618,28 @@ fn cli_failure(agent: &str, options: &QuestionOptions<'_>, stderr: &[u8], stdout
     )
     .to_ascii_lowercase();
     let has = |terms: &[&str]| terms.iter().any(|term| detail.contains(term));
-    if options.session.is_some_and(|id| !id.is_empty())
+    if context_full
+        || String::from_utf8_lossy(stderr).lines().any(|line| {
+            let line = line.trim();
+            ["ERROR:", "Error:", "API Error:"]
+                .into_iter()
+                .any(|prefix| {
+                    line.strip_prefix(prefix)
+                        .is_some_and(progress::context_limit_message)
+                })
+        })
+    {
+        if options.session.is_some_and(|id| !id.is_empty()) {
+            format!("{agent} 原生会话上下文已满，继续执行时将使用本地对话记录。")
+        } else {
+            format!("{agent} 的输入超过模型上下文上限，请缩短消息后重试。")
+        }
+    } else if options.session.is_some_and(|id| !id.is_empty())
         && has(&[
             "no conversation found",
             "no saved rollout",
+            "no saved session found with id",
+            "no thread with id:",
             "session not found",
             "no session found",
             "failed to resume session",
@@ -639,15 +689,106 @@ fn cli_failure(agent: &str, options: &QuestionOptions<'_>, stderr: &[u8], stdout
         format!("{agent} CLI 未正常完成，请检查登录状态、版本、所选模型和网络。")
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn codex_falls_back_to_executable_in_home() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let installed = home.path().join("codex-installed");
+    fs::write(&installed, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
+    let linked = bin.join("codex");
+    symlink(&installed, &linked).unwrap();
+
+    let mut command = resolve_command("codex", &[], Some(home.path()))
+        .expect("macOS should find Codex under HOME when PATH has no candidate");
+    assert_eq!(command.get_program(), linked.as_os_str());
+    assert!(command.status().unwrap().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_codex_prefers_first_executable_on_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    for (directory, mode) in [
+        ("not-executable", 0o644),
+        ("first", 0o755),
+        ("second", 0o755),
+        (".local/bin", 0o755),
+    ] {
+        let directory = home.path().join(directory);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("codex");
+        fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let search_path = ["not-executable", "first", "second"].map(|name| home.path().join(name));
+    let command = resolve_command("codex", &search_path, Some(home.path())).unwrap();
+    assert_eq!(
+        command.get_program(),
+        home.path().join("first/codex").as_os_str()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_codex_rejects_unusable_home_candidates() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let root = tempfile::tempdir().unwrap();
+    for case in ["missing", "broken-link", "directory", "not-executable"] {
+        let home = root.path().join(case);
+        let bin = home.join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let path = bin.join("codex");
+        match case {
+            "broken-link" => symlink(bin.join("missing"), &path).unwrap(),
+            "directory" => fs::create_dir(&path).unwrap(),
+            "not-executable" => {
+                fs::write(&path, b"").unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            _ => {}
+        }
+        assert!(
+            resolve_command("codex", &[], Some(&home)).is_none(),
+            "{case}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_home_fallback_does_not_apply_to_claude() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("claude");
+    fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(resolve_command("claude", &[], Some(home.path())).is_none());
+    let command = resolve_command("claude", &[bin], Some(home.path())).unwrap();
+    assert_eq!(command.get_program(), path.as_os_str());
+}
+
 #[test]
 #[ignore = "live CLI round trip, requires a signed-in provider"]
 fn live_agent_channel() {
-    let agent = env::var("PLY2_LIVE_AGENT").unwrap_or_else(|_| "Codex".into());
+    let agent = env::var("PLY_LIVE_AGENT").unwrap_or_else(|_| "Codex".into());
     let root = tempfile::Builder::new()
-        .prefix("ply2 chat ")
+        .prefix("ply chat ")
         .tempdir()
         .unwrap();
-    let channel = root.path().join(".ply2/requirements/panels");
+    let channel = root.path().join(".ply/requirements/panels");
     fs::create_dir_all(&channel).unwrap();
     let marker = tempfile::NamedTempFile::new().unwrap();
     let token = marker
@@ -668,7 +809,7 @@ fn live_agent_channel() {
     let mut events = Vec::new();
     let result = ask_with_progress(
         &agent,
-        "Ply2 分栏验收。请实际执行 node -e \"require('fs').copyFileSync('.ply2/requirements/panels/product.md','.ply2/requirements/panels/next.md')\" 传递方案，然后在 Chat 回复已完成的操作。",
+        "Ply 分栏验收。请实际执行 node -e \"require('fs').copyFileSync('.ply/requirements/panels/product.md','.ply/requirements/panels/next.md')\" 传递方案，然后在 Chat 回复已完成的操作。",
         QuestionOptions {model:(agent=="Codex").then_some("gpt-6.2-sol"),effort:Some("medium"),..Default::default()},
         Some(dirs), &Extensions::default(), |event| events.push(event), ||false,
     ).unwrap();
@@ -683,7 +824,7 @@ fn live_agent_channel() {
     );
     let result = ask_with_progress(
         &agent,
-        "请通过命令执行 node -p \"require('fs').readFileSync('.ply2/requirements/panels/next.md','utf8')\"，将交接文件中的验收标记原样回复到 Chat。",
+        "请通过命令执行 node -p \"require('fs').readFileSync('.ply/requirements/panels/next.md','utf8')\"，将交接文件中的验收标记原样回复到 Chat。",
         QuestionOptions {model:(agent=="Codex").then_some("gpt-6.2-sol"),effort:Some("medium"),..Default::default()},
         Some(AuthorizedDirectories {cwd: Some(root.path().to_owned()), related: vec![]}),
         &Extensions::default(), |event| if event["title"]=="执行命令" {println!("{event}")}, ||false,

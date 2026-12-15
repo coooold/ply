@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {seed} from '../src/data/seed.ts'
-import {nodeCapability} from '../src/domain/requestFlow.ts'
+import {handoffWorkflow,nodeCapability} from '../src/domain/requestFlow.ts'
+import {defaultFlow,upgradePlanningDefinition} from '../src/domain/flowDefinition.ts'
+import {newTask} from '../src/domain/workflow.ts'
 import {createRequirement} from '../src/domain/requirements.ts'
 import {LocalizedError} from '../src/i18n/messages.ts'
 
@@ -43,6 +45,33 @@ for(const {node,missing} of [
     assert.equal(Object.hasOwn(visible.results,node),false)
   })
 }
+
+test('旧技术方案草稿不阻断产品交接，技术方案写入后普通文件草稿仍保留',()=>{
+  const w=seed(),project={name:'web',root:'C:/fixtures/web'}
+  w.projects=[project]
+  const request=createRequirement(w,brief,[project])
+  const technicalPath=workflow(request,'product').requirement.plans.find(plan=>plan.document==='technical').path
+  const technicalTask=request.tasks.find(task=>task.files.some(file=>file.path==='technical.md'))
+  const stalePlanTab={...project,path:technicalPath,draft:'# 旧技术草稿',
+    original:{...technicalTask.files[0],path:technicalPath}}
+  const codeOriginal={path:'src/orders.ts',text:'export const limit = 10'}
+  const codeTab={...project,path:codeOriginal.path,draft:'export const limit = 20',original:codeOriginal}
+  request.editor.tabs.push(stalePlanTab,codeTab)
+
+  completeDesign(request,'product',product)
+  assert.equal(workflow(request,'technical').current,'technical')
+  completeDesign(request,'technical',technical)
+  assert.equal(workflow(request,'plan').current,'plan')
+  assert.equal(query(request,'plan',call('read_task',{id:technicalTask.id})).files[0].text,technical)
+  const planTab=request.editor.tabs.find(tab=>tab.path===technicalPath)
+  assert.ok(planTab,'保存方案应保留已打开的标签')
+  assert.equal(planTab.draft,undefined)
+  assert.equal(planTab.original,undefined)
+  assert.deepEqual(request.editor.tabs.find(tab=>tab.path===codeOriginal.path),{
+    ...project,path:'src/orders.ts',draft:'export const limit = 20',
+    original:{path:'src/orders.ts',text:'export const limit = 10'}
+  })
+})
 
 test('设计交接读取各自已保存的正文，暂停中的拆解请求可恢复并提交任务树',()=>{
   const request=createRequirement(seed(),brief,[])
@@ -92,4 +121,43 @@ test('设计交接读取各自已保存的正文，暂停中的拆解请求可�
   assert.deepEqual(after.tasks.find(task=>task.id===id+1).deps,[id])
   assert.equal(document('review',productId),product)
   assert.equal(document('review',technicalId),technical)
+})
+
+test('交接不将停止或失败的旧问题拼接到后续答复，保留已完成成果',()=>{
+  const request=createRequirement(seed(),brief,[])
+  const task=newTask(request,'CSV 导出','',[],[])
+  const question=(text,outcome)=>({from:'我',text,trace:{agent:'Codex',steps:[],duration:0,outcome}})
+  task.talk.messages=[
+    question('旧需求一：不要传入交接','stopped'),{from:'系统',text:'已停止'},{from:'Codex',text:'停止前的局部结果'},
+    question('旧需求二：不要传入交接','failed'),{from:'系统',text:'执行失败'},{from:'Claude',text:'失败后的局部结果'},
+    question('新需求：追加 CSV 表头','done'),{from:'Codex',text:'已保存表头'}
+  ]
+  const workflow=handoffWorkflow(request)
+  const item=workflow.tasks.find(entry=>entry.id===task.id)
+  assert.deepEqual(item.rounds,[{index:6,input:'新需求：追加 CSV 表头',stage:undefined,agent:'Codex',result:'已保存表头'}])
+  const path='handoff.json'
+  const node=nodeCapability(request,'product',undefined,{workflow,path})
+  const payload=JSON.parse(node.prompt('查看当前工作').split('\n').at(-1))
+  const [result]=node.execute([call('get_workflow')])
+  assert.equal(payload.workflowPath,path)
+  for(const projected of [payload.workflow,JSON.parse(result.result)]){
+    const {rounds:_,...expected}=JSON.parse(JSON.stringify(item))
+    assert.deepEqual(projected.tasks.find(entry=>entry.id===task.id),expected)
+  }
+  assert.equal(item.rounds[0].result,'已保存表头')
+})
+
+test('旧默认节点使用短指令，同 ID 的自定义角色协议和任务工具仍保留',()=>{
+  const definition=structuredClone(defaultFlow)
+  const product=definition.nodes.find(node=>node.id==='product')
+  product.instruction='结合需求和已有产品方案明确用户场景、范围和可验证的验收条件。用 write_plan 保存完整产品方案，再推进节点。'
+  const plan=definition.nodes.find(node=>node.id==='plan')
+  plan.tools=['create_tasks']
+  plan.instruction='以结算接口为准，先核对财务给出的范围。'
+  const next=upgradePlanningDefinition(definition)
+  assert.equal(next.nodes.find(node=>node.id==='product').instruction,defaultFlow.nodes[0].instruction)
+  const revisedPlan=next.nodes.find(node=>node.id==='plan')
+  assert.ok(revisedPlan.instruction.startsWith(plan.instruction))
+  assert.deepEqual(revisedPlan.tools,['create_tasks','arrange_tasks'])
+  assert.equal(upgradePlanningDefinition(next),next)
 })

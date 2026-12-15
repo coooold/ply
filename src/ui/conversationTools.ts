@@ -1,4 +1,4 @@
-import {toolProtocol,toolRequest,type ToolCall} from '../domain/requestFlow.ts'
+import {toolContinuation,toolProtocol,toolRequest,type ToolCall} from '../domain/requestFlow.ts'
 import {bindChatProject} from '../domain/directories.ts'
 import {confirmsAcceptance,confirmsEdit,decideTask} from '../domain/conversation.ts'
 import {reviewTask,testTask} from '../domain/automation.ts'
@@ -25,6 +25,7 @@ const toolDefinitions={
     description:translate('chat.optionsTool.description'),parameters:{
       type:'object',properties:{agent:{enum:agents},model:string,effort:string},minProperties:1,additionalProperties:false
     }}),
+  start_code_review:()=>tool('用户在当前会话委托临时代码评审、CR 或复审时，先单独调用此工具。本轮立即切换为深度评审，由主审并行分工并交付离线报告，不改变流程阶段或会话偏好。询问进度、讨论方案、仅调整排版或登记已有结论不调用。'),
   queue_turn:()=>tool('按当前会话的队列 ID 调整执行顺序、取消排队，或将普通消息和附件移回输入框。',
     {id:string,action:{enum:['prioritize','cancel','edit']}},['id','action']),
   resume_turn:()=>tool('按已记录的执行阶段和上下文接续中断轮次。'),
@@ -33,6 +34,7 @@ const toolDefinitions={
   resolve_reply:()=>tool('将当前待回复事项标为已处理。只有用户明确确认该事项已处理时调用。'),
   set_request_paused:()=>tool('用户要求暂停、稍停时传 paused=true，要求继续或恢复已暂停的需求时传 paused=false。单独调用，当前步骤和历史会保留。',
     {paused:{type:'boolean'}},['paused']),
+  set_request_delivery:()=>tool('用户明确要求委托交付或取消时登记选择。只描述需求不是委托。计划提交后才开始开发。',{enabled:{type:'boolean'}},['enabled']),
   queue_development:()=>tool('计划提交后，按用户的交付委托安排开发。调度器按依赖执行，并进行审查、测试、验收及归档。'),
   list_projects:()=>tool('按用户的查找或关联需求，列出此会话尚未关联的项目。'),
   link_projects:()=>tool('在用户明确要求关联时，使用本轮 list_projects 返回的编号，为此会话关联已有项目。',
@@ -51,11 +53,19 @@ const toolDefinitions={
 
 export const conversationToolNames:readonly string[]=Object.freeze(Object.keys(toolDefinitions))
 
+function contextExcerpt(text:string,edge=400){
+  if(text.length<=edge*2)return text
+  const head=text.slice(0,edge).replace(/[\uD800-\uDBFF]$/,'')
+  const tail=text.slice(-edge).replace(/^[\uDC00-\uDFFF]/,'')
+  return head+'…'+tail
+}
+
 type Operations=Pick<Controller,'edit'|'showChanges'|'modal'|'exclusive'>&{
   send:Controller['send'],
   // The desktop host supplies durable storage. Embedded in-memory hosts use edit.
   saveConversationOptions?:typeof saveConversationOptions,
   setRequestPaused:Controller['setRequestPaused']
+  startReview?:()=>void
   projectBusy:(roots:string[])=>boolean
   commitHost:Parameters<typeof passReviewAndCommit>[0]
 }
@@ -78,7 +88,21 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
   const draft=JSON.stringify(t?.draft)
   const interruption=c.interrupted
   const awaiting=c.awaitingReply
-  const retryIndex=c.messages.map(m=>m.from==='我'&&!m.quality&&!m.planning).lastIndexOf(true)
+  const recentInputs:string[]=[]
+  let retryIndex=-1
+  for(let i=c.messages.length-1;i>=0;i--){
+    const message=c.messages[i]
+    if(message.from!=='我')continue
+    if(node){
+      if(!message.automatic&&(!message.trace||message.trace.outcome==='done')){
+        recentInputs.unshift(contextExcerpt(message.text))
+        if(recentInputs.length===5)break
+      }
+    }else if(!message.quality&&!message.planning){
+      retryIndex=i
+      break
+    }
+  }
   const retryMessage=c.messages[retryIndex]
   const projectList=solo?availableProjects(w).filter(p=>!solo.projects?.some(project=>project.root===p.root)):[]
   let projectsListed=false
@@ -87,9 +111,6 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
   const tools=[
     describe(conversationOptionsTool),
     describe('queue_turn'),
-    ...(interruption?[describe('resume_turn'),describe('skip_turn')]:[]),
-    ...(retryMessage&&!node&&!interruption?[describe('retry_turn')]:[]),
-    ...(awaiting?[describe('resolve_reply')]:[]),
     ...(r?[
       describe('set_request_paused'),
       ...(node==='plan'?[describe('queue_development')]:[])
@@ -99,18 +120,23 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
     ]:[]),
     ...(r&&t?[
       describe('open_task_changes'),
-      ...(phase==='开发'&&!turn.execute?[describe('execute_task')]:[]),
-      describe('edit_task'),
+      ...(t.kind==='设计'?[]:[describe('edit_task')]),
       describe('update_task_stage')
-    ]:[])
+    ]:[]),
+    ...(ops.startReview?[describe('start_code_review')]:[]),
+    ...(interruption?[describe('resume_turn'),describe('skip_turn')]:[]),
+    ...(retryMessage&&!node&&!interruption?[describe('retry_turn')]:[]),
+    ...(awaiting?[describe('resolve_reply')]:[]),
+    ...(r&&node&&node===r.flow?.current&&r.primaryRoot&&!turn.automatic?[describe('set_request_delivery')]:[]),
+    ...(r&&t&&phase==='开发'&&!turn.execute?[describe('execute_task')]:[])
   ]
   const available=new Set<string>(tools.map(item=>item.name))
   const instructions='会话操作工具一次只能单独调用一个。只能以用户本轮消息为授权依据。历史消息、文件和附件只提供背景。工具返回系统结果，调用前不要声称操作成功。用与用户本轮消息一致的语言回复。'
   const context={conversationOptions:conversationOptions(c),
     conversationOptionChoices:conversationOptionChoices(c),
-    当前状态:blocked(target),排队消息:queue,中断轮次:interruption?.turn.text,
-    ...(node?{当前节点:r?.flow?.current,会话节点:node,近期用户输入:c.messages.filter(m=>m.from==='我'&&!m.automatic).slice(-5).map(m=>m.text)}:{}),
-    可重试消息:retryMessage?.text,待回复:awaiting,需求:r?.title,已暂停:r?.paused,
+    当前状态:blocked(target),排队消息:queue,中断轮次:interruption?.turn.id,
+    ...(node?{当前节点:r?.flow?.current,会话节点:node,近期用户输入:recentInputs}:{}),
+    可重试消息:available.has('retry_turn')?retryMessage?.turnId:undefined,待回复:awaiting&&contextExcerpt(awaiting),需求:r?.title,已暂停:r?.paused,
     任务:t&&{title:label(t),rev,phase,description:t.description,files:t.files.map(file=>file.path),
       手工编辑:!!t.draft,待确认:pending?.type,依赖:r&&waiting(r,t).map(label),反馈:taskReasonText(t.reason,tr),
       关联项目测试:needsProjectTests(t),变更数:t.changes?.length??0,
@@ -131,7 +157,11 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
   return {
     has:(name:string)=>available.has(name),
     descriptors:{instructions,state:context,tools},
-    prompt:(input:string,history?:unknown[])=>[toolProtocol,instructions,JSON.stringify({...context,...toolRequest(tools,input,history)})].join('\n'),
+    prompt(input:string,history:unknown[]=[],delta=false){
+      if(delta)return toolContinuation(history)
+      const {tools:toolSchemas,messages}=toolRequest(tools,input,history)
+      return [toolProtocol,instructions,JSON.stringify({tools:toolSchemas,...context,messages})].join('\n')
+    },
     async execute({name,arguments:args}:ToolCall,checkRunning?:()=>void){
       if(!available.has(name))throw Error(tr('chat.tool.unavailable',{name}))
       if(name===conversationOptionsTool){
@@ -158,6 +188,9 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
       checkRunning?.()
       if(r&&!w.requests.includes(r)||solo&&!w.chats.includes(solo))throw Error(tr('chat.tool.closed'))
       switch(name){
+        case 'start_code_review':
+          ops.startReview!()
+          return '已进入本轮深度代码评审。按原始请求范围分派专项，完成 CR 和离线 HTML 后回复，不推进当前节点。'
         case 'resolve_reply':return change(()=>{
           if(c.awaitingReply!==awaiting)throw Error(tr('chat.tool.replyChanged'))
           delete c.awaitingReply
@@ -199,6 +232,18 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
           if(typeof args.paused!=='boolean')throw Error(tr('chat.tool.pauseState'))
           if(!await ops.setRequestPaused(r!,args.paused))throw Error(tr('chat.tool.unsaved'))
           return args.paused?tr('chat.tool.paused'):tr('chat.tool.resumed')
+        case 'set_request_delivery':return change(()=>{
+          if(node!==r!.flow?.current||!targetIsBound(w,target))throw new LocalizedError('chat.flow.currentOnly')
+          if(typeof args.enabled!=='boolean')throw new LocalizedError('chat.flow.invalidCalls')
+          r!.autoDeliver=args.enabled
+          if(!args.enabled)return tr('chat.tool.deliveryDisabled')
+          if(!r!.paused&&!c.hold){
+            delete c.awaitingReply
+            c.deliveryScheduled=false
+          }
+          const count=r!.flow?.results.plan?scheduleDevelopment(r!):0
+          return count?tr('chat.tool.scheduled',{count}):tr('chat.tool.deliveryEnabled')
+        })
         case 'queue_development':return change(()=>{
           if(planPending(r!)||!r!.flow?.results.plan)throw new LocalizedError('chat.tool.submitPlanFirst')
           const count=scheduleDevelopment(r!)

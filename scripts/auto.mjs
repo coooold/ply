@@ -19,7 +19,7 @@ async function supervise(root,options){
     const child=fork(process.argv[1],['--resume',id,'--max-rounds',String(options.maxRounds),
       ...(options.strict?['--strict']:[]),
       ...(options.fromWorkspace && !attempt?['--from-workspace',options.fromWorkspace]:[])],{
-      env:{...process.env,PLY2_AUTO_PROCESS:'worker'},windowsHide:true,stdio:'inherit'
+      env:{...process.env,PLY_AUTO_PROCESS:'worker'},windowsHide:true,stdio:'inherit'
     })
     const cancel=()=>child.connected&&child.send('stop')
     options.signal.addEventListener('abort',cancel,{once:true})
@@ -43,7 +43,7 @@ const root=process.cwd()
 // the exact prompt, including quotes and line breaks, in the job snapshot.
 function inputText(value){
   const text=value?.trim()
-  if(!text?.startsWith('@.ply2/'))return text
+  if(!/^@\.ply2?\//.test(text??''))return text
   return readFileSync(join(root,text.slice(1)),'utf8').replace(/^\uFEFF/,'').trim()
 }
 const request=inputText(positionals.join(' '))
@@ -63,8 +63,8 @@ if(values.help){
   if(values['from-workspace']!==undefined&&(!values.resume||!fromWorkspace)) throw Error('用 --resume 指定已有任务，并填写合入说明')
   const options={id:values.resume,request,maxRounds,signal:abort.signal,fromWorkspace,strict}
   try {
-    if(process.env.PLY2_AUTO_PROCESS==='worker' && process.send){
-      delete process.env.PLY2_AUTO_PROCESS
+    if(process.env.PLY_AUTO_PROCESS==='worker' && process.send){
+      delete process.env.PLY_AUTO_PROCESS
       process.once('message',message=>{if(message==='stop') abort.abort(Error('用户中断任务'))})
       try {await execute(root,options)}finally{if(process.connected) process.disconnect()}
     }else await supervise(root,options)

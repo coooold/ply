@@ -25,6 +25,7 @@ pub async fn git_workspace_status(
 pub async fn run_auto_tests(
     state: State<'_, Repositories>,
     roots: Vec<String>,
+    go_tests: Option<Vec<Vec<String>>>,
 ) -> Result<auto_tests::Report, String> {
     let directories = with_projects(&state, move |projects| {
         roots
@@ -33,9 +34,11 @@ pub async fn run_auto_tests(
             .collect::<Result<Vec<_>, _>>()
     })
     .await?;
-    tauri::async_runtime::spawn_blocking(move || auto_tests::run(&directories))
-        .await
-        .map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        auto_tests::run_scoped(&directories, go_tests.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -88,7 +91,7 @@ pub fn storage_info(
 #[tauri::command]
 pub async fn choose_storage_root() -> Option<PathBuf> {
     rfd::AsyncFileDialog::new()
-        .set_title("选择 Ply2 主工作目录")
+        .set_title("选择 Ply 主工作目录")
         .pick_folder()
         .await
         .map(|d| d.path().to_owned())
@@ -361,9 +364,9 @@ mod tests {
                     &path,
                     &[
                         "-c",
-                        "user.name=Ply2 Test",
+                        "user.name=Ply Test",
                         "-c",
-                        "user.email=ply2@example.test",
+                        "user.email=ply@example.test",
                         "-c",
                         "commit.gpgSign=false",
                         "commit",

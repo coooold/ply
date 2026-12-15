@@ -49,7 +49,7 @@ async function withConversations(check){
       assert.equal(command,'ask')
       const reply=Promise.withResolvers()
       const emit=event=>args.events.onmessage(event)
-      asks.push({id:args.runId,prompt:args.prompt,emit,resolve:reply.resolve})
+      asks.push({id:args.runId,agent:args.agent,prompt:args.prompt,images:args.images,emit,resolve:reply.resolve})
       emit({type:'ready'})
       return reply.promise
     }
@@ -60,7 +60,7 @@ async function withConversations(check){
   let root,app,running=[]
   function Controller(){
     const [,redraw]=useReducer(n=>n+1,0)
-    const host={w,running,jobs:schedule(w),notify:assert.fail,
+    const host={w,running,projects:[],jobs:schedule(w),notify:assert.fail,
       edit(change){change();redraw();return true},
       setRunning(update){running=update(running);redraw()}}
     app={...host,...useSessionActions(host)}
@@ -71,8 +71,9 @@ async function withConversations(check){
     root=createRoot(container)
     await act(async()=>root.render(h(Controller)))
     await check({first,other,asks,cancellations,
-      send:(channel,text)=>act(async()=>{
-        channel.draft=text
+      send:(channel,text,attachments)=>act(async()=>{
+        if(text!==undefined)channel.draft=text
+        if(attachments!==undefined)channel.attachments=attachments
         assert.equal(await app.send(channel),true)
       }),
       draft:(channel,text)=>act(async()=>app.edit(()=>{channel.draft=text})),
@@ -100,7 +101,7 @@ const textOf=markup=>markup.replace(/<[^>]*>/g,' ')
 const occurrences=(text,phrase)=>text.split(phrase).length-1
 const sendButton=/<button\b(?=[^>]*aria-label="发送消息")(?![^>]*\bdisabled\b)[^>]*>/
 const stopButton=/<button\b(?=[^>]*aria-label="停止生成")(?![^>]*\bdisabled\b)[^>]*>/
-const waitingForReply=/等待[^<>]*回复|正在(?:生成|思考)|准备(?:回复|响应)/
+const waitingForReply=/等待[^<>]*回复|正在(?:生成|启动|处理)/
 
 test('并发占满时原会话立即回显一次，切回后保留草稿，开跑时原消息不重复',()=>withConversations(async ({first,other,asks,send,draft,visit,markup})=>{
   const queued='请生成本周的发货摘要'
@@ -145,12 +146,15 @@ test('有新草稿时仍可停止，已收到正文及新草稿在停止后保�
 
 test('首段前以真实步骤替换等待提示，分段的内部协议不进入正文',()=>withConversations(async ({first,asks,send,markup})=>{
   await send(first,'请把会话 Agent 换成 Claude Sonnet')
-  const waiting=textOf(markup())
-  assert.match(waiting,waitingForReply)
-  const step={id:'read-shipments',title:'读取三月发货记录',status:'running'}
+  assert.match(textOf(markup()),/正在启动 Codex/,'请求已发但进程尚未报告启动')
+  await act(async()=>asks[0].emit({type:'phase',phase:'started'}))
+  assert.match(textOf(markup()),/Codex 已启动，等待回复/)
+  await act(async()=>asks[0].emit({type:'phase',phase:'processing'}))
+  assert.match(textOf(markup()),/Codex 正在处理请求/)
+  const step={id:'read-shipments',title:'读取文件',detail:'internal-command-or-protocol',status:'running'}
   await act(async()=>asks[0].emit(step))
-  assert.equal(occurrences(textOf(markup()),step.title),1)
-  assert.doesNotMatch(textOf(markup()),waitingForReply)
+  assert.match(textOf(markup()),/正在读取文件/)
+  assert.doesNotMatch(textOf(markup()),/等待回复|internal-command-or-protocol/)
   const protocol='```json\n'+JSON.stringify({tool_calls:[{
     id:'switch-agent',type:'function',
     function:{name:'set_conversation_options',arguments:JSON.stringify({agent:'Claude',model:'sonnet'})}
@@ -160,9 +164,10 @@ test('首段前以真实步骤替换等待提示，分段的内部协议不进�
     asks[0].emit({type:'text',text:protocol.slice(0,'```json\n{"tool_'.length)})
   })
   const partialView=textOf(markup())
+  assert.match(partialView,/上一步：读取文件 · 已完成/,'两次 Agent 事件之间仍可看到最近的实际动作')
   await act(async()=>asks[0].resolve(protocol))
   assert.match(textOf(markup()),/会话配置已保存[^<>]*Claude/,'工具执行后显示业务回执')
-  assert.doesNotMatch(textOf(markup()),/tool_calls|set_conversation_options/)
+  assert.doesNotMatch(textOf(markup()),/tool_calls|set_conversation_options|上一步：读取文件/)
   await send(first,'请用 JSON 给出包裹数')
   const answer='```json\n{"packages": 3}\n```'
   await act(async()=>asks[1].emit({type:'text',text:answer}))
@@ -181,4 +186,43 @@ test('生成失败显示具体原因并保留已收到正文和另行编辑的�
   assert.equal(occurrences(textOf(output),'已汇总三个仓库'),1)
   assert.match(textOf(output),/连接超时，请稍后再试/)
   assert.match(output,/<textarea\b[^>]*>仍需核对冷库<\/textarea>/)
+}))
+
+test('Codex CLI 缺失只在原会话报告，恢复输入和附件后可直接重发',()=>withConversations(async ({first,asks,send,visit,markup})=>{
+  const input='请核对这张入库单'
+  const image={id:crypto.randomUUID(),kind:'image',name:'入库单.png',mediaType:'image/png',size:128}
+  const diagnostic='找不到本机 Codex CLI，请检查安装及 PATH。'
+  await send(first,input,[image])
+  assert.equal(asks[0].agent,'Codex')
+  assert.deepEqual(asks[0].images,[image.id])
+  await visit(1)
+  await act(async()=>asks[0].resolve({result:{Err:diagnostic},events:[]}))
+  assert.ok(!textOf(markup()).includes(diagnostic),'其他会话不能显示源会话的错误')
+  await visit(0)
+  const recovered=markup()
+  assert.equal(occurrences(textOf(recovered),diagnostic),1)
+  assert.match(recovered,/<textarea\b[^>]*>请核对这张入库单<\/textarea>/)
+  assert.match(recovered,/<ul\b[^>]*aria-label="待发送的上下文">[\s\S]*?入库单\.png[\s\S]*?<\/ul>/)
+  assert.ok(sendButton.test(recovered))
+
+  await send(first)
+  assert.equal(asks.length,2)
+  assert.match(asks[1].prompt,/请核对这张入库单/)
+  assert.deepEqual(asks[1].images,[image.id])
+  await act(async()=>asks[1].resolve({result:{Ok:'入库单已核对'},events:[]}))
+  assert.equal(occurrences(textOf(markup()),'入库单已核对'),1)
+}))
+
+test('同一条消息的工具续轮不沿用上一轮未结束的动作，但保留执行记录',()=>withConversations(async ({first,asks,send,markup})=>{
+  await send(first,'列出可关联项目')
+  const step={id:'scan',title:'检查项目目录',status:'running'}
+  await act(async()=>asks[0].emit(step))
+  assert.match(textOf(markup()),/正在检查项目目录/)
+  await act(async()=>asks[0].emit({...step,id:'scan-2'}))
+  assert.match(textOf(markup()),/正在检查项目目录 · 2 项操作/)
+  await act(async()=>asks[0].resolve(JSON.stringify({message:'',calls:[{name:'list_projects',arguments:{}}]})))
+  assert.equal(asks.length,2)
+  assert.doesNotMatch(textOf(markup()),/正在检查项目目录/)
+  await act(async()=>asks[1].resolve('项目列表已核对'))
+  assert.equal(first.messages.find(m=>m.trace).trace.steps.find(s=>s.title===step.title).status,'unknown')
 }))

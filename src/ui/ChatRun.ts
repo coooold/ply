@@ -2,7 +2,7 @@ import type {ChatActionKey,ChatMessage,ChatRound,ChatStep,ChatTrace} from '../do
 import {visibleFlowText,type ToolCall} from '../domain/requestFlow.ts'
 import {basePack} from '../i18n/registry.ts'
 import type {createI18n} from '../i18n/messages.ts'
-import {cancelAsk,type AgentEvent} from '../platform/persistence'
+import {cancelAsk,type AgentEvent,type AgentPhase} from '../platform/persistence'
 
 const actionKeys=Object.keys(basePack.messages).filter(key=>key.startsWith('chat.action.')) as ChatActionKey[]
 const actionKeySet=new Set<string>(actionKeys)
@@ -24,7 +24,7 @@ const providerStepKeys=new Map<string,Parameters<ReturnType<typeof createI18n>['
 
 export function chatStepTitle(step:ChatStep,t:ReturnType<typeof createI18n>['t']){
   const key=step.titleKey??providerStepKeys.get(step.title)
-  return key?t(key):step.title
+  return key?t(key):step.id.startsWith('local-')?t('chat.step.tool'):step.title
 }
 
 // UI subscribers observe live output. The scheduler saves checkpoints independently of the active tab.
@@ -39,6 +39,8 @@ export class ChatRun {
   private revision=0
   private requestId?:string
   private steps=new Map<string,ChatStep>()
+  private roundStart=0
+  activity?:'starting'|AgentPhase
   text=''
   stopping=false
   constructor(readonly question:ChatMessage,readonly agent:ChatTrace['agent'],
@@ -49,6 +51,7 @@ export class ChatRun {
   }
   snapshot=()=>this.revision
   get actions(){return [...this.steps.values()]}
+  get currentActions(){return this.actions.slice(this.roundStart)}
   private elapsed(){return Math.round(performance.now()-this.clock)}
   private publish(){
     this.revision++
@@ -75,6 +78,8 @@ export class ChatRun {
     const runId=this.requestId=crypto.randomUUID()
     const index=this.rounds.length
     const round:ChatRound={startedAt:this.elapsed()}
+    this.roundStart=this.steps.size
+    this.activity='starting'
     this.rounds.push(round)
     this.publish()
     try{
@@ -87,6 +92,13 @@ export class ChatRun {
         }
         if(this.stopping)return
         if('type' in event){
+          if(event.type==='phase'){
+            if(this.activity!==event.phase){
+              this.activity=event.phase
+              this.publish()
+            }
+            return
+          }
           if(event.type==='session'){this.session?.(event.id);return}
           const text=visibleFlowText(event.text)
           if(text===undefined||text===this.text)return
@@ -109,6 +121,8 @@ export class ChatRun {
       throw error
     }finally{
       round.finishedAt=this.elapsed()
+      this.closeSteps(round.finishedAt,this.stopping)
+      this.activity=undefined
       this.requestId=undefined
       this.publish()
     }
@@ -141,14 +155,16 @@ export class ChatRun {
   clearText(){
     this.text=''
   }
-  finish(outcome:ChatTrace['outcome']){
-    const steps=this.actions
-    const duration=this.elapsed()
-    for(const step of steps)if(step.status==='running'){
-      step.status=outcome==='stopped'?'stopped':'unknown'
+  private closeSteps(duration:number,stopped:boolean){
+    for(const step of this.currentActions)if(step.status==='running'){
+      step.status=stopped?'stopped':'unknown'
       step.finishedAt=duration
     }
-    this.question.trace={agent:this.agent,model:this.model,steps,rounds:this.rounds,startedAt:this.started,duration,outcome,
+  }
+  finish(outcome:ChatTrace['outcome']){
+    const duration=this.elapsed()
+    this.closeSteps(duration,outcome==='stopped')
+    this.question.trace={agent:this.agent,model:this.model,steps:this.actions,rounds:this.rounds,startedAt:this.started,duration,outcome,
       partial:outcome!=='done'&&this.text?this.text:undefined}
     if(outcome==='done')this.clearText()
   }

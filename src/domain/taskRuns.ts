@@ -1,4 +1,4 @@
-import {done,invalidate,label,state,waiting,type Request,type Task,type Thread,type Workspace,type SoloChat,type TaskChange} from './workflow.ts'
+import {done,invalidate,label,state,waiting,type QueuedTurn,type Request,type Task,type Thread,type Workspace,type SoloChat,type TaskChange} from './workflow.ts'
 import {requestScope} from './directories.ts'
 import type {FileChange} from '../platform/taskChanges.ts'
 import {openTaskSession} from './sessionEditor.ts'
@@ -41,6 +41,11 @@ export function runScope(target:Target){
   return task?.scopedProject?projects.filter(p=>p.name===task.project):projects
 }
 export const rootsOf=(target:Target)=>runScope(target).flatMap(p=>p.root?[p.root]:[])
+// A node can still discuss its product or technical work while resolving an interrupted turn.
+export function runProjects(w:Workspace,target:Target,turn:QueuedTurn){
+  return turn.control&&!target.node?[]:runScope(target).flatMap(({name,root})=>
+    root&&!w.projects?.some(project=>project.root===root&&project.folder)?[{name,root}]:[])
+}
 export function nextTurn(target:Target){
   const queue=target.channel.queue
   return queue?.find(turn=>turn.control)??(blocked(target)?undefined:queue?.[0])
@@ -137,7 +142,7 @@ export function readyTurns(w:Workspace,running:Running[]){
   for(const item of candidates){
     if(running.length+ready.length>=w.limit)break
     if(item.request&&(activeNodes.has(item.request)||item.node&&activeRequests.has(item.request)))continue
-    const roots=nextTurn(item)?.control?[]:rootsOf(item)
+    const roots=runProjects(w,item,nextTurn(item)!).map(project=>project.root)
     if(roots.some(root=>occupied.has(root)))continue
     ready.push(item)
     claim(roots)
@@ -184,7 +189,7 @@ export function inbox(w:Workspace){
       r?.autoDeliver&&channel.queue?.length&&!t?.draft&&!channel.pending&&!blocked(item)?'':
       r?.autoDeliver&&!channel.queue?.length&&!r.paused&&(
         (t?.phase==='开发'&&status==='可执行')||
-        (item.node===r.flow?.current&&channel.deliveryScheduled&&!channel.messages.length))?'待执行':
+        (item.node===r.flow?.current&&channel.deliveryScheduled===true&&!channel.messages.length))?'待执行':
       ['人工接管','待确认','待验收'].includes(status)?status:
       t&&status==='可执行'&&t.phase==='审查'?'待审查':
       t&&status==='可执行'&&t.phase==='测试'?(t.run?.rev===t.rev&&!t.run.passed?'测试失败':'待测试'):
@@ -246,7 +251,6 @@ export function planCandidates(request:Request){
 
 export function scheduleDevelopment(request:Request){
   const candidates=planCandidates(request)
-  if(!candidates.length)return 0
   if(!request.primaryRoot)throw new LocalizedError('chat.tool.noDeliveryProject')
   request.autoDeliver=true
   for(const task of candidates){

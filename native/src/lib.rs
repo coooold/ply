@@ -249,12 +249,34 @@ impl Store {
     }
 
     pub fn save(&mut self, name: &str, expected: i64, data: &str) -> Result<i64, String> {
-        if name != "local" || data.len() > 16 * 1024 * 1024 {
-            return Err("工作区名称无效或数据超过 16 MiB".into());
+        const LIMIT: usize = 16 * 1024 * 1024;
+        if name != "local" {
+            return Err("工作区名称无效".into());
         }
-        let value: serde_json::Value = serde_json::from_str(data).map_err(|e| e.to_string())?;
+        let mut value: serde_json::Value = serde_json::from_str(data).map_err(|e| e.to_string())?;
         if value["schema"] != 1 || !value["requests"].is_array() || value["mode"] != name {
             return Err("工作区格式不匹配".into());
+        }
+        // Only the validation copy is reduced. Persist the original JSON atomically
+        // so retry indices, attachments and checkpoints still address the same turns.
+        if data.len() > LIMIT {
+            for request in value["requests"].as_array_mut().unwrap() {
+                if let Some(nodes) = request
+                    .pointer_mut("/flow/sessions")
+                    .and_then(|v| v.as_object_mut())
+                {
+                    for node in nodes.values_mut() {
+                        if let Some(messages) =
+                            node.get_mut("messages").and_then(|v| v.as_array_mut())
+                        {
+                            messages.clear();
+                        }
+                    }
+                }
+            }
+            if serde_json::to_vec(&value).map_err(|e| e.to_string())?.len() > LIMIT {
+                return Err("工作区数据（不含节点聊天记录）超过 16 MiB".into());
+            }
         }
         let tx = self
             .0
@@ -280,4 +302,18 @@ impl Store {
         tx.commit().map_err(|e| e.to_string())?;
         Ok(rev + 1)
     }
+}
+
+#[test]
+fn long_node_history_round_trips_without_exempting_drafts() {
+    let mut store = Store::open(":memory:").unwrap();
+    let body = "x".repeat(16 * 1024 * 1024);
+    let data = serde_json::json!({
+        "schema":1,"mode":"local","requests":[{"flow":{"sessions":{"product":{"messages":[{"text":body}]}}}}]
+    }).to_string();
+    assert_eq!(store.save("local", 0, &data).unwrap(), 1);
+    assert!(store
+        .save("local", 1, &data.replace("messages", "draft"))
+        .is_err());
+    assert!(store.load("local").unwrap().unwrap().data == data);
 }

@@ -10,6 +10,6 @@ type TestDiagnostic=
 export type TestReport={passed:boolean,output:string,diagnostics?:TestDiagnostic[]}
 export type AutoTestResult=TestReport&{runner:string,unavailable?:boolean}
 
-export async function autoTests(roots:string[]):Promise<AutoTestResult>{
-  return invoke<AutoTestResult>('run_auto_tests',{roots})
+export async function autoTests(roots:string[],goTests?:string[][]):Promise<AutoTestResult>{
+  return invoke<AutoTestResult>('run_auto_tests',{roots,goTests})
 }

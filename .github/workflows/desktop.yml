@@ -57,7 +57,7 @@ jobs:
             !.cache/runs/*/dist/**
       - uses: actions/upload-artifact@v4
         with:
-          name: Ply2-${{ matrix.os }}
+          name: Ply-${{ matrix.os }}
           overwrite: true
           if-no-files-found: error
           path: artifacts/*/
@@ -74,7 +74,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: Ply2-*
+          pattern: Ply-*
           path: release
       - name: Verify and publish Release assets
         shell: bash
@@ -91,7 +91,7 @@ jobs:
           commit=$(git rev-parse HEAD)
           assets=()
           for platform in macos windows; do
-            folder="release/Ply2-$platform-latest"
+            folder="release/Ply-$platform-latest"
             manifest=$(find "$folder" -type f -name SHA256SUMS)
             directory=$(dirname "$manifest")
             jq -e --arg commit "$commit" '.status == "passed" and .source.commit == $commit' "$directory/report.json"
@@ -99,7 +99,7 @@ jobs:
             if [[ "$platform" == macos ]]; then
               assets+=("$directory"/*.dmg)
             else
-              assets+=("$directory/Ply2.exe")
+              assets+=("$directory/Ply.exe")
             fi
           done
           for asset in "${assets[@]}"; do
@@ -115,7 +115,7 @@ jobs:
             fi
           else
             git for-each-ref --format='%(contents)' "refs/tags/$tag" |
-              gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Ply2 $tag" --notes-file -
+              gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Ply $tag" --notes-file -
           fi
           gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest

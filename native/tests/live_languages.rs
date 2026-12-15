@@ -1,9 +1,9 @@
-//! Opt-in integration tests. PLY2_TEST_LANGUAGE_SERVERS can point to an existing installation.
+//! Opt-in integration tests. PLY_TEST_LANGUAGE_SERVERS can point to an existing installation.
 use ply_store::{languages, lsp::LanguageServers};
 use std::{env, fs, path::PathBuf};
 
 fn install_root(temp: &tempfile::TempDir, language: &str) -> PathBuf {
-    let tools = env::var_os("PLY2_TEST_LANGUAGE_SERVERS")
+    let tools = env::var_os("PLY_TEST_LANGUAGE_SERVERS")
         .map(PathBuf::from)
         .unwrap_or_else(|| temp.path().join("tools"));
     languages::install(&tools, language).unwrap();

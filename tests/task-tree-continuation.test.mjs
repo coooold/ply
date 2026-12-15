@@ -40,7 +40,7 @@ const [{Navigation},{Context},{useSessionActions},{flush,persist},{I18nProvider}
 const repo='/workspace/ledger'
 const mismatch='磁盘变更与任务记录不一致，请从「变更」重新关联后送审。'
 function fileChange(path,after,afterVersion){
-  return {root:repo,path,head:'a'.repeat(40),branch:'refs/heads/ply2/ledger',status:'modified',
+  return {root:repo,path,head:'a'.repeat(40),branch:'refs/heads/ply/ledger',status:'modified',
     before:'original\n',beforeVersion:'100644:base',after,afterVersion:`100644:${afterVersion}:${afterVersion}`}
 }
 

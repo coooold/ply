@@ -6,7 +6,7 @@ import {command,openJob} from './job.mjs'
 import {executionEnv,withDependencies} from './runtime.mjs'
 import {completeAcceptance,pendingScopeDisputes,reviewContext,writeReview} from './review.mjs'
 import {createHash} from 'node:crypto'
-import {traceTool} from './channel.mjs'
+import {projectChannel,traceTool} from './channel.mjs'
 import {baseCopy,team,clean,parallel} from './team.mjs'
 import {fork} from './git.mjs'
 import {validateRelease} from './release.mjs'
@@ -48,7 +48,7 @@ export const checks={
       // never qualifies a candidate for delivery, which uses the baseline driver.
       const driver=failedProof?join(import.meta.dirname,'../verify.mjs'):driverFor(job)
       const args=previous?['changed','--base',previous.commit]:['check']
-      const check=await command(job,cwd,'check',[driver,...args],{env:{...executionEnv(job),PLY2_AUTO_FAILED_PROOF:failedProof?test:''}})
+      const check=await command(job,cwd,'check',[driver,...args],{env:{...executionEnv(job),PLY_AUTO_FAILED_PROOF:failedProof?test:''}})
       return {proof,check,scope:args,ok:proof.ok&&check.ok}
     })
   },
@@ -224,7 +224,7 @@ export async function workflow(job,{invoke,run=checks,finish=publish,maxRounds=5
     }else{
       const initialProof=history.find(r=>r.originalProof)?.originalProof
       const info={baseline,verified,delivery,baselineIssue:issue,resolution:state.resolution,originalProof:record.originalProof,
-        chatLog:join(job.root,'.ply2','auto',state.id,'chat.jsonl'),
+        chatLog:join(job.root,projectChannel(job.root,state.id),'chat.jsonl'),
         previousProof:record.previousProof??history.findLast(r=>r.previousProof)?.previousProof,
         initialProof:initialProof!==record.originalProof?initialProof:undefined}
       const review=await step('review',()=>agents.evaluate('review',base,candidate,plan,{...info,review:reviewScope}))
@@ -310,7 +310,7 @@ function verificationFile(job){
     }
     lines.push('')
   }
-  writeFileSync(join(job.root,'.ply2','auto',job.state.id,'verification.md'),lines.join('\n'))
+  writeFileSync(join(job.root,projectChannel(job.root,job.state.id),'verification.md'),lines.join('\n'))
 }
 
 export async function execute(root,options){
@@ -320,6 +320,12 @@ export async function execute(root,options){
     job.event('任务',state.id+' '+state.request)
     const output=await workflow(job,options)
     console.log('交付完成',output)
+    if(state.status==='delivered'){
+      try{
+        const {reclaimDeliveredJob}=await import('../cache.mjs')
+        reclaimDeliveredJob(job)
+      }catch(error){console.warn('任务缓存回收失败：',error.message)}
+    }
     return state
   }catch(error){
     state.status=options.signal?.aborted?'interrupted':'blocked'

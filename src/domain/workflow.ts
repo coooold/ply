@@ -60,7 +60,7 @@ export type ChatMessage = {turnId?:string,automatic?:boolean,planning?:boolean,q
 export const visibleChatMessage=(message:ChatMessage)=>
   !message.automatic&&!message.quality&&(message.from!=='我'||message.retryOf===undefined)
 export type Thread = {
-  deliveryScheduled?:boolean
+  deliveryScheduled?:boolean|'cleared'
   awaitingReply?:string, queue?:QueuedTurn[], active?:Checkpoint, interrupted?:Checkpoint, hold?:'失败'|'中断'|'已停止',
   nativeSession?:{id:string,agent:Agent,scope:string}, attachments?:ChatAttachment[],
   editor?:EditorState,pending?:{id:number,rev:number,type:'discard'|'release',draft?:string,scope?:string,confirmationId?:string},agent:Agent, model?:string, composer?:AgentOptions, draft:string, messages:ChatMessage[]}
@@ -75,7 +75,7 @@ export type Task = {
   root?:string, copyFrom?:string, planningEvents?:PlanningEvent[]
   run?:TestRun, legacyManualAcceptance?:number, manualAcceptance?:ManualAcceptance
   parentId?:number
-  description?:string, acceptanceCriteria?:string[]
+  description?:string, acceptanceCriteria?:string[], goTests?:string[][]
   id:number, name:string, project:string, deps:number[], kind:'设计'|'开发'|'测试',
   phase:Phase, rev:number, files:Source[], view:number|'diff'|'test', tabs:number[],
   draft?:string[], talk:Thread, review?:number, test?:number, accepted?:number,
@@ -110,6 +110,7 @@ export type Request = {
   activeNode?:string
   gitFlow?:GitFlow
   deliveryHeads?:Record<string,string>
+  reviewReport?:{html:string}
   documents?:WorkspaceDocument[]
   primaryRoot?:string
   projects?:string[]
@@ -239,6 +240,7 @@ function reopenDelivery(r:Request){
   if(flow.current!=='review'&&flow.current!=='archive'&&flow.current!==null)return
   flow.current=flow.definition.nodes.some(node=>node.id==='review')?'review':'archive'
   delete r.deliveryHeads
+  delete r.reviewReport
   if(r.gitFlow)delete r.gitFlow.deliveryHeads
   for(const id of ['review','archive']){
     delete flow.results[id]

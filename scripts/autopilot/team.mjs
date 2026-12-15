@@ -2,9 +2,9 @@ import {join} from 'node:path'
 import {availableParallelism} from 'node:os'
 import {existsSync,writeFileSync,readFileSync,unlinkSync} from 'node:fs'
 import {execFileSync,spawnSync} from 'node:child_process'
-import {ask} from './agent.mjs'
+import {ask,reviewModel} from './agent.mjs'
 import {channel} from './channel.mjs'
-import {withPstack} from './pstack.mjs'
+import {recordHarness} from './harness.mjs'
 import {withDependencies} from './runtime.mjs'
 import {completeAcceptance,completeReview} from './review.mjs'
 import {snapshot,fork,commit,diff,integrate} from './git.mjs'
@@ -68,7 +68,7 @@ export function team(job,invoke=ask){
   const {state,stage,temp,signal}=job
   const request=state.request
   async function attempt(source,role,body,finalize){
-    const model=role==='plan'?'gpt-6.3-astra':'gpt-6.2-sol'
+    const model=role==='review'?reviewModel:role==='plan'?'gpt-6.3-astra':'gpt-6.2-sol'
     const cwd=temp(role)
     const start=fork(source,cwd)
     let error
@@ -76,9 +76,8 @@ export function team(job,invoke=ask){
       const dir=temp('log-'+role)
       job.event(role,dir)
       const chat=channel(job,cwd,dir,role,body)
-      const input=withPstack(role,prompt(role,request,chat.body))
       try {
-        writeFileSync(join(dir,'pstack.json'),JSON.stringify(input.pstack,null,2)+'\n')
+        const input=recordHarness(dir,role,prompt(role,chat.body))
         const run=()=>invoke({cwd,dir,model,signal,role,prompt:input.prompt,schema:schemas[role],onAction:chat.onAction})
         const answer=invoke===ask
           ? await withDependencies(job,cwd,run) : await run()
@@ -87,8 +86,8 @@ export function team(job,invoke=ask){
             !existsSync(join(source,answer.path))&&existsSync(join(cwd,answer.path))){
           answer.code=readFileSync(join(cwd,answer.path),'utf8')
         }
-        const result=chat.reply(finalize&&!answer.reads?.length?finalize(answer):answer)
-        return {result,dir,model,pstack:input.pstack,...(['develop','repair'].includes(role)?{cwd,start}:{})}
+        const result=chat.reply(answer,answer.reads?.length?undefined:finalize)
+        return {result,dir,model,harness:input.harness,...(['develop','repair'].includes(role)?{cwd,start}:{})}
       }catch(e){
         chat.error?.(e.message)
         signal?.throwIfAborted()
@@ -249,7 +248,7 @@ export function team(job,invoke=ask){
       source=temp('review-source')
       fork(candidate.cwd,source)
       execFileSync('git',['fetch','--quiet','--no-tags','--',previous.cwd,
-        previous.commit+':refs/heads/ply2-autopilot-prior'],{cwd:source})
+        previous.commit+':refs/heads/ply-autopilot-prior'],{cwd:source})
     }
     const from=review?.previousCommit??base.commit
     const patch=diff(source,from)

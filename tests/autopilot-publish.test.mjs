@@ -13,7 +13,7 @@ const supported=windows||process.platform==='darwin'
 const runId='fixture-run'
 
 function delivery(t) {
-  const root=mkdtempSync(join(tmpdir(),'ply2-publish-'))
+  const root=mkdtempSync(join(tmpdir(),'ply-publish-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8',stdio:['ignore','pipe','pipe']})
   git('init','--quiet')
@@ -21,7 +21,7 @@ function delivery(t) {
   writeFileSync(join(root,'changed.txt'),'initial\n')
   writeFileSync(join(root,'other.txt'),'initial\n')
   git('add','.')
-  git('-c','user.name=Ply2','-c','user.email=ply2@example.com','commit','--quiet','--no-gpg-sign','-m','fixture')
+  git('-c','user.name=Ply','-c','user.email=ply@example.com','commit','--quiet','--no-gpg-sign','-m','fixture')
 
   const dir=join(root,'.cache','auto','fixture')
   mkdirSync(dir,{recursive:true})
@@ -38,7 +38,7 @@ function delivery(t) {
   for (const name of ['index.html','app.js','app.css','searchWorker.js','mermaid.min.js','THIRD_PARTY.txt']) {
     writeFileSync(join(dist,name),name)
   }
-  const installer=join(artifacts,windows?'Ply2.exe':'Ply2.dmg')
+  const installer=join(artifacts,windows?'Ply.exe':'Ply.dmg')
   writeFileSync(installer,'verified bundle')
   const bundle=bundleSnapshot(installer)
   const report={runId,source,target:'deliver',status:'passed',platform:process.platform,

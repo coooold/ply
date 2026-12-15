@@ -1,12 +1,12 @@
-# Ply2 桌面工作台
+# Ply 桌面工作台
 
-Ply2 是面向 Windows 和 macOS 的多项目开发工作台。你可以先与 Codex 或 Claude 讨论需求，再关联本地 Git 仓库、拆分任务，跟踪每个版本的代码变更、审查、测试与验收。
+Ply 是面向 Windows 和 macOS 的多项目开发工作台。你可以先与 Codex 或 Claude 讨论需求，再关联本地 Git 仓库、拆分任务，跟踪每个版本的代码变更、审查、测试与验收。
 
 [桌面使用指南](docs/guide.md) · [设置与扩展](docs/settings.md) · [架构导航](ARCHITECTURE.md) · [构建与交付](docs/delivery.md)
 
 ## 第一次使用
 
-从 [GitHub Releases](https://github.com/coooold/ply/releases) 查看已发布版本。Windows 版直接运行 `Ply2.exe`，需要 WebView2。macOS 使用 DMG。关联项目需要本机 Git，使用 Agent 前请安装并登录对应的 Codex 或 Claude CLI。
+从 [GitHub Releases](https://github.com/coooold/ply/releases) 查看已发布版本。Windows 版直接运行 `Ply.exe`，需要 WebView2。macOS 使用 DMG。关联项目需要本机 Git，使用 Agent 前请安装并登录对应的 Codex 或 Claude CLI。
 
 | 想做什么 | 从哪里开始 | 接下来会发生什么 |
 | --- | --- | --- |
@@ -38,8 +38,8 @@ npm run doctor
 npm run desktop
 ```
 
-开发时可用 `npm run dev:isolated` 启动带测试仓库和独立数据库的[隔离实例](docs/isolated.md)。修改后运行 `npm run check` 和 `npm run verify -- changed`。
+修改前用 `npm run work -- start` 记录需求基线，调试时用 `npm run work -- quick`，完成后用 `npm run work` 按本次差异验证。界面调试可用 `npm run dev:isolated` 复用带测试仓库和独立数据库的[隔离实例](docs/isolated.md)。用 `npm run cache -- stats` 查看缓存占用。
 
 - [架构导航](ARCHITECTURE.md)按用户操作定位源码、状态与原生命令。新增流程节点或工具见[工作流扩展](docs/architecture/workflow.md)。
 - [验证与交付](docs/delivery.md)说明专项回归、真实集成、打包与发布。仅打包用 `npm run package`，完整验证并打包用 `npm run deliver`。
-- [自动开发 Ply2 仓库](docs/autopilot.md)介绍 `npm run auto` 如何从一条需求生成补丁与本地桌面包。比较 Agent 的修复效果见[研发评测](benchmarks/README.md)。
+- [自动开发 Ply 仓库](docs/autopilot.md)介绍 `npm run auto` 如何从一条需求生成补丁与本地桌面包。比较 Agent 的修复效果见[研发评测](benchmarks/README.md)。

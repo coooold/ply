@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 param(
     [Parameter(Mandatory)][string]$Exe,
-    [Parameter(Mandatory)][ValidatePattern('^app\.ply2\.smoke[a-z0-9]+$')][string]$TestAppId,
+    [Parameter(Mandatory)][ValidatePattern('^app\.ply\.smoke[a-z0-9]+$')][string]$TestAppId,
     [string]$ResumeFixture,
     [switch]$ProjectsOnly,
     [switch]$AutoDelivery,
@@ -9,7 +9,7 @@ param(
     [ValidateRange(30, 3600)][int]$DeliveryTimeoutSeconds = 900
 )
 
-# Run only an executable built with its own app.ply2.smoke… identifier.
+# Run only an executable built with its own app.ply.smoke… identifier.
 # The production executable and database must never be used here.
 $ErrorActionPreference = 'Stop'
 if ($ProjectsOnly -and $ResumeFixture) { throw 'Project checks require a fresh fixture' }
@@ -21,7 +21,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
-public static class Ply2NativeDialog {
+public static class PlyNativeDialog {
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int command);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out int value, int size);
@@ -52,12 +52,12 @@ public static class Ply2NativeDialog {
 '@
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
 $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exePath))
-$buildIds = @([regex]::Matches($binary, 'app\.ply2\.smoke[a-z0-9]+') | ForEach-Object Value)
-if ($binary.Contains('app.ply2.desktop') -or !($buildIds | Where-Object { $_ -eq $TestAppId -or $_ -eq ($TestAppId + 'maindefault') -or $_ -eq ($TestAppId + 'main') })) {
+$buildIds = @([regex]::Matches($binary, 'app\.ply\.smoke[a-z0-9]+') | ForEach-Object Value)
+if ($binary.Contains('app.ply.desktop') -or !($buildIds | Where-Object { $_ -eq $TestAppId -or $_ -eq ($TestAppId + 'maindefault') -or $_ -eq ($TestAppId + 'main') })) {
     throw "Executable is not a verified isolated build for $TestAppId"
 }
 $dataRoot = Join-Path ([Environment]::GetFolderPath('ApplicationData')) $TestAppId
-$database = Join-Path $dataRoot 'ply2.sqlite3'
+$database = Join-Path $dataRoot 'ply.sqlite3'
 foreach ($candidate in @($dataRoot, $database)) {
     if ((Get-Item -LiteralPath $candidate -ErrorAction SilentlyContinue).LinkType) {
         throw "The isolated application data path cannot be a filesystem link: $candidate"
@@ -66,15 +66,15 @@ foreach ($candidate in @($dataRoot, $database)) {
 $temporaryDirectory = Get-Item -LiteralPath ([IO.Path]::GetTempPath())
 if ($ResumeFixture) {
     $fixture = Get-Item -LiteralPath $ResumeFixture
-    if ($fixture.Parent.FullName -ine [IO.Path]::TrimEndingDirectorySeparator($temporaryDirectory.FullName) -or $fixture.LinkType -or $fixture.Name -notmatch '^Ply2-test-([a-f0-9]{12})$') {
-        throw 'Only a prior temporary Ply2 test fixture can be resumed'
+    if ($fixture.Parent.FullName -ine [IO.Path]::TrimEndingDirectorySeparator($temporaryDirectory.FullName) -or $fixture.LinkType -or $fixture.Name -notmatch '^Ply-test-([a-f0-9]{12})$') {
+        throw 'Only a prior temporary Ply test fixture can be resumed'
     }
     $tag = $Matches[1]
     $repo = Get-Item -LiteralPath (Join-Path $fixture.FullName "project-$tag")
     if ($repo.LinkType) { throw 'Test repository cannot be a filesystem link' }
 } else {
     $tag = [guid]::NewGuid().ToString('N').Substring(0, 12)
-    $fixture = New-Item -ItemType Directory -Path (Join-Path $temporaryDirectory.FullName "Ply2-test-$tag")
+    $fixture = New-Item -ItemType Directory -Path (Join-Path $temporaryDirectory.FullName "Ply-test-$tag")
     $repo = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName "project-$tag")
 }
 $profile = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName ('webview-' + [guid]::NewGuid().ToString('N')))
@@ -98,7 +98,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { value } from './value.mjs';
-test('Ply2 real Node runner loads the updated value', () => {
+test('Ply real Node runner loads the updated value', () => {
   assert.equal(value, 2);
   writeFileSync(new URL('./verified-marker', import.meta.url), 'node:test passed');
 });
@@ -110,12 +110,12 @@ test('Ply2 real Node runner loads the updated value', () => {
         [IO.File]::WriteAllText((Join-Path $repo.FullName 'package.json'), '{"private":true,"scripts":{"test":"node --test --test-reporter=tap"}}' + "`n")
     }
     if ($AutoDelivery) {
-        Invoke-Git @('config','user.name','Ply2 test')
+        Invoke-Git @('config','user.name','Ply test')
         Invoke-Git @('config','user.email','smoke@example.invalid')
         Invoke-Git @('config','commit.gpgsign','false')
     }
     Invoke-Git @('add','.')
-    Invoke-Git @('-c','user.name=Ply2 test','-c','user.email=smoke@example.invalid','-c','commit.gpgsign=false','commit','-qm','Fixture baseline')
+    Invoke-Git @('-c','user.name=Ply test','-c','user.email=smoke@example.invalid','-c','commit.gpgsign=false','commit','-qm','Fixture baseline')
 } elseif ([IO.File]::ReadAllText($featureFile) -cne $after) {
     throw 'Resuming requires the exact expected source after write-back'
 }
@@ -126,10 +126,13 @@ $children = [System.Windows.Automation.TreeScope]::Children
 $condition = [System.Windows.Automation.Condition]::TrueCondition
 $buttonType = [System.Windows.Automation.ControlType]::Button
 $editType = [System.Windows.Automation.ControlType]::Edit
+$comboType = [System.Windows.Automation.ControlType]::ComboBox
+$checkBoxType = [System.Windows.Automation.ControlType]::CheckBox
 $invokePattern = [System.Windows.Automation.InvokePattern]::Pattern
 $togglePattern = [System.Windows.Automation.TogglePattern]::Pattern
 $selectionPattern = [System.Windows.Automation.SelectionItemPattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+$expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
 
 # Keep the diagnostic label separate from control labels referenced by the callback.
 function Wait-For([string]$WaitLabel, [scriptblock]$Read, [int]$Seconds = 12) {
@@ -171,7 +174,7 @@ function Invoke-Element($Element) {
     if ($Element.TryGetCurrentPattern($invokePattern, [ref]$pattern)) { $pattern.Invoke(); return }
     if ($Element.TryGetCurrentPattern($togglePattern, [ref]$pattern)) { $pattern.Toggle(); return }
     if ($Element.TryGetCurrentPattern($selectionPattern, [ref]$pattern)) { $pattern.Select(); return }
-    if ($Element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)){
+    if ($Element.TryGetCurrentPattern($expandPattern,[ref]$pattern)){
         if($pattern.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) { $pattern.Collapse() } else { $pattern.Expand() }
         return
     }
@@ -222,12 +225,16 @@ function Assert-DisplayLanguage([string]$Label, [string]$Expected) {
     } | Out-Null
 }
 
-function Select-WebOption([string]$Label, [string]$Expected) {
-    $comboType = [System.Windows.Automation.ControlType]::ComboBox
-    $combo = Wait-For "$Label combo box" { Find-WebItem $Label $comboType }
+function Select-WebOption([string]$Label, [string]$Expected, [string]$ConversationTitle) {
+    $readCombo = {
+        if ($ConversationTitle) {
+            $control = Get-ConversationControl $ConversationTitle $Label $comboType
+            if ($control -and $control.Current.IsEnabled) { $control }
+        } else { Find-WebItem $Label $comboType }
+    }
+    $combo = Wait-For "$Label combo box" $readCombo
     if ($combo.GetCurrentPattern($valuePattern).Current.Value -ceq $Expected) { return }
 
-    $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
     $expand = $combo.GetCurrentPattern($expandPattern)
     if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
         $expand.Expand()
@@ -235,7 +242,7 @@ function Select-WebOption([string]$Label, [string]$Expected) {
     # Select the named option within this WebView control via UIA. Global
     # keystrokes can miss the renderer even when UIA reports keyboard focus.
     $selection = Wait-For "$Label option $Expected" {
-        $current = Find-WebItem $Label $comboType
+        $current = & $readCombo
         if (!$current) { return }
         foreach ($item in $current.FindAll($descendants, $condition)) {
             if ($item.Current.Name -cne $Expected -or !$item.Current.IsEnabled) { continue }
@@ -245,7 +252,7 @@ function Select-WebOption([string]$Label, [string]$Expected) {
     }
     $selection.Select()
     $selected = Wait-For "$Label selected $Expected" {
-        $current = Find-WebItem $Label $comboType
+        $current = & $readCombo
         if ($current -and $current.GetCurrentPattern($valuePattern).Current.Value -ceq $Expected) { $current }
     }
     $expand = $selected.GetCurrentPattern($expandPattern)
@@ -269,14 +276,14 @@ function Find-NativeDialog {
 function Select-ProjectFolder {
     $dialog = Wait-For 'native folder picker' { Find-NativeDialog }
     $handle = [IntPtr]$dialog.Current.NativeWindowHandle
-    $controls = [Ply2NativeDialog]::Children($handle)
-    $field = $controls | Where-Object { [Ply2NativeDialog]::GetDlgCtrlID($_) -eq 1152 -and [Ply2NativeDialog]::ClassName($_) -eq 'Edit' } | Select-Object -First 1
-    $select = $controls | Where-Object { [Ply2NativeDialog]::GetDlgCtrlID($_) -eq 1 -and [Ply2NativeDialog]::ClassName($_) -eq 'Button' } | Select-Object -First 1
+    $controls = [PlyNativeDialog]::Children($handle)
+    $field = $controls | Where-Object { [PlyNativeDialog]::GetDlgCtrlID($_) -eq 1152 -and [PlyNativeDialog]::ClassName($_) -eq 'Edit' } | Select-Object -First 1
+    $select = $controls | Where-Object { [PlyNativeDialog]::GetDlgCtrlID($_) -eq 1 -and [PlyNativeDialog]::ClassName($_) -eq 'Button' } | Select-Object -First 1
     if (!$field -or !$select) { throw 'Folder picker controls not exposed' }
     # Explorer's folder picker exposes these controls as panes to UIA on Windows 11.
     # Send standard control messages to its own file name field and submit button.
-    if ([Ply2NativeDialog]::SendText($field, 0x000c, [IntPtr]::Zero, $repo.FullName) -eq [IntPtr]::Zero -or
-        ![Ply2NativeDialog]::PostMessage($handle, 0x0111, [IntPtr]1, $select)) {
+    if ([PlyNativeDialog]::SendText($field, 0x000c, [IntPtr]::Zero, $repo.FullName) -eq [IntPtr]::Zero -or
+        ![PlyNativeDialog]::PostMessage($handle, 0x0111, [IntPtr]1, $select)) {
         throw 'Folder picker did not accept the fixture path'
     }
     $status = Wait-For 'folder path navigation' {
@@ -287,7 +294,7 @@ function Select-ProjectFolder {
         }
         if ($address) { return 'navigated' }
     }
-    if ($status -eq 'navigated' -and ![Ply2NativeDialog]::PostMessage($handle, 0x0111, [IntPtr]1, $select)) {
+    if ($status -eq 'navigated' -and ![PlyNativeDialog]::PostMessage($handle, 0x0111, [IntPtr]1, $select)) {
         throw 'Could not select the fixture folder'
     }
 }
@@ -303,22 +310,111 @@ function Get-Conversation([string]$Title) {
     } | Select-Object -First 1
 }
 
-function Assert-ConversationControls([string]$Title) {
-    $chat = Wait-For "$Title conversation" { Get-Conversation $Title }
-    $expected = @{
-        '发送消息' = $buttonType
-        'Agent' = [System.Windows.Automation.ControlType]::ComboBox
-        '模型' = [System.Windows.Automation.ControlType]::ComboBox
-        '推理强度' = [System.Windows.Automation.ControlType]::ComboBox
-        'Fast' = [System.Windows.Automation.ControlType]::CheckBox
+function Get-VisibleConversationItems([string]$Title) {
+    $chat = Get-Conversation $Title
+    if ($chat) {
+        $chat.FindAll($descendants, $condition) | Where-Object { !$_.Current.IsOffscreen }
     }
-    $controls = @($chat.FindAll($descendants, $condition) | Where-Object { $_.Current.ControlType -in $expected.Values })
-    foreach ($name in $expected.Keys) {
-        $matching = @($controls | Where-Object { $_.Current.Name -ceq $name -and $_.Current.ControlType -eq $expected[$name] })
-        if ($matching.Count -ne 1) { throw "Expected one $name control in the $Title conversation" }
+}
+
+function Find-UniqueControl($Items, [string]$Title, [string]$Name, [System.Windows.Automation.ControlType]$Type) {
+    $matching = @($Items | Where-Object { $_.Current.Name -ceq $Name -and $_.Current.ControlType -eq $Type })
+    if ($matching.Count -gt 1) { throw "Expected one $Name control in the $Title conversation; found $($matching.Count)" }
+    if ($matching.Count -eq 1) { $matching[0] }
+}
+
+function Get-ConversationControl([string]$Title, [string]$Name, [System.Windows.Automation.ControlType]$Type) {
+    Find-UniqueControl @(Get-VisibleConversationItems $Title) $Title $Name $Type
+}
+
+function Wait-ConversationControls([string]$Title, [ValidateSet('initially closed','open','closed again')][string]$State) {
+    $always = @{ '输入消息' = $editType; '发送消息' = $buttonType; '会话配置' = $buttonType }
+    $options = @{ 'Agent' = $comboType; '模型' = $comboType; '推理强度' = $comboType; 'Fast' = $checkBoxType }
+    Wait-For "$Title conversation controls ($State)" {
+        $items = @(Get-VisibleConversationItems $Title)
+        $controls = @{}
+        foreach ($name in $always.Keys) {
+            $control = Find-UniqueControl $items $Title $name $always[$name]
+            if (!$control) { return }
+            $controls[$name] = $control
+        }
+        foreach ($name in $options.Keys) {
+            $control = Find-UniqueControl $items $Title $name $options[$name]
+            if ($State -eq 'open') {
+                if (!$control) { return }
+                $controls[$name] = $control
+            } elseif ($control) { return }
+        }
+        if ($State -ne 'open') {
+            $unexpected = @($items | Where-Object {
+                $_.Current.ControlType -in @($buttonType, $comboType, $checkBoxType) -and
+                !($_.Current.ControlType -eq $buttonType -and $_.Current.Name -cin @('发送消息','会话配置'))
+            })
+            if ($unexpected) {
+                throw "Unexpected controls in the $Title conversation ($State): $($unexpected.Current.Name -join ', ')"
+            }
+        }
+        return $controls
     }
-    if ($controls.Count -ne $expected.Count) {
-        throw "Unexpected controls in the $Title conversation: $($controls.Current.Name -join ', ')"
+}
+
+function Wait-ConversationFast([string]$Title, [bool]$Enabled, [System.Windows.Automation.ToggleState]$Expected) {
+    Wait-For "$Title Fast enabled=$Enabled state=$Expected" {
+        $fast = Get-ConversationControl $Title 'Fast' $checkBoxType
+        if ($fast -and $fast.Current.IsEnabled -eq $Enabled -and
+            $fast.GetCurrentPattern($togglePattern).Current.ToggleState -eq $Expected) { $fast }
+    }
+}
+
+function Test-ConversationOptionChanges([string]$Title, $Controls) {
+    # Only the fresh ProjectsOnly conversation takes this path; no CLI turn is sent.
+    $agent = $Controls['Agent'].GetCurrentPattern($valuePattern).Current.Value
+    $model = $Controls['模型'].GetCurrentPattern($valuePattern).Current.Value
+    $effort = $Controls['推理强度'].GetCurrentPattern($valuePattern).Current.Value
+    $fastState = $Controls['Fast'].GetCurrentPattern($togglePattern).Current.ToggleState
+    $fastEnabled = $Controls['Fast'].Current.IsEnabled
+    $on = [System.Windows.Automation.ToggleState]::On
+    $off = [System.Windows.Automation.ToggleState]::Off
+    if ($agent -cne 'Codex') { throw "Expected Codex in the fresh fixture conversation, got $agent" }
+
+    Select-WebOption 'Agent' 'Claude' $Title
+    Select-WebOption '模型' 'Claude Opus' $Title
+    Select-WebOption '推理强度' 'CLI 默认' $Title
+    $fast = Wait-ConversationFast $Title $true $off
+    $fast.GetCurrentPattern($togglePattern).Toggle()
+    Wait-ConversationFast $Title $true $on | Out-Null
+    Select-WebOption '模型' 'Claude Sonnet' $Title
+    Wait-ConversationFast $Title $false $off | Out-Null
+
+    Select-WebOption 'Agent' $agent $Title
+    Select-WebOption '模型' $model $Title
+    Select-WebOption '推理强度' $effort $Title
+    if ($fastState -eq $on) {
+        $fast = Wait-ConversationFast $Title $true $off
+        $fast.GetCurrentPattern($togglePattern).Toggle()
+    }
+    Wait-ConversationFast $Title $fastEnabled $fastState | Out-Null
+}
+
+function Assert-ConversationControls([string]$Title, [switch]$ExerciseOptions) {
+    $closed = Wait-ConversationControls $Title 'initially closed'
+    $draft = $closed['输入消息'].GetCurrentPattern($valuePattern).Current.Value
+    $closed['会话配置'].GetCurrentPattern($invokePattern).Invoke()
+
+    $open = Wait-ConversationControls $Title 'open'
+    foreach ($name in @('Agent','模型','推理强度')) {
+        if (!$open[$name].Current.IsEnabled) { throw "$name is disabled in the $Title conversation" }
+        $null = $open[$name].GetCurrentPattern($valuePattern)
+        $null = $open[$name].GetCurrentPattern($expandPattern)
+    }
+    $null = $open['Fast'].GetCurrentPattern($togglePattern)
+    if ($ExerciseOptions) { Test-ConversationOptionChanges $Title $open }
+
+    $trigger = Wait-For "$Title configuration button" { Get-ConversationControl $Title '会话配置' $buttonType }
+    $trigger.GetCurrentPattern($invokePattern).Invoke()
+    $closed = Wait-ConversationControls $Title 'closed again'
+    if ($closed['输入消息'].GetCurrentPattern($valuePattern).Current.Value -cne $draft) {
+        throw "Opening and closing configuration changed the draft in the $Title conversation"
     }
 }
 
@@ -397,7 +493,7 @@ function check() {
       const saved = request.tasks.filter(task => task.kind === '设计').flatMap(task => task.files)
         .find(file => file.path.split('/').at(-1) === node + '.md');
       assert.ok(saved?.text.trim(), 'Missing saved ' + node + ' plan');
-      assert.equal(readFileSync(join(root, '.ply2', 'requirements', request.id, node + '.md'), 'utf8'), saved.text);
+      assert.equal(readFileSync(join(root, '.ply', 'requirements', request.id, node + '.md'), 'utf8'), saved.text);
     }
     db.close();
     return;
@@ -448,7 +544,7 @@ function check() {
       const change = task.changes?.find(file => file.path === 'value.mjs') ?? task.files[0];
       assert.equal(change.after ?? change.text, 'export const value = 2;\n');
       assert.equal(change.head, head);
-      assert.match(task.run.output, /Ply2 real Node runner loads the updated value/);
+      assert.match(task.run.output, /Ply real Node runner loads the updated value/);
     }
     console.log(task.phase);
     db.close();
@@ -504,7 +600,7 @@ function check() {
     for (const task of tasks) {
       assert.equal(task.run?.rev, task.rev);
       assert.equal(task.run?.passed, true);
-      assert.match(task.run?.output, /Ply2 real Node runner loads the updated value/);
+      assert.match(task.run?.output, /Ply real Node runner loads the updated value/);
       assert.ok(task.qualityLog?.some(entry => entry.rev === task.rev && entry.stage === '审查' && entry.passed && entry.by === 'Codex'));
       assert.ok(task.talk.messages.some(message => message.trace?.agent === 'Codex' && message.trace.outcome === 'done'));
     }
@@ -524,7 +620,7 @@ function check() {
     assert.equal(git('status', '--porcelain'), '');
     assert.equal(git('show', 'HEAD:value.mjs'), source);
     if (mode === 'branch') {
-      assert.equal(checkout, 'ply2/' + request.id);
+      assert.equal(checkout, 'ply/' + request.id);
       assert.equal(git('rev-parse', 'main').trim(), head, 'Default branch did not receive the accepted commit');
       assert.ok(tasks.every(task => task.changeCommits?.some(commit => commit.hash === head && commit.paths.includes('value.mjs'))));
       assert.equal(git('show', 'main:value.mjs'), source);
@@ -540,7 +636,7 @@ function check() {
     assert.ok(current.messages.some(message => message.from === '系统' && message.text.includes('提交剩余 Git 改动') &&
       message.text.includes('value.mjs')), 'Archive did not report the pending repository paths');
     assert.equal(request.flow.results.archive, undefined);
-    const base = '.ply2/requirements/' + request.id + '/';
+    const base = '.ply/requirements/' + request.id + '/';
     git('add', '--', 'value.mjs', base + 'product.md', base + 'technical.md', base + 'handoff.json');
     git('commit', '-m', 'External delivery commit');
     db.close();
@@ -572,7 +668,7 @@ function Measure-Editor([string]$Stage) {
     if ((Get-AppWindow).Current.IsOffscreen) {
         # A minimized WebView does not paint. Restore only the isolated
         # test window without taking focus before sampling its editor.
-        $null = [Ply2NativeDialog]::ShowWindowAsync($handle,4)
+        $null = [PlyNativeDialog]::ShowWindowAsync($handle,4)
         Wait-For 'visible editor' { !(Get-AppWindow).Current.IsOffscreen } | Out-Null
     }
     Start-Sleep -Milliseconds 550
@@ -580,7 +676,7 @@ function Measure-Editor([string]$Stage) {
     $image = [Drawing.Bitmap]::new([int]$rect.Width, [int]$rect.Height)
     $graphics = [Drawing.Graphics]::FromImage($image)
     $dc = $graphics.GetHdc()
-    try { if (![Ply2NativeDialog]::PrintWindow($handle,$dc,2)) { throw 'PrintWindow failed' } }
+    try { if (![PlyNativeDialog]::PrintWindow($handle,$dc,2)) { throw 'PrintWindow failed' } }
     finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
     $light = 0
     for ($x=0;$x -lt $image.Width;$x+=10) {
@@ -624,11 +720,11 @@ try {
         Click-Web '设置'
         Click-Web '编辑器'
         Assert-EditorTheme '深色'
-        $frame = [Ply2NativeDialog]::Frame((Get-AppHandle))
+        $frame = [PlyNativeDialog]::Frame((Get-AppHandle))
         Write-Host "Native title before switch $frame"
         Select-WebOption '编辑器主题' '浅色'
         Assert-EditorTheme '浅色'
-        $previewFrame = [Ply2NativeDialog]::Frame((Get-AppHandle))
+        $previewFrame = [PlyNativeDialog]::Frame((Get-AppHandle))
         Write-Host "Native title during preview $previewFrame"
         if ($frame -ne $previewFrame) { throw 'Native title changed during preview' }
         Click-Web '保存设置'
@@ -686,7 +782,7 @@ try {
         Assert-EditorTheme '浅色'
         Click-Web '取消'
         Wait-For 'editor settings closed' { !(Get-EditorTheme) } | Out-Null
-        $afterFrame = [Ply2NativeDialog]::Frame((Get-AppHandle))
+        $afterFrame = [PlyNativeDialog]::Frame((Get-AppHandle))
         Write-Host "Native title after restart $afterFrame"
         if ($frame -ne $afterFrame) { throw 'Native title changed' }
         if ($saved -le ($dark+100) -or $restored -le ($dark+100)) { throw 'Native light editor pixels missing' }
@@ -698,7 +794,7 @@ try {
             throw 'Preview changed a project file'
         }
         # Move the isolated database through the same settings picker that users see.
-        $repo = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'Ply2 工作目录')
+        $repo = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'Ply 工作目录')
         Click-Web '设置'
         Click-Web '选择目录' -Seconds 30
         Select-ProjectFolder
@@ -708,14 +804,14 @@ try {
         $app = Start-TestApp
         Click-Web 'value.mjs' -Seconds 30
         Wait-For 'project after moving storage' { Find-WebItem '查看差异' $buttonType } | Out-Null
-        if (!(Test-Path -LiteralPath (Join-Path $repo.FullName 'ply2.sqlite3')) -or
+        if (!(Test-Path -LiteralPath (Join-Path $repo.FullName 'ply.sqlite3')) -or
             !(Test-Path -LiteralPath (Join-Path $repo.FullName 'worktrees') -PathType Container)) {
-            throw 'Ply2 did not switch to the configured storage directory'
+            throw 'Ply did not switch to the configured storage directory'
         }
         Write-Host 'PASS native cancellation, Git root authorization, ordinary folder rejection, restart and storage migration'
         Click-Web '新建会话'
         Enter-WebText '输入消息' '原生窗口验证草稿'
-        Assert-ConversationControls '新会话'
+        Assert-ConversationControls '新会话' -ExerciseOptions
         Click-Web '设置'
         Click-Web '取消'
         $field = Wait-For 'conversation composer after closing settings' { Find-WebItem '输入消息' $editType }
@@ -780,7 +876,7 @@ try {
     Wait-For 'real Node test marker' { Test-Path -LiteralPath (Join-Path $repo.FullName 'verified-marker') } | Out-Null
     if ($phase -eq '验收') { Send-ChatMessage '确认验收' }
     Wait-TaskPhase '已验收' | Out-Null
-    if ((Invoke-Git @('rev-parse','HEAD')) -ne $head) { throw 'Ply2 unexpectedly committed the working tree' }
+    if ((Invoke-Git @('rev-parse','HEAD')) -ne $head) { throw 'Ply unexpectedly committed the working tree' }
     Stop-TestApp $app
     $app = Start-TestApp
     Wait-For 'restored accepted task with its original repository' {

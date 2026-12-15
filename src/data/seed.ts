@@ -8,11 +8,19 @@ import {resolveLocale} from '../i18n/registry.ts'
 function migratePlanning(request:Request&{needsPlan?:boolean,planError?:string,planSupplement?:string}){
   const flow=request.flow!
   const {current}=flow
+  // 旧版在节点调用失败后仍以控制轮处理后续澄清，重试旧断点会截掉新消息。
+  const session=current?flow.sessions[current]:undefined
+  const saved=session?.interrupted
+  if(session?.hold==='失败'&&!session.active&&saved&&!saved.turn.publishOnly&&
+    session.messages.slice(saved.index+1).some(m=>m.from==='我'&&!m.automatic&&m.trace?.outcome==='done')){
+    delete session.hold
+    delete session.interrupted
+  }
   const legacy=request.needsPlan||request.planError||request.planSupplement||
     request.autoDeliver&&current===flow.definition.nodes[0].id&&request.brief
   if(legacy&&current&&planningStep(flow.definition,current)){
     const channel=flow.sessions[current]??={...thread(request.talk.agent),model:request.talk.model}
-    if(!channel.active&&!channel.queue?.length&&!channel.hold&&!channel.awaitingReply&&
+    if(channel.deliveryScheduled!=='cleared'&&!channel.active&&!channel.queue?.length&&!channel.hold&&!channel.awaitingReply&&
       channel.messages.every(message=>message.planning)){
       const text=request.planSupplement||request.brief||'请继续当前节点。'
       channel.queue=[{id:crypto.randomUUID(),at:Date.now(),text,options:conversationOptions(channel)}]

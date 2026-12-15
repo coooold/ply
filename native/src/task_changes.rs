@@ -769,7 +769,7 @@ fn commit_selected(
         &[
             "update-ref",
             "-m",
-            "commit: Ply2",
+            "commit: Ply",
             &checkout.branch,
             &commit,
             &oldest,
@@ -811,7 +811,7 @@ mod tests {
             let repo = Self { _dir: dir, root };
             repo.git(&["init", "-b", "main"]);
             for (key, value) in [
-                ("user.name", "Ply2 Test"),
+                ("user.name", "Ply Test"),
                 ("user.email", "test@example.invalid"),
                 ("commit.gpgSign", "false"),
                 ("core.autocrlf", "false"),

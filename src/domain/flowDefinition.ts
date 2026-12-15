@@ -18,9 +18,19 @@ export type RequestFlow = {
   results:Record<string,string>
 }
 
+// Match only shipped instructions when opening older requests; keep user-edited instructions.
 const legacyPlanInstruction='将方案拆成可独立执行的开发任务，说明验收方式，核对已有任务和技术方案依赖，用 create_tasks 创建缺少的任务并指定真实依赖。'
 const planTreeInstruction='先查看 workflow.plan.tasks 中的已有任务。按可验收的交付范围组织顶层任务，将具体工作拆为子任务。用 create_tasks 创建缺少的任务，为子任务填写 parentId。用 arrange_tasks 调整已有任务的层级和同级顺序。用 deps 单独指定真实执行依赖，层级和顺序不决定依赖。'
-const planInstruction='将方案拆成可独立执行的开发任务，说明验收方式，核对已有任务和技术方案依赖。'+planTreeInstruction
+const legacyReviewInstruction='按方案和验收条件检查实际代码变更、测试证据和回归风险。给出带文件位置的评审结论。'
+const legacyReviewEnd='尚未实现或有待修复项时列出阻塞原因，留在本节点。'
+const legacyInstructions:Readonly<Record<string,readonly string[]>>={
+  product:['结合需求和已有产品方案明确用户场景、范围和可验证的验收条件。用 write_plan 保存完整产品方案，再推进节点。'],
+  technical:['依据 upstreamPlans 中已保存的产品方案和项目现状设计接口、实现步骤、项目分工及验证方式。用 write_plan 保存完整技术方案，再推进节点。'],
+  plan:[legacyPlanInstruction,'将方案拆成可独立执行的开发任务，说明验收方式，核对已有任务和技术方案依赖。'+planTreeInstruction],
+  review:[legacyReviewInstruction+legacyReviewEnd,
+    legacyReviewInstruction+'有关联项目时，用文件工具将完整离线会议报告写到技术方案旁的 review.html。'+legacyReviewEnd],
+  archive:['核对任务验收、代码评审和测试结果，汇总方案、交付版本和验证记录。用 advance_node 提交归档摘要，Ply 会检查关联仓库的待提交改动。有阻塞时说明原因，处理后在本节点重试。']
+}
 
 export function nodeReached(flow:RequestFlow,id:string){
   return flow.current===id||Object.hasOwn(flow.results,id)
@@ -38,15 +48,13 @@ export const defaultFlow:FlowDefinition = {
   id:'requirement-v1',
   nodes:[
     {id:'product',title:'产品方案设计',document:planFiles.product,tools:['write_plan'],
-      instruction:'结合需求和已有产品方案明确用户场景、范围和可验证的验收条件。用 write_plan 保存完整产品方案，再推进节点。'},
+      instruction:'完成产品方案。'},
     {id:'technical',title:'技术方案设计',document:planFiles.technical,tools:['write_plan'],
-      instruction:'依据 upstreamPlans 中已保存的产品方案和项目现状设计接口、实现步骤、项目分工及验证方式。用 write_plan 保存完整技术方案，再推进节点。'},
+      instruction:'依据 upstreamPlans 完成技术方案。'},
     {id:'plan',title:'开发计划拆解',tools:['create_tasks','arrange_tasks'],
-      instruction:planInstruction},
-    {id:'review',title:'代码评审',
-      instruction:'按方案和验收条件检查实际代码变更、测试证据和回归风险。给出带文件位置的评审结论。尚未实现或有待修复项时列出阻塞原因，留在本节点。'},
-    {id:'archive',title:'需求归档',
-      instruction:'核对任务验收、代码评审和测试结果，汇总方案、交付版本和验证记录。用 advance_node 提交归档摘要，Ply2 会检查关联仓库的待提交改动。有阻塞时说明原因，处理后在本节点重试。'}
+      instruction:'依据 upstreamPlans 和 workflow.plan 拆解开发计划。'},
+    {id:'review',title:'代码评审',instruction:'完成整体 CR。'},
+    {id:'archive',title:'需求归档',instruction:'完成需求归档。'}
   ]
 }
 
@@ -79,13 +87,16 @@ export function nodeTitle(definition:FlowDefinition,node:FlowNode,translate:Retu
 
 export function upgradePlanningDefinition(definition:FlowDefinition):FlowDefinition{
   if(definition.id!==defaultFlow.id)return definition
-  const plan=definition.nodes.find(node=>node.id==='plan')
-  const tools=plan?.tools
-  if(!plan||!tools?.includes('create_tasks')||tools.includes('arrange_tasks'))return definition
-  return {...definition,nodes:definition.nodes.map(node=>node===plan?{
-    ...plan,tools:[...tools,'arrange_tasks'],
-    instruction:plan.instruction===legacyPlanInstruction?planInstruction:plan.instruction+' '+planTreeInstruction
-  }:node)}
+  const nodes=definition.nodes.map(node=>{
+    const builtIn=defaultFlow.nodes.find(item=>item.id===node.id)
+    const stock=!!builtIn&&(legacyInstructions[node.id]?.includes(node.instruction)||node.instruction===builtIn.instruction)
+    const instruction=stock?builtIn.instruction:node.instruction
+    const tools=node.tools
+    if(node.id==='plan'&&tools?.includes('create_tasks')&&!tools.includes('arrange_tasks'))
+      return {...node,tools:[...tools,'arrange_tasks'],instruction:stock?instruction:instruction+' '+planTreeInstruction}
+    return instruction===node.instruction?node:{...node,instruction}
+  })
+  return nodes.some((node,i)=>node!==definition.nodes[i])?{...definition,nodes}:definition
 }
 
 export function createFlow(definition:FlowDefinition=defaultFlow):RequestFlow{

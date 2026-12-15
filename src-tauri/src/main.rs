@@ -9,13 +9,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{ipc::JavaScriptChannelId, Manager, State, Webview};
 
+mod checkpoints;
 mod language_tools;
 mod pstack;
 mod requirement_link;
+mod skill_repository;
+mod skill_repository_git;
 mod storage;
-mod checkpoints;
 mod workflow;
 use requirement_link::read_requirement_link;
+use skill_repository::{RefreshMode, RefreshOutcome};
 
 type Database = Arc<Mutex<Store>>;
 type Repositories = Arc<Mutex<repository::Projects>>;
@@ -66,6 +69,7 @@ async fn ask(
     state: State<'_, Repositories>,
     db: State<'_, Database>,
     runs: State<'_, AgentRuns>,
+    skills: State<'_, skill_repository::Repository>,
     webview: Webview,
     agent: String,
     prompt: String,
@@ -89,10 +93,12 @@ async fn ask(
     } else {
         None
     };
+    let skills = skills.inner().clone();
     let (extensions, images) = {
         let db = db.lock().map_err(|e| e.to_string())?;
+        let extensions = db.load_extensions()?.config;
         (
-            db.load_extensions()?.config,
+            extensions,
             db.chat_images(images.as_deref().unwrap_or_default())?,
         )
     };
@@ -104,14 +110,17 @@ async fn ask(
                 directories.authorize(&projects)
             })
             .transpose()?;
+        let review = matches!(pstack, Some(pstack::Stage::Review | pstack::Stage::Meeting));
         let options = ply_store::agent::QuestionOptions {
             images: &images,
             session: session_id.as_deref(),
             model: model.as_deref(),
             effort: effort.as_deref(),
             fast,
+            review,
         };
-        let prompt = pstack::with_guidance(pstack, prompt);
+        let cached_skills = skills.for_source(&extensions.skill_repository);
+        let prompt = skill_repository::agent_prompt(&cached_skills, pstack, prompt);
         if let Some((run, channel)) = live {
             let mut events = Vec::new();
             let mut latest_text = None;
@@ -183,15 +192,82 @@ fn load_extensions(db: State<'_, Database>) -> Result<ExtensionSnapshot, String>
     db.lock().map_err(|e| e.to_string())?.load_extensions()
 }
 
+#[derive(serde::Serialize)]
+struct SkillCatalog {
+    builtin: Vec<pstack::SkillEntry>,
+    custom: Vec<pstack::SkillEntry>,
+}
+
+#[tauri::command]
+async fn skill_catalog(
+    db: State<'_, Database>,
+    skills: State<'_, skill_repository::Repository>,
+) -> Result<SkillCatalog, String> {
+    let source = load_extensions(db)?.config.skill_repository;
+    let skills = skills.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let custom = skill_repository::catalog(&skills.for_source(&source));
+        SkillCatalog {
+            builtin: pstack::catalog(),
+            custom,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn save_extensions(
     db: State<'_, Database>,
+    skills: State<'_, skill_repository::Repository>,
     expected: i64,
-    config: Extensions,
+    mut config: Extensions,
 ) -> Result<i64, String> {
-    db.lock()
-        .map_err(|e| e.to_string())?
-        .save_extensions(expected, &config)
+    config.skill_repository = skill_repository_git::normalize_url(&config.skill_repository)?;
+    let (revision, refresh) = {
+        let mut db = db.lock().map_err(|e| e.to_string())?;
+        let revision = db.save_extensions(expected, &config)?;
+        let refresh = skills.register(config.skill_repository, RefreshMode::IfChanged);
+        (revision, refresh)
+    };
+    skills.schedule(refresh);
+    Ok(revision)
+}
+
+#[derive(serde::Serialize)]
+struct SkillRepositorySync {
+    snapshot: ExtensionSnapshot,
+    outcome: RefreshOutcome,
+}
+
+#[tauri::command]
+async fn sync_skill_repository(
+    db: State<'_, Database>,
+    skills: State<'_, skill_repository::Repository>,
+    expected: i64,
+    address: String,
+) -> Result<SkillRepositorySync, String> {
+    let address = skill_repository_git::normalize_url(&address)?;
+    if address.is_empty() {
+        return Err("请输入 Skill 仓库地址。".into());
+    }
+    let (snapshot, refresh) = {
+        let mut db = db.lock().map_err(|e| e.to_string())?;
+        let snapshot = db.save_skill_repository(expected, address)?;
+        // Register in the same order as settings writes; Git runs outside the lock.
+        let refresh = skills.register(
+            snapshot.config.skill_repository.clone(),
+            RefreshMode::Always,
+        );
+        (snapshot, refresh)
+    };
+    let outcome = match refresh {
+        Some(refresh) => skills.refresh(refresh).await,
+        None => RefreshOutcome::Failed {
+            message: "无法访问 Skill 仓库缓存".into(),
+        },
+    };
+    Ok(SkillRepositorySync { snapshot, outcome })
 }
 
 #[tauri::command]
@@ -438,7 +514,7 @@ fn main() {
         use sha2::Digest;
         let mut context = context;
         let config = context.config_mut();
-        if config.identifier.starts_with("app.ply2.dev") {
+        if config.identifier.starts_with("app.ply.dev") {
             // Set the WKWebView profile at runtime, outside Tauri's config code generation.
             let hash = sha2::Sha256::digest(config.identifier.as_bytes());
             let mut profile = [0; 16];
@@ -472,20 +548,43 @@ fn main() {
         })
         .setup(|app| {
             let path = app.path().app_data_dir()?;
+            let identifier = &app.config().identifier;
+            let isolated =
+                identifier.starts_with("app.ply.smoke") || identifier.starts_with("app.ply.dev");
+            // Existing installations keep the locator, lock and installed resources.
+            let path = if !isolated {
+                let previous = path.with_file_name("app.ply2.desktop");
+                if previous.is_dir() {
+                    previous
+                } else {
+                    path
+                }
+            } else {
+                path
+            };
+            pstack::prepare_resources(&path);
             app.manage(Arc::new(language_tools::Tools::new(
                 path.join("language-servers"),
             )));
             // Development and smoke flavors use their own app data as the default storage root.
-            let identifier = &app.config().identifier;
-            let storage = if identifier.starts_with("app.ply2.smoke")
-                || identifier.starts_with("app.ply2.dev")
-            {
+            let storage = if isolated {
                 storage::Storage::open_with_default(&path, &path)
             } else {
                 storage::Storage::open(&app.path().home_dir()?, &path)
             }
             .map_err(std::io::Error::other)?;
             let db = Store::open(storage.database_path()).map_err(std::io::Error::other)?;
+            let skill_source = db
+                .load_extensions()
+                .unwrap_or_default()
+                .config
+                .skill_repository;
+            let skills = skill_repository::Repository::open(
+                path.join("skill-repository.json"),
+                skill_source.clone(),
+            );
+            skills.schedule(skills.register(skill_source, RefreshMode::Always));
+            app.manage(skills);
             app.manage(storage);
             let authorizations = db.project_authorizations().map_err(std::io::Error::other)?;
             app.manage(Database::new(Mutex::new(db)));
@@ -513,9 +612,10 @@ fn main() {
             cancel_ask,
             save_chat_image,
             read_chat_image,
-            pstack::pstack_catalog,
+            skill_catalog,
             load_extensions,
             save_extensions,
+            sync_skill_repository,
             agent_availability,
             read_requirement_link,
             load,
@@ -542,5 +642,5 @@ fn main() {
             run_tests
         ])
         .run(context)
-        .expect("Ply2 启动失败");
+        .expect("Ply 启动失败");
 }

@@ -1,4 +1,5 @@
 {
   "processLocal": ["CODEX_WINDOWS_REGISTERED_CORE"],
-  "codexSandbox": "workspace-write"
+  "codexSandbox": "workspace-write",
+  "codexMacosFallbackDir": ".local/bin"
 }

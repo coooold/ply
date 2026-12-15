@@ -17,9 +17,9 @@ export function persistAgentHandoff(request:Request,check:()=>void=()=>{}){
     const {root,path}=location
     const disk=await readPlan(request,root,path)
     check()
-    if(archived(request.flow))return disk?{path,text:disk.text}:undefined
+    if(archived(request.flow))return disk?{path:disk.path,text:disk.text}:undefined
     const text=handoffText(request)
-    if(disk?.text!==text)await writePlan(request,root,path,text,disk)
+    if(disk?.text!==text||disk.path!==path)await writePlan(request,root,path,text,disk)
     return {path,text}
   })
 }

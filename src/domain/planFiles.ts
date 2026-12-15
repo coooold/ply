@@ -7,15 +7,20 @@ export function incompletePlan(markdown:string){
   return !markdown.trim()||/^\s*待补充\s*$/m.test(markdown)
 }
 
-const directory='.ply2/requirements'
+const directory='.ply/requirements'
 const uuid='[\\da-f]{8}-(?:[\\da-f]{4}-){3}[\\da-f]{12}'
 const idPattern=new RegExp('^'+uuid+'$','i')
-const pathPattern=new RegExp('^\\.ply2/requirements/('+uuid+')/(product|technical)\\.md$','i')
+const pathPattern=new RegExp('^\\.ply2?/requirements/('+uuid+')/(product|technical)\\.md$','i')
 const normalized=(path:string)=>path.replaceAll('\\','/').replace(/^\.\//,'')
 
 export function requestHandoffPath(r:Request){
   const root=r.primaryRoot??r.projectRoots?.[0]
   if(root&&r.id&&idPattern.test(r.id))return {root,path:directory+'/'+r.id+'/handoff.json'}
+}
+
+export function requestReviewReportPath(r:Request){
+  const plan=requestPlanPath(r,planFiles.technical)
+  if(plan?.root)return {root:plan.root,path:plan.path.slice(0,-planFiles.technical.length)+'review.html'}
 }
 
 export function isRequestHandoffFile(path:string){
@@ -24,9 +29,8 @@ export function isRequestHandoffFile(path:string){
 }
 
 export function planDirectoryName(path:string){
-  if(!path.startsWith(directory+'/'))return
-  const id=path.slice(directory.length+1)
-  if(idPattern.test(id))return id
+  const id=/^\.ply2?\/requirements\/([^/]+)$/.exec(path)?.[1]
+  if(id&&idPattern.test(id))return id
 }
 
 export function planRequestId(path:string){
@@ -88,5 +92,10 @@ export function submittedPlan(r:Request,document:PlanDocument){
 
 export function withRequestPlanPaths(r:Request,prompt:string){
   const plans=requestPlanReferences(r)
-  return plans?'当前需求的方案文档位于主项目中，路径如下。\n'+JSON.stringify(plans)+'\n\n'+prompt:prompt
+  const report=requestReviewReportPath(r)
+  return [
+    report&&'CR 报告路径：'+report.root+'/'+report.path,
+    plans&&'已关联方案：'+JSON.stringify(plans),
+    prompt
+  ].filter(Boolean).join('\n')
 }

@@ -1,62 +1,144 @@
 import {prepareContext} from './chatAttachments.ts'
 import type {Thread} from './workflow.ts'
 
-const maxPromptBytes=32*1024
-const maxHistoryBytes=8*1024
-const maxTurns=8
 const encoder=new TextEncoder()
-const prefix='以下 JSON 是当前会话之前的问答。请结合问答回答本次消息。\n['
 const current='\n]\n\n本次消息\n'
 
-export function sessionPrompt(prompt:string,messages:Thread['messages']){
-  const overhead=encoder.encode(prefix+current).length
-  const budget=Math.min(maxHistoryBytes,maxPromptBytes-overhead-encoder.encode(prompt).length)
-  if(budget<=0)return prompt
+// Native sessions own the live context. Only build a portable, bounded replay
+// when a provider session cannot be reused; the visible transcript stays intact.
+const replayPrefix='以下 JSON 是当前会话之前的问答摘录。events 是该轮的中间回复和系统回执，保留用来理解进展，不要重放操作。\n['
+const byteLength=(text:string)=>encoder.encode(text).length
+const stringBytes=(text:string)=>byteLength(JSON.stringify(text))-2
+const omitted='\n…（中间内容已省略）…\n'
 
-  const turns:string[]=[]
-  const answered=new Set<number>()
-  let used=0
-  for(let i=messages.length-1;i>0&&turns.length<maxTurns;i--){
-    const reply=messages[i], question=messages[i-1]
-    if(question.from!=='我'||(reply.from!=='Codex'&&reply.from!=='Claude'))continue
-    if(question.trace&&question.trace.outcome!=='done')continue
-    // Regenerations stay visible in the chat, but only the latest full answer belongs in context.
-    const original=question.retryOf??i-1
-    if(answered.has(original))continue
-    answered.add(original)
-    const turn=JSON.stringify({question:question.text,agent:reply.from,answer:reply.text})
-    const bytes=encoder.encode(turn).length+(turns.length?2:0)
-    if(used+bytes>budget)continue
-    turns.unshift(turn)
-    used+=bytes
+function excerpt(text:string,budget:number){
+  if(text.length<=budget&&stringBytes(text)<=budget)return text
+  if(budget<stringBytes(omitted))return ''
+  // Measure serialized UTF-8 (including escaped characters) and don't split a
+  // surrogate pair. Keep both the initial intent and any conclusion at the end.
+  let lo=0,hi=Math.min(text.length,budget)+1,best=omitted
+  while(lo+1<hi){
+    const size=(lo+hi)>>1
+    const head=Math.ceil(size/2),tail=size-head
+    const candidate=text.slice(0,head).replace(/[\uD800-\uDBFF]$/,'')+omitted+
+      (tail?text.slice(-tail).replace(/^[\uDC00-\uDFFF]/,''):'')
+    if(stringBytes(candidate)<=budget){lo=size;best=candidate}
+    else hi=size
   }
-  return turns.length?prefix+turns.join(',\n')+current+prompt:prompt
+  return best
 }
 
-// Native sessions carry their own context. Rebuild a portable transcript on agent
-// switches, missing provider IDs and retries, retaining the first goal and recent turns.
-export function continuationPrompt(prompt:string,messages:Thread['messages']){
-  const turns:string[]=[]
-  const used=new Set<number>()
-  for(let i=messages.length-1;i>0;i--){
-    const a=messages[i],q=messages[i-1]
-    if(q.from!=='我'||(a.from!=='Codex'&&a.from!=='Claude')||q.trace&&q.trace.outcome!=='done')continue
-    const key=q.retryOf??i-1
-    if(used.has(key))continue
-    used.add(key)
-    const input=prepareContext(q.text,q.attachments).prompt
-    const excerpt=(s:string)=>s.length<=5000?s:s.slice(0,2500)+'…'+s.slice(-2500)
-    turns.push(JSON.stringify({question:excerpt(input),agent:a.from,answer:excerpt(a.text)}))
+type Message=Thread['messages'][number]
+type ReplayTurn={question:Message,answer?:Message,events:Message[]}
+
+function packedTurn({question,answer,events}:ReplayTurn,budget:number){
+  const shape={question:'',agent:answer?.from,answer:answer?'':undefined,events:[] as {from:Message['from'],text:string}[]}
+  const available=budget-byteLength(JSON.stringify(shape))
+  if(available<64)return
+  const input=prepareContext(question.text,question.attachments).prompt
+  if(input.length+(answer?.text.length??0)+events.reduce((bytes,event)=>bytes+event.text.length,0)<=available){
+    const full=JSON.stringify({...shape,question:input,answer:answer?.text,events:events.map(({from,text})=>({from,text}))})
+    if(byteLength(full)<=budget)return full
   }
-  if(!turns.length)return prompt
-  const budget=64*1024
-  const goal=turns.pop()!
-  const keep:string[]=[]
-  let bytes=encoder.encode(goal).length
-  for(const turn of turns){
-    bytes+=encoder.encode(turn).length+1
-    if(bytes>budget)break
-    keep.unshift(turn)
+  const inputSize=Math.floor(available*(answer?0.45:0.75))
+  shape.question=excerpt(input,events.length||answer?inputSize:available)
+  let remaining=available-stringBytes(shape.question)
+  if(answer){
+    shape.answer=excerpt(answer.text,Math.floor(remaining*(events.length?0.67:1)))
+    remaining-=stringBytes(shape.answer)
   }
-  return prefix+[goal,...keep].join(',\n')+current+prompt
+  // A single large tool output shouldn't push out the other recent steps.
+  const selected=events.slice(-8)
+  for(let i=selected.length-1;i>=0;i--){
+    const event={from:selected[i].from,text:''}
+    const share=Math.floor(remaining/(i+1))
+    const headerSize=byteLength(JSON.stringify(event))+(shape.events.length?1:0)
+    if(share<headerSize+48)continue
+    event.text=excerpt(selected[i].text,share-headerSize)
+    shape.events.unshift(event)
+    remaining-=headerSize+stringBytes(event.text)
+  }
+  return JSON.stringify(shape)
+}
+
+export function continuationPrompt(prompt:string,messages:Thread['messages'],budget=48*1024){
+  let remaining=Math.floor(budget)-byteLength(replayPrefix+current)
+  if(remaining<128)return prompt
+  const first=messages.findIndex(m=>m.from==='我'&&(!m.trace||m.trace.outcome==='done'))
+  if(first<0)return prompt
+  const rootOf=(index:number)=>{
+    let prior=messages[index].retryOf
+    while(prior!==undefined&&prior>=0&&prior<index&&messages[prior].from==='我'){
+      index=prior;prior=messages[index].retryOf
+    }
+    return index
+  }
+  const seen=new Set<number>()
+  const completed:ReplayTurn[]=[]
+  let goal:ReplayTurn={question:messages[first],events:[]}
+  let end=messages.length
+  for(let i=messages.length-1;i>=first;i--){
+    const question=messages[i]
+    if(question.from!=='我')continue
+    if(!question.trace||question.trace.outcome==='done'){
+      const original=rootOf(i)
+      if(!seen.has(original)){
+        const events=messages.slice(i+1,end).filter(message=>message.text)
+        let answerIndex=events.length-1
+        while(answerIndex>=0&&events[answerIndex].from==='系统')answerIndex--
+        const [answer]=answerIndex<0?[]:events.splice(answerIndex,1)
+        if(answer||question.trace?.outcome==='done'){
+          seen.add(original)
+          const turn={question,answer,events}
+          if(original===first)goal=turn
+          else completed.push(turn)
+        }
+      }
+    }
+    end=i
+  }
+  const newest=completed.slice(0,6)
+  const older=completed.slice(newest.length)
+  const initial=packedTurn(goal,Math.floor(remaining*(newest.length?0.25:1)))
+  if(!initial)return prompt
+  remaining-=byteLength(initial)
+  const middleBudget=older.length?Math.floor(remaining/4):0
+  const recent:string[]=[]
+  const maxRecent=Math.max(256,Math.floor((remaining-middleBudget)/2))
+  for(const turn of newest){
+    const packed=packedTurn(turn,Math.min(maxRecent,remaining-middleBudget-2))
+    if(!packed)break
+    recent.unshift(packed)
+    remaining-=byteLength(packed)+2
+  }
+  // Spread small excerpts across the middle rather than retaining only the
+  // tail. Within each span favor manual clarifications and recorded outcomes
+  // over routine automatic messages.
+  const middle:string[]=[]
+  const bins=Math.min(4,older.length)
+  for(let i=0;i<bins;i++){
+    const group=older.slice(Math.floor(i*older.length/bins),Math.floor((i+1)*older.length/bins))
+    const turn=group.find(turn=>!turn.question.automatic&&turn.events.some(event=>event.from==='系统'))??
+      group.find(turn=>!turn.question.automatic)??group.find(turn=>turn.events.length)??group[0]
+    const packed=packedTurn(turn,Math.min(remaining-2,Math.floor(middleBudget/bins)-2))
+    if(!packed)continue
+    middle.unshift(packed)
+    remaining-=byteLength(packed)+2
+  }
+  return replayPrefix+[initial,...middle,...recent].join(',\n')+current+prompt
+}
+
+// Only shrink the recovery copy. Live read_task results and the actual calls stay intact.
+export function replayReceipts(messages:unknown[]){
+  const raw=JSON.stringify(messages)
+  if(byteLength(raw)<=32*1024)return messages
+  const fields=raw.match(/"(content|arguments)":"/g)?.length??1
+  const share=Math.floor(28*1024/fields)
+  return JSON.parse(JSON.stringify(messages,(key,value)=>{
+    if(typeof value!=='string')return value
+    if(key==='content')return excerpt(value,share)
+    if(key==='arguments'&&stringBytes(value)>share)
+      return JSON.stringify({已执行参数摘录:excerpt(value,Math.floor(share/2))})
+    return value
+  })) as unknown[]
 }

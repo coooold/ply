@@ -47,7 +47,7 @@ export function validateRelease(cwd,runId,commit) {
   const artifacts=evidence(root,artifactDir,'directory')
   const bundles=report.bundles
   const validNames=Array.isArray(bundles) && (report.platform==='win32' ?
-    bundles.length===1 && bundles[0]?.file==='Ply2.exe' :
+    bundles.length===1 && bundles[0]?.file==='Ply.exe' :
     report.platform==='darwin' && bundles.length>0 && bundles.every(bundle=>
       typeof bundle?.file==='string' && /^[^/\\\r\n]+\.dmg$/.test(bundle.file)))
   if (!validNames) throw Error('交付报告缺少本平台的桌面包')

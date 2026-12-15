@@ -29,13 +29,13 @@ function head(cwd) {
 function prepare(cwd) {
   git(cwd, ['config', '--local', 'core.autocrlf', 'false'])
   git(cwd, ['config', '--local', 'core.hooksPath', join(cwd, '.git', 'hooks')])
-  git(cwd, ['config', '--local', 'ply2.autopilot', 'true'])
+  git(cwd, ['config', '--local', 'ply.autopilot', 'true'])
   mkdirSync(join(cwd, '.git', 'info'), { recursive: true })
   writeFileSync(join(cwd, '.git', 'info', 'attributes'), rawAttributes)
 }
 
 function commitStaged(cwd, message) {
-  git(cwd, ['-c', 'user.name=Ply2', '-c', 'user.email=autopilot@ply2.invalid',
+  git(cwd, ['-c', 'user.name=Ply', '-c', 'user.email=autopilot@ply.invalid',
     'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', message])
   return head(cwd)
 }
@@ -97,7 +97,7 @@ export function commit(cwd, message) {
   if (realpathSync.native(cwd) !== realpathSync.native(root)) {
     throw new Error(`只能在独立的自动研发仓库中提交：${cwd}`)
   }
-  git(cwd, ['config', '--local', '--get-regexp', '^ply2\\.autopilot$', '^true$'])
+  git(cwd, ['config', '--local', '--get-regexp', '^ply2?\\.autopilot$', '^true$'])
   git(cwd, ['add', '--all'])
   return commitStaged(cwd, message)
 }
@@ -161,7 +161,7 @@ function additionFits(path, removals) {
 export function integrate(root, patch) {
   if (!patch) return
   // The snapshot is byte-based. Apply with the same attributes and a separate Git directory.
-  const metadata = mkdtempSync(join(tmpdir(), 'ply2-autopilot-apply-'))
+  const metadata = mkdtempSync(join(tmpdir(), 'ply-autopilot-apply-'))
   try {
     git(metadata, ['init', '--quiet', '--template='])
     prepare(metadata)

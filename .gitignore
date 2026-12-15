@@ -1,14 +1,32 @@
 # Dependencies and local tooling
 node_modules/
 .cache/
-/.ply2/
 /.offline.cjs
+
+# Local Ply data (including the previous name)
+/.ply/
+/.ply2/
+ply.sqlite3
+ply.sqlite3-wal
+ply.sqlite3-shm
+ply.sqlite3-journal
+ply2.sqlite3
+ply2.sqlite3-wal
+ply2.sqlite3-shm
+ply2.sqlite3-journal
+
+# Local credentials and configuration
+.env
+.env.*
+!.env.example
+!.env.*.example
 
 # Build output and packages
 dist/
 target/
 /src-tauri/gen/
 /artifacts/
+/release/
 *.tsbuildinfo
 
 # Test output and logs

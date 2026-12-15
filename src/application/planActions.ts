@@ -1,11 +1,13 @@
 import {updatePlanDocument} from '../domain/planChanges.ts'
 import {archived} from '../domain/flowDefinition.ts'
 import {planDocument,requestPlanFile,requestPlanPath,requestPlanReferences,submittedPlan} from '../domain/planFiles.ts'
-import {checkInvalidation,type EditorTab,type Request,type Source,type Task} from '../domain/workflow.ts'
+import type {Request,Source,Task} from '../domain/workflow.ts'
 import {flush} from '../platform/persistence.ts'
 import {queuePlanOperation,readPlan,writePlan} from '../platform/planStorage.ts'
 
 type Edit=(action:()=>void)=>boolean
+// Ignore stale disk reads while the latest in-memory edit is waiting to write.
+const manualWrites=new WeakMap<Source,Promise<void>>()
 
 // Read the latest project text once per turn. Future nodes have no file yet.
 export function syncPlans(r:Request,edit:Edit){
@@ -17,11 +19,14 @@ export function syncPlans(r:Request,edit:Edit){
       const submitted=submittedPlan(r,document)
       if(!submitted&&(!active||planDocument(active)!==document))continue
       const {source,task}=requestPlanFile(r,document)!
+      if(manualWrites.has(source))continue
       const disk=await readPlan(r,root,path)
+      if(manualWrites.has(source))continue
       if(!disk){
         if(submitted&&!archived(r.flow))await writePlan(r,root,path,source.text,null)
-      }else if(disk.text!==source.text){
-        edit(()=>updatePlanDocument(r,task,source,disk.text))
+      }else{
+        if(disk.path!==path&&!archived(r.flow))await writePlan(r,root,path,disk.text,disk)
+        if(disk.text!==source.text)edit(()=>updatePlanDocument(r,task,source,disk.text))
       }
     }
   })
@@ -31,25 +36,23 @@ export function syncPlans(r:Request,edit:Edit){
 async function store(r:Request,root:string,path:string,text:string,check:()=>void){
   const disk=await readPlan(r,root,path)
   check()
-  if(disk?.text!==text)await writePlan(r,root,path,text,disk)
+  if(disk?.text!==text||disk.path!==path)await writePlan(r,root,path,text,disk)
 }
 
-export function savePlanDraft(r:Request,task:Task,source:Source,tab:EditorTab,text:string,edit:Edit){
-  return queuePlanOperation(r,async()=>{
-    const target=requestPlanPath(r,source.path)
-    const check=()=>{
-      if(tab.draft!==text||!task.files.includes(source))throw Error('方案草稿已更新。')
-      checkInvalidation(r,task)
-    }
-    if(target?.root)await store(r,target.root,target.path,text,check)
-    check()
-    edit(()=>{
-      updatePlanDocument(r,task,source,text)
-      delete tab.original
-      delete tab.draft
-    })
+export function savePlan(r:Request,task:Task,source:Source,text:string,edit:Edit){
+  if(text===source.text||!edit(()=>updatePlanDocument(r,task,source,text)))return Promise.resolve()
+  const target=requestPlanPath(r,source.path)
+  if(!target?.root)return flush()
+  const {root,path}=target
+  const current=()=>manualWrites.get(source)===pending&&source.text===text
+  const pending=queuePlanOperation(r,async()=>{
+    if(!current())return
+    const disk=await readPlan(r,root,path)
+    if(current()&&(disk?.text!==text||disk.path!==path))await writePlan(r,root,path,text,disk)
     await flush()
-  })
+  }).finally(()=>{if(manualWrites.get(source)===pending)manualWrites.delete(source)})
+  manualWrites.set(source,pending)
+  return pending
 }
 
 export function saveNodePlans(r:Request,proposed:Request,check:()=>void){

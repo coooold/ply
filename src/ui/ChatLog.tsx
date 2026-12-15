@@ -1,4 +1,5 @@
-import {ArrowDown,Square} from 'lucide-react'
+import {useSidebarMenu} from './SidebarMenu'
+import {ArrowDown,Square,Trash2} from 'lucide-react'
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,useSyncExternalStore,type Ref} from 'react'
 import {blocked,targets} from '../domain/taskRuns.ts'
 import {visibleChatMessage,type ChatMessage,type Thread} from '../domain/workflow.ts'
@@ -33,20 +34,28 @@ function Elapsed({started}:{started:number}){
     const timer=setInterval(()=>setElapsed(seconds()),1000)
     return ()=>clearInterval(timer)
   },[started])
-  if(elapsed<10)return null
-  return <span aria-hidden="true">· {elapsed<60?t('chat.durationSeconds',{count:elapsed}):
+  if(elapsed<1)return null
+  return <span className="chat-elapsed" aria-hidden="true">· {elapsed<60?t('chat.durationSeconds',{count:elapsed}):
     t('chat.durationMinutes',{minutes:Math.floor(elapsed/60),seconds:elapsed%60})}</span>
 }
 
 function Response({run}:{run:ChatRun}){
   const {t}=useI18n()
   useRun(run)
-  const action=run.actions.filter(step=>step.status==='running').at(-1)
-  const status=run.stopping?t('chat.stopping'):action?chatStepTitle(action,t):t(run.text?'chat.generating':'chat.waitingReply')
+  const actions=run.currentActions
+  const active=actions.filter(step=>step.status==='running').at(-1)
+  const recent=active?undefined:actions.reduce<(typeof actions)[number]|undefined>((last,step)=>
+    step.finishedAt!==undefined&&step.finishedAt>=(last?.finishedAt??-1)?step:last,undefined)
+  const status=run.stopping?t('chat.stopping'):
+    active?t('chat.activity.activeAction',{action:chatStepTitle(active,t)}):
+    run.text?t('chat.generating'):
+    recent?t('chat.activity.lastAction',{action:chatStepTitle(recent,t),result:t(`chat.step.${recent.status}`)}):
+    run.activity?t(`chat.activity.${run.activity}`,{agent:run.agent}):
+    t('chat.waitingReply')
   return <div className="chat-reply">
     {run.text&&<ChatMarkdown text={run.text}/>}
     <div className="chat-status chat-status-live">
-      <span role="status">{status}</span>
+      <span role="status">{status}{!run.stopping&&actions.length>1&&(' · '+t('chat.actionCount',{count:actions.length}))}</span>
       <Elapsed started={run.started}/>
     </div>
   </div>
@@ -79,7 +88,8 @@ function scrollPosition(el:HTMLElement){
 }
 
 export function ChatLog({channel,run}:{channel:Thread,run?:ChatRun}){
-  const {w,historyJump,setHistoryJump}=useApp()
+  const {w,historyJump,setHistoryJump,clearChat}=useApp()
+  const {menu,copy}=useSidebarMenu()
   const {t}=useI18n()
   const log=useRef<HTMLDivElement>(null),body=useRef<HTMLDivElement>(null)
   const target=useRef<HTMLDivElement>(null)
@@ -87,7 +97,18 @@ export function ChatLog({channel,run}:{channel:Thread,run?:ChatRun}){
   const following=useRef(true)
   const [browsing,setBrowsing]=useState(false)
   const lastScroll=useRef<ReturnType<typeof scrollPosition>>(null)
-  const session=useMemo(()=>crypto.randomUUID(),[channel])
+  const session=useMemo(()=>crypto.randomUUID(),[channel.messages])
+  const historyMenu=menu(t('chat.history'),row=>{
+    const selection=window.getSelection()
+    const text=selection?.anchorNode&&row.contains(selection.anchorNode)?selection.toString():''
+    return [
+      !!text&&copy(t('chat.copy'),text),
+      {label:t('chat.clear'),icon:Trash2,run:()=>{
+        if(jump)setHistoryJump()
+        void clearChat(channel)
+      }}
+    ]
+  })
 
   function follow(value:boolean){
     following.current=value
@@ -108,7 +129,7 @@ export function ChatLog({channel,run}:{channel:Thread,run?:ChatRun}){
     observer.observe(body.current!)
     observer.observe(el)
     return ()=>observer.disconnect()
-  },[channel])
+  },[channel,session])
   useLayoutEffect(()=>{
     const el=log.current!,message=target.current
     if(!jump||!message)return
@@ -159,7 +180,7 @@ export function ChatLog({channel,run}:{channel:Thread,run?:ChatRun}){
   }
   const latestLabel=t('chat.latestMessages')
   return <div className="transcript">
-    <div className="chat-scroll" data-following={!browsing} ref={log} tabIndex={-1} onScroll={scroll}>
+    <div className="chat-scroll" {...historyMenu} data-following={!browsing} ref={log} tabIndex={-1} onScroll={scroll}>
       <div key={session} className="messages" ref={body} role="log" aria-label={t('chat.history')}>{rows}</div>
     </div>
     {browsing&&<button type="button" className="chat-latest" aria-label={latestLabel} title={latestLabel} onClick={latest}>

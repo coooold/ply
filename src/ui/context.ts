@@ -16,6 +16,7 @@ export type Controller=ReturnType<typeof sessionEditor>&{
   forgetProjects:(roots:string[])=>void,
   newChat:()=>void,
   showNode:(request:Request,id:string)=>void,
+  clearChat:(channel:Thread)=>Promise<void>,
   openNode:(request:Request,id:string)=>void,
   setRequestPaused:(request:Request,paused:boolean)=>Promise<boolean>,
   send:(channel:Thread,automatic?:string,retryIndex?:number,execute?:boolean)=>Promise<boolean>,

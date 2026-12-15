@@ -47,13 +47,46 @@ main.chat-only > .session-chat :is(.chat-question, .chat-reply) {
   grid-column: 1 / -1;
   min-height: 32px;
   padding: 5px 4px;
-  overflow-y: auto;
+  overflow-y: hidden;
   overscroll-behavior: contain;
 }
 .session-chat .compose textarea::placeholder { color: var(--dim) }
 .session-chat .send:focus-visible { outline-offset: 1px }
 
 .session-chat .compose .chat-attachments { grid-column: 1 / -1 }
+.compose-projects {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+.compose-projects .project-links-add-trigger { flex: none }
+.compose-project-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 4px;
+  min-width: 0;
+  max-height: 52px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.compose-project-list li {
+  max-width: 100%;
+  padding: 3px 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 16px;
+}
 .session-chat .compose-send {
   display: flex;
   align-items: center;
@@ -65,13 +98,78 @@ main.chat-only > .session-chat :is(.chat-question, .chat-reply) {
 .session-chat .compose-send .stop-generation:hover:not(:disabled) { background: #505865 }
 .session-chat .compose-send .stop-generation:disabled { color: var(--dim) }
 
-.compose-options {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
+.compose-config-trigger {
+  justify-self: start;
+  max-width: 100%;
+  min-height: 32px;
+  justify-content: flex-start;
+  color: #c6ccd8;
 }
-.compose-options select { max-width: 100%; padding: 3px 5px }
-.compose-fast { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px; white-space: nowrap }
-.compose-fast input { margin: 0 }
-.compose-fast:has(input:disabled) { color: var(--dim) }
+.compose-config-trigger span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.compose-config-trigger svg { width: 13px; height: 13px }
+.compose-config-trigger svg[fill="currentColor"] { color: var(--blue) }
+.compose-config {
+  --compose-config-width: min(280px, 100vw - 16px);
+  position: fixed;
+  inset: auto auto max(8px, calc(100dvh - var(--compose-anchor-top) + 6px))
+    clamp(8px, var(--compose-anchor-left), calc(100vw - var(--compose-config-width) - 8px));
+  width: var(--compose-config-width);
+  height: max-content;
+  max-height: max(0px, calc(var(--compose-anchor-top) - 14px));
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid #464b55;
+  border-radius: 7px;
+  background: var(--bar);
+  color: #dde1e9;
+  box-shadow: 0 6px 18px #0005;
+}
+.compose-config-trigger:has(+ .compose-config:popover-open) { background: var(--select); color: #c5dbff }
+.compose-config:popover-open { display: flex; flex-direction: column; gap: 6px }
+.compose-config > * { flex: none }
+.compose-config-field {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3.5fr);
+  align-items: center;
+  gap: 8px;
+}
+.compose-config-field span, .compose-fast { color: #b9bfca }
+.compose-config-field select {
+  width: 100%;
+  height: 26px;
+  padding: 2px 6px;
+  background-color: var(--panel);
+  text-overflow: ellipsis;
+}
+.compose-fast {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-self: flex-start;
+  width: 32px;
+  height: 26px;
+  border: 1px solid #454952;
+  border-radius: 5px;
+  background: var(--panel);
+  cursor: pointer;
+}
+.compose-fast input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.compose-fast svg { pointer-events: none }
+.compose-fast:has(input:checked) { color: var(--blue); background: var(--select) }
+.compose-fast:hover:not(:has(input:disabled)) { border-color: #727b8d }
+.compose-fast:has(input:focus-visible) { outline: 1px solid var(--blue); outline-offset: 1px }
+.compose-fast:has(input:disabled) { color: var(--dim); cursor: default }
+.compose-fast input:disabled { pointer-events: none }

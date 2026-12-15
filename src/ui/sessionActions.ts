@@ -5,22 +5,23 @@ import {testReceiptText} from '../domain/testReports.ts'
 import {autoTests} from '../platform/autoTests.ts'
 import {useEffect,useRef} from 'react'
 import {conversationOptions,supportsFast} from '../domain/agents.ts'
-import {flowOf,InvalidToolCallsError,nodeCapability,parseFlowReply,selectNode,toolResponse,type ToolCall} from '../domain/requestFlow.ts'
-import {continuationPrompt} from '../domain/sessionPrompt.ts'
+import {flowOf,InvalidToolCallsError,nodeCapability,nodeProjectGuidance,parseFlowReply,selectNode,toolResponse,type ToolCall} from '../domain/requestFlow.ts'
+import {continuationPrompt,replayReceipts} from '../domain/sessionPrompt.ts'
 import {attachmentDisplayName,prepareContext} from '../domain/chatAttachments.ts'
 import {executionContext,soloContext} from '../domain/chatContext.ts'
 import {nodeStage,taskStage} from '../domain/pstack.ts'
 import {waiting,type ChatMessage,type QueuedTurn,type Request,type Thread,type Checkpoint} from '../domain/workflow.ts'
 import {taskDecision} from '../domain/conversation.ts'
-import {attributeChanges,blocked,nextTurn,readyTurns,resumeInterrupted,runScope,scheduleDevelopment,targetIsBound,targets,type Target} from '../domain/taskRuns.ts'
+import {attributeChanges,blocked,nextTurn,readyTurns,resumeInterrupted,runProjects,runScope,scheduleDevelopment,targetIsBound,targets,type Target} from '../domain/taskRuns.ts'
 import {ChatRun} from './ChatRun'
-import {ask,flush,invoke as desktopInvoke} from '../platform/persistence'
+import {ask,flush,invoke as desktopInvoke,type SessionDirectories} from '../platform/persistence'
+import {readPlan} from '../platform/planStorage.ts'
 import {verifyGitFlow} from '../platform/gitFlow'
 import {snapshot} from '../platform/taskChanges.ts'
 import {saveNodePlans,syncPlans} from '../application/planActions.ts'
 import {loadAgentHandoff,persistAgentHandoff} from '../application/agentHandoff.ts'
 import {commitDelivery,PendingDeliveryError} from '../application/commitDelivery.ts'
-import {isRequestHandoffFile,requestHandoffPath,withRequestPlanPaths} from '../domain/planFiles.ts'
+import {isRequestHandoffFile,requestHandoffPath,requestReviewReportPath,withRequestPlanPaths} from '../domain/planFiles.ts'
 import {projectsBusy} from '../domain/directories.ts'
 import {createI18n,errorText,LocalizedError} from '../i18n/messages.ts'
 import type {Controller} from './context'
@@ -53,6 +54,27 @@ export function useSessionActions(host:SessionHost){
   const {w,edit,running,setRunning,loadProject,notify,locked}=host
   const runningJobs=useRef(running)
   const pausing=useRef(new WeakMap<Request,Promise<void>>())
+  function clearChat(channel:Thread){
+    return host.exclusive(async()=>{
+      const run=runningJobs.current.find(job=>job.channel===channel)?.run
+      if(run){
+        await run.stop()
+        await run.settled
+      }
+      const target=targets(w).find(item=>item.channel===channel)
+      if(!target)return
+      edit(()=>{
+        // An intentionally empty node is not a newly reached node, even after restart.
+        if(target.node)channel.deliveryScheduled='cleared'
+        channel.messages=[]
+        delete channel.nativeSession
+        delete channel.awaitingReply
+        delete channel.interrupted
+        delete channel.hold
+        delete channel.queue
+      })
+    })
+  }
   function showNode(r:Request,id:string){
     return edit(()=>selectNode(w,r,id))
   }
@@ -141,6 +163,13 @@ export function useSessionActions(host:SessionHost){
     const saved=edit(()=>{
       const queue=channel.queue??=[]
       if(target?.task&&channel.hold&&!channel.interrupted)delete channel.hold
+      // A fresh node message needs the same planning tools as the first turn, even after CLI failure.
+      if(target?.node&&target.request?.flow?.current===target.node&&!target.request.paused&&
+        (channel.hold==='失败'||channel.hold==='已停止')&&!channel.interrupted?.turn.publishOnly&&!queue.length){
+        delete channel.nativeSession
+        delete channel.hold
+        delete channel.interrupted
+      }
       // A blocked turn can still ask the Agent to resolve its own blocker. A
       // request about queued messages must be considered before those messages.
       if(target&&((!target.node||target.request?.paused||channel.hold)&&!!blocked(target)||
@@ -196,17 +225,21 @@ export function useSessionActions(host:SessionHost){
     const reviewing=stage?.kind==='审查',testing=stage?.kind==='测试'||stage?.kind==='验收'
     const separate=reviewing||testing||control
     const agent=tuning.agent
-    const roots=control?[]:runScope(target).flatMap(p=>p.root&&!w.projects?.some(x=>x.root===p.root&&x.folder)?[p.root]:[])
-    const directories=roots.length?{cwd:roots[0],...(roots.length>1?{related:roots.slice(1)}:{})}:undefined
+    const projects=runProjects(w,target,turn)
+    const roots=projects.map(project=>project.root)
+    const report=request&&requestReviewReportPath(request)
+    const directories:SessionDirectories|undefined=roots.length?{cwd:roots[0],...(roots.length>1?{related:roots.slice(1)}:{})}:undefined
+    if(directories&&task&&report&&!roots.includes(report.root))directories.review=[report.root,report.path]
     const scope=JSON.stringify(roots)
     const saved=turn.resume?channel.interrupted:undefined
     const prior=channel.nativeSession
-    const continuing=!separate&&(agent==='Codex'||roots.length>0)&&prior?.scope===scope&&prior.agent===agent&&(retryOf===undefined||turn.resume)
-    const pstack=id?nodeStage(id):task?taskStage(task):undefined
+    const reusable=!separate&&(agent==='Codex'||roots.length>0)
+    const continuing=reusable&&prior?.scope===scope&&prior.agent===agent&&(retryOf===undefined||turn.resume)
+    let pstack=id?nodeStage(id):task?taskStage(task):undefined
     const question:ChatMessage={from:'我',turnId:turn.id,automatic:turn.automatic,quality:stage?.kind,text:input,attachments,retryOf:saved?.index??retryOf}
     const checkpoint:Checkpoint={turn,index:channel.messages.length,started:Date.now(),scope}
     const run=new ChatRun(question,agent,nativeId=>{
-      if(!separate&&channel.active===checkpoint)edit(()=>{channel.nativeSession={id:nativeId,agent,scope}})
+      if(reusable&&channel.active===checkpoint)edit(()=>{channel.nativeSession={id:nativeId,agent,scope}})
     },tuning.model)
     const history=channel.messages.slice(0,saved?.index??retryOf)
     const context=prepareContext(input,attachments)
@@ -216,26 +249,57 @@ export function useSessionActions(host:SessionHost){
     const projectHandoff=request&&requestHandoffPath(request)
     const prompt=continuation+(projectHandoff&&stage?.kind==='修复'?context.prompt.split('\n')[0]:context.prompt)
     const inputWithHistory=continuing?prompt:continuationPrompt(prompt,history)
-    const invoke=(message:string)=>run.ask(live=>ask(agent,message,tuning.model,directories,{
-      effort:tuning.effort,fast:tuning.fast&&supportsFast(tuning),...(pstack&&!control?{pstack}:{}),
-      ...(context.images.length?{images:context.images}:{}),sessionId:separate?'':channel.nativeSession?.id??''
-    },live))
+    // CLI resume carries the previous request, attachments and all earlier tool batches.
+    // Build the full payload lazily: only a cold start or a lost context needs it.
+    async function invoke(full:string|(()=>string),delta?:string,rebuild?:()=>string){
+      const sessionId=reusable?channel.nativeSession?.id??'':''
+      const payload=()=>typeof full==='string'?full:full()
+      const send=(message:string,sessionId:string,incremental=false)=>run.ask(live=>ask(agent,message,tuning.model,directories,{
+        effort:tuning.effort,fast:tuning.fast&&supportsFast(tuning),...(pstack&&!control?{pstack}:{}),
+        ...(!incremental&&context.images.length?{images:context.images}:{}),sessionId
+      },live))
+      try{
+        return await (sessionId&&delta?send(delta,sessionId,true):send(payload(),sessionId))
+      }catch(error){
+        if(!sessionId||run.stopping||!(/原生会话不可用|原生会话上下文已满/.test(String(error))))throw error
+        checkRunning()
+        edit(()=>{delete channel.nativeSession})
+        // A provider command might already have modified the workspace. Never replay it blindly.
+        if(run.currentActions.length)throw error
+        run.clearText()
+        const recovery=rebuild?rebuild():continuing?continuationPrompt(payload(),history,8*1024):payload()
+        return send(recovery,'')
+      }
+    }
     function checkRunning(){
       run.check()
       if(!targetIsBound(w,target)||channel.active!==checkpoint)throw new LocalizedError('chat.tool.closed')
       if(id&&!control&&request?.paused)throw new LocalizedError('chat.flow.paused')
     }
-    const toolOperations={...host,send,commitHost:{...host,get running(){return runningJobs.current}},
+    // Let the conversation identify an ad-hoc CR. Promote only the remainder of this turn.
+    const canReview=directories&&!turn.automatic&&!control&&!stage&&pstack!=='review'&&pstack!=='meeting'
+    const toolOperations={...host,send,startReview:canReview?()=>{pstack='meeting'}:undefined,commitHost:{...host,get running(){return runningJobs.current}},
       setRequestPaused:(r:Request,paused:boolean)=>setRequestPaused(r,paused,channel),
       projectBusy:(roots:string[])=>projectsBusy(w,runningJobs.current.filter(job=>job.channel!==channel),roots)}
-    const tools=conversationTools(w,target,turn,toolOperations,checkpoint)
-    async function askConversation(message:string){
-      const reply=parseConversationReply(await invoke(tools.prompt(message)))
+    let tools=conversationTools(w,target,turn,toolOperations,checkpoint)
+    async function enterReview(call:ToolCall){
+      const result=await tools.execute(call,checkRunning)
+      run.record(call,'done')
+      tools=conversationTools(w,target,turn,{...toolOperations,startReview:undefined},checkpoint)
+      return result
+    }
+    async function askConversation(message:string,instructions=''){
+      const reply=parseConversationReply(await invoke(instructions+tools.prompt(message)))
       const call=reply.calls[0]
+      if(reply.calls.length===1&&call.name==='start_code_review'&&tools.has(call.name)){
+        const result=await enterReview(call)
+        return parseConversationReply(await invoke(instructions+tools.prompt(message,toolResponse(reply.message,reply.calls,[result]))))
+      }
       if(reply.calls.length!==1||call.name!=='list_projects'||!tools.has(call.name))return reply
       const result=await tools.execute(call)
       run.record(call,'done')
-      return parseConversationReply(await invoke(tools.prompt(message,toolResponse(reply.message,reply.calls,[result]))))
+      const receipt=toolResponse(reply.message,reply.calls,[result])
+      return parseConversationReply(await invoke(()=>instructions+tools.prompt(message,receipt),tools.prompt('',receipt,true)))
     }
     function finishTool(call:ToolCall,output:string,failed:boolean,message=''){
       run.record(call,failed?'failed':'done')
@@ -302,7 +366,8 @@ export function useSessionActions(host:SessionHost){
       if(timer===undefined)timer=setTimeout(saveProgress,1200)
     })
     window.addEventListener('pagehide',saveProgress)
-    const capture=async()=> (await Promise.all(roots.map(root=>snapshot(root,true)))).flat().filter(f=>!isRequestHandoffFile(f.path))
+    const capture=async()=> (await Promise.all(roots.map(root=>snapshot(root,true)))).flat()
+      .filter(f=>!isRequestHandoffFile(f.path)&&!(report&&f.root===report.root&&f.path===report.path))
     const reportCaptureFailure=(error:unknown)=>edit(()=>channel.messages.push({from:'系统',
       text:tr('chat.quality.captureFailed',{error:errorText(error,tr)})}))
     let finished=false,handoffChanged=false,collectedChanges=false
@@ -330,7 +395,7 @@ export function useSessionActions(host:SessionHost){
     try{
       if(control){
         await flush()
-        const {message,calls}=await askConversation(inputWithHistory)
+        const {message,calls}=await askConversation(inputWithHistory,id?nodeProjectGuidance(id,projects):'')
         checkRunning()
         if(calls.length)await handleTool(message,calls)
         else edit(()=>{channel.messages.push({from:agent,text:message});run.finish('done')})
@@ -372,7 +437,7 @@ export function useSessionActions(host:SessionHost){
           return
         }
         if(testing){
-          const result=await run.perform('chat.action.runTests',()=>autoTests(roots))
+          const result=await run.perform('chat.action.runTests',()=>autoTests(roots,task.goTests))
           run.check()
           if(!currentStep(task,stage))throw new LocalizedError('chat.tool.stageVersion')
           edit(()=>{
@@ -411,7 +476,7 @@ export function useSessionActions(host:SessionHost){
           message=JSON.stringify(details)+'\n'+guidance(w,request,task,handoff?.workflow.contracts)+
             (reviewing?reviewPrompt(task,liveReviewFiles?reviewContext(task,24000,liveReviewFiles):current?.reviewContext):message)
           if(request.autoDeliver&&!reviewing)
-            message+='\n请在工作区保留本轮文件改动，交由 Ply2 按需求的开发方式统一处理提交。说明实现与实测结果，最终验收由 Ply2 在独立审查和测试后判定。'
+            message+='\n请在工作区保留本轮文件改动，交由 Ply 按需求的开发方式统一处理提交。说明实现与实测结果，最终验收由 Ply 在独立审查和测试后判定。'
           message=withRequestPlanPaths(request,message)
         }
         const reply=reviewing||stage?.kind==='修复'?{message:await invoke(message),calls:[]}:await askConversation(message)
@@ -453,7 +518,16 @@ export function useSessionActions(host:SessionHost){
         })
         return
       }
-      const outputs:unknown[]=[]
+      const readReport=async()=>report&&(await readPlan(request,report.root,report.path))?.text
+      let previousReport=id==='review'?await readReport():undefined
+      let reminded=false
+      // Keep whole assistant/tool groups for a cold restart, never orphan a tool_call_id.
+      const batches:unknown[][]=[]
+      let refresh=false
+      function remember(...batch:unknown[]){
+        batches.push(batch)
+        while(batches.length>1&&new TextEncoder().encode(JSON.stringify(batches)).length>32*1024)batches.shift()
+      }
       const queries=new Set<string>()
       const link=input===request.brief?requirementLink(input):undefined
       if(link&&!request.briefContent){
@@ -470,9 +544,30 @@ export function useSessionActions(host:SessionHost){
         if(handoff&&!question.context.some(reference=>reference.path===handoff?.path))
           question.context.push({kind:'上游成果',label:'需求交接',path:handoff.path})
         const source=request.briefContent?'\n需求链接正文\n'+request.briefContent:''
-        const answer=await invoke(capability.prompt(guidance(w,request,undefined,handoff?.workflow.contracts)+inputWithHistory+source,outputs,tools.descriptors))
+        const latest=batches.at(-1)
+        const build=(input:string,outputs:unknown[])=>capability.prompt(
+          guidance(w,request,undefined,handoff?.workflow.contracts)+input+source,outputs,tools.descriptors)
+        const full=()=>build(inputWithHistory,batches.flat())
+        const rebuild=()=>build(continuationPrompt(prompt,history,8*1024),replayReceipts(batches.flat()))
+        const answer=await invoke(full,latest&&!refresh?capability.prompt('',latest,tools.descriptors,true):undefined,rebuild)
+        refresh=false
         checkRunning()
-        const {message,calls}=parseConversationReply(answer)
+        let reply
+        try{reply=parseConversationReply(answer)}
+        catch(error){
+          if(!(error instanceof InvalidToolCallsError)||error.tool===conversationOptionsTool)throw error
+          // No call has been executed. Let the same session repair only the envelope.
+          const repair='上次回复的工具 JSON 格式不正确，尚未执行。请保留原内容，仅修正 JSON。arguments 直接用对象。只返回完整的 assistant 消息，不要重复调研。'
+          reply=parseConversationReply(await invoke(()=>full()+'\n'+answer+'\n'+repair,repair,()=>rebuild()+'\n'+answer+'\n'+repair))
+          checkRunning()
+        }
+        const {message,calls}=reply
+        if(calls.length===1&&calls[0].name==='start_code_review'&&tools.has(calls[0].name)){
+          previousReport=await readReport()
+          refresh=true
+          remember(...toolResponse(message,calls,[await enterReview(calls[0])]))
+          continue
+        }
         if(calls.some(call=>tools.has(call.name))){
           await handleTool(message,calls)
           return
@@ -484,6 +579,20 @@ export function useSessionActions(host:SessionHost){
             throw new LocalizedError('chat.flow.pendingInput')
         }
         checkHandoff()
+        // A review is a file written by the model, not another JSON deliverable.
+        // Do not mistake a previous task's report for the overall review.
+        const promotedReview=id!=='review'&&pstack==='meeting'
+        const finishingReview=report&&(id==='review'||promotedReview)&&(advancing||!calls.length)
+        const html=finishingReview?await readReport():undefined
+        checkHandoff()
+        const updated=html!==previousReport
+        if(finishingReview&&(promotedReview||advancing||turn.automatic||updated)&&(!updated||!html||!/<html\b[^>]*>[\s\S]+<\/html>\s*$/i.test(html))){
+          if(reminded)throw Error('未找到本轮完整的代码评审报告：'+report.path)
+          reminded=true
+          remember({role:'assistant',content:message||String(calls.at(-1)?.arguments.summary??'')},
+            {role:'user',content:'Ply 尚未收到本轮完整的报告，流程未推进。请按刚才的审查结论直接写出或更新 '+report.path+'，标明本轮评审时间与范围，保留完整的 <html> 与 </html>。写完再回复；有阻塞时不推进。'})
+          continue
+        }
         const receipts:string[]=[]
         const execute=()=>calls.length?capability.execute(calls,text=>receipts.push(text),(call,status)=>run.record(call,status),tr):[]
         let followUp=false
@@ -504,7 +613,7 @@ export function useSessionActions(host:SessionHost){
               if(queries.has(key))throw new LocalizedError('chat.flow.repeatedResult')
               queries.add(key)
             }
-            if(results.length)outputs.push(...toolResponse(message,calls,results.map(item=>item.result)))
+            if(results.length)remember(...toolResponse(message,calls,results.map(item=>item.result)))
             const advanced=results.at(-1)?.name==='advance_node'
             if(results.length)delete channel.awaitingReply
             if(!advanced&&message&&!calls.length&&flowOf(request).current===id&&
@@ -529,6 +638,10 @@ export function useSessionActions(host:SessionHost){
         if(!edit(()=>{
           try{
             const result=execute()
+            if(html&&updated){
+              request.reviewReport={html}
+              if(report&&!answer.includes(report.path))receipts.push(report.path)
+            }
             if(deliveryHeads)request.deliveryHeads=deliveryHeads
             if(advancing)checkpoint.continueQueue=true
             if(changes)handoffChanged=true
@@ -558,7 +671,7 @@ export function useSessionActions(host:SessionHost){
         if(pendingInput||pendingDelivery)checkpoint.continueQueue=true
         run.finish(run.stopping||pendingInput?'stopped':'failed')
         if(!run.stopping){
-          if(!separate&&String(error).includes('原生会话不可用'))delete channel.nativeSession
+          if(!separate&&/原生会话不可用|原生会话上下文已满/.test(String(error)))delete channel.nativeSession
           const text=errorText(error,tr)
           channel.messages.push({from:'系统',text})
           if(pendingDelivery)channel.awaitingReply=text
@@ -597,5 +710,5 @@ export function useSessionActions(host:SessionHost){
       for(const root of roots)void loadProject(root,true).catch(error=>notify(String(error)))
     }
   }
-  return {showNode,openNode,send,sendUserText,enqueuePlan,setRequestPaused}
+  return {showNode,openNode,clearChat,send,sendUserText,enqueuePlan,setRequestPaused}
 }

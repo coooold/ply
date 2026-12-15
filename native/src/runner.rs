@@ -1,7 +1,7 @@
 //! Fixed test harnesses only. Running project tests executes trusted local code.
 use serde::Serialize;
 use std::{
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::Path,
     process::{Command, ExitStatus, Stdio},
     sync::mpsc,
@@ -51,6 +51,7 @@ pub(crate) enum Diagnostic {
 pub(crate) struct Execution {
     pub status: ExitStatus,
     pub stdout: String,
+    pub case_passed: bool,
     stderr: String,
     stdout_clipped: bool,
     stderr_clipped: bool,
@@ -86,23 +87,55 @@ pub(crate) enum ExecutionError {
     OutputTimeout,
 }
 
-fn capture(mut reader: impl Read + Send + 'static) -> mpsc::Receiver<(String, bool)> {
+pub(crate) type CaseDetector = fn(&[u8]) -> bool;
+
+struct CapturedOutput {
+    tail: String,
+    clipped: bool,
+    case_passed: bool,
+}
+
+fn capture(
+    reader: impl Read + Send + 'static,
+    detector: Option<CaseDetector>,
+) -> mpsc::Receiver<CapturedOutput> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
+        const LIMIT: usize = 32 * 1024;
+        let mut reader = BufReader::new(reader);
         let mut data = Vec::new();
+        let mut line = Vec::new();
         let mut buf = [0u8; 4096];
         let mut clipped = false;
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-            data.extend_from_slice(&buf[..n]);
-            if data.len() > 32 * 1024 {
-                data.drain(..data.len() - 32 * 1024);
-                clipped = true;
-            }
+        let mut case_passed = false;
+        loop {
+            let bytes = if let Some(detect) = detector.filter(|_| !case_passed) {
+                // Inspect whole records before retaining only the diagnostic tail.
+                line.clear();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(n) if n > 0 => {}
+                    _ => break,
+                }
+                case_passed = line.ends_with(b"\n") && detect(&line);
+                &line[..]
+            } else {
+                match reader.read(&mut buf) {
+                    Ok(n) if n > 0 => &buf[..n],
+                    _ => break,
+                }
+            };
+            let clipped_bytes = bytes.len().saturating_sub(LIMIT);
+            let bytes = &bytes[clipped_bytes..];
+            let discard = (data.len() + bytes.len()).saturating_sub(LIMIT);
+            data.drain(..discard);
+            data.extend_from_slice(bytes);
+            clipped |= discard > 0 || clipped_bytes > 0;
         }
-        let _ = tx.send((String::from_utf8_lossy(&data).into_owned(), clipped));
+        let _ = tx.send(CapturedOutput {
+            tail: String::from_utf8_lossy(&data).into_owned(),
+            clipped,
+            case_passed,
+        });
     });
     rx
 }
@@ -128,7 +161,7 @@ pub fn run(root: &Path, runner: &str) -> Result<Report, String> {
         }
         _ => return Err("不支持此测试框架".into()),
     };
-    let execution = match execute(root, Command::new(program).args(args)) {
+    let execution = match execute(root, Command::new(program).args(args), None) {
         Ok(execution) => execution,
         Err(error) => {
             report
@@ -160,7 +193,11 @@ pub(crate) fn cargo_has_passing_cases(stdout: &str) -> bool {
     })
 }
 
-pub(crate) fn execute(root: &Path, cmd: &mut Command) -> Result<Execution, ExecutionError> {
+pub(crate) fn execute(
+    root: &Path,
+    cmd: &mut Command,
+    detector: Option<CaseDetector>,
+) -> Result<Execution, ExecutionError> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -181,8 +218,8 @@ pub(crate) fn execute(root: &Path, cmd: &mut Command) -> Result<Execution, Execu
             program: cmd.get_program().to_string_lossy().into_owned(),
             detail: e.to_string(),
         })?;
-    let out = capture(child.stdout.take().unwrap());
-    let err = capture(child.stderr.take().unwrap());
+    let out = capture(child.stdout.take().unwrap(), detector);
+    let err = capture(child.stderr.take().unwrap(), None);
     let start = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait().map_err(|e| ExecutionError::Wait {
@@ -213,14 +250,15 @@ pub(crate) fn execute(root: &Path, cmd: &mut Command) -> Result<Execution, Execu
         rx.recv_timeout(Duration::from_secs(2))
             .map_err(|_| ExecutionError::OutputTimeout)
     };
-    let (stdout, stdout_clipped) = read(out)?;
-    let (stderr, stderr_clipped) = read(err)?;
+    let stdout = read(out)?;
+    let stderr = read(err)?;
     Ok(Execution {
         status,
-        stdout,
-        stderr,
-        stdout_clipped,
-        stderr_clipped,
+        stdout: stdout.tail,
+        stderr: stderr.tail,
+        case_passed: stdout.case_passed,
+        stdout_clipped: stdout.clipped,
+        stderr_clipped: stderr.clipped,
     })
 }
 

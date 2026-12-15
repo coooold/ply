@@ -1,4 +1,4 @@
-# Ply2 隔离开发和原生验收
+# Ply 隔离开发和原生验收
 
 在准备好 Node.js 24、Git、Rust 和 Tauri 平台构建依赖的工作树中运行 `npm ci`，然后启动开发实例。
 
@@ -6,6 +6,8 @@
 npm run dev:isolated
 npm run dev:isolated -- --name editor
 ```
+
+日常直接复用默认实例。在同一个工作树中再次执行同名命令，会核验开发服务器并打印已有地址，不再启动第二个 Tauri 或 Cargo。修改前端源码或 index.html 后，开发页在重新构建成功时自动刷新；原生变更仍由 Tauri 处理。
 
 应用标题包含实例名。启动日志会输出应用 ID、前端地址、数据目录和测试项目路径。前端每次启动由系统分配回环端口，同一个地址传给 esbuild 和 Tauri。实例 ID 由工作树路径和实例名生成，默认实例名为 `default`。可用不同的实例名或工作树并行开发。首次编译会填充实例的 Rust 构建缓存。
 
@@ -29,4 +31,4 @@ macOS 14 及以上使用由实例 ID 派生的 WKWebView 数据配置。隔离�
 npm run test:windows -- -ProjectsOnly
 ```
 
-项目模式使用独立应用 ID 和临时 Git 项目，验证取消添加、打开与预览 Git 项目、拒绝普通文件夹、重启恢复，以及更改存储目录后的项目恢复。项目模式无需登录模型 CLI，不消耗模型额度。构建使用 `.cache/isolated/smoke-target/`，本次测试的前端产物和可执行文件保存在 `.cache/isolated/app.ply2.smoke*/`。日志的 `Launching isolated` 行包含实例 ID 和临时项目路径。
+项目模式使用独立应用 ID 和临时 Git 项目，验证取消添加、打开与预览 Git 项目、拒绝普通文件夹、重启恢复，以及更改存储目录后的项目恢复。项目模式无需登录模型 CLI，不消耗模型额度。构建使用 `.cache/isolated/smoke-target/`，本次测试的前端产物和可执行文件保存在 `.cache/isolated/app.ply.smoke*/`。日志的 `Launching isolated` 行包含实例 ID 和临时项目路径。

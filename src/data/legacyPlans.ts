@@ -23,8 +23,8 @@ export async function importLegacyPlans(w:Workspace,read:(root:string,path:strin
       if(!disk){
         task.talk.messages.push({from:'系统',text:'无法读取原方案文件，已恢复工作区快照。原文件保留在 '+root+' / '+oldPath})
       }else if(disk.text!==source.text){
-        // A disk edit must never inherit an existing review, or replace the base of a draft.
-        if(task.phase==='设计'&&!task.draft&&!task.talk.pending&&!tabs.some(t=>t.draft!==undefined)){
+        // A disk edit must never inherit an existing review, even when an old unsaved buffer still exists.
+        if(task.phase==='设计'){
           source.base=source.text
           source.text=disk.text
         }else{

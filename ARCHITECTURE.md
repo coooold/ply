@@ -1,6 +1,6 @@
-# Ply2 架构导航
+# Ply 架构导航
 
-Ply2 的桌面外壳使用 Tauri。React 渲染需求、独立会话、项目文件与编辑器。TypeScript 领域层管理流程、任务版本和派生视图。Rust 负责 SQLite、磁盘、Git、Agent CLI 与语言服务。
+Ply 的桌面外壳使用 Tauri。React 渲染需求、独立会话、项目文件与编辑器。TypeScript 领域层管理流程、任务版本和派生视图。Rust 负责 SQLite、磁盘、Git、Agent CLI 与语言服务。
 
 | 要追踪的行为 | 从这里开始 | 状态依据 |
 | --- | --- | --- |

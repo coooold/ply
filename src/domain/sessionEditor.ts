@@ -56,6 +56,14 @@ function recoverDraft(r:Request,origin:string,tab:EditorTab,draft:string):Editor
 export function migrateRequestEditors(w:Workspace){
   let changed=false
   for(const r of w.requests){
+    for(const task of r.tasks){
+      if(task.kind!=='设计'||!task.files.some(file=>planDocument(file.path)))continue
+      if(task.draft||task.talk.pending){
+        delete task.draft
+        delete task.talk.pending
+        changed=true
+      }
+    }
     const sessions=[
       ...r.tasks.map(task=>({channel:task.talk,name:'任务 T'+task.id,selected:!r.activeNode&&r.selected===task.id})),
       ...Object.entries(r.flow?.sessions??{}).map(([id,channel])=>({channel,name:'流程 '+id,selected:r.activeNode===id}))
@@ -79,6 +87,11 @@ export function migrateRequestEditors(w:Workspace){
     function merge(source:EditorState,origin:string){
       for(const [index,tab] of source.tabs.entries()){
         remap(tab)
+        if(tab.draft!==undefined&&files.some(f=>f.task?.kind==='设计'&&planDocument(f.source.path)&&sameDocument(f,tab))){
+          delete tab.draft
+          delete tab.original
+          migrated=true
+        }
         const existing=editor.tabs.find(open=>sameTab(open,tab))
         const active=source===current&&index===source.active
         if(!existing){

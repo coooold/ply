@@ -18,7 +18,7 @@ function command(name,...args) {
 }
 check('Node.js',()=>Number(process.versions.node.split('.')[0])>=24 && process.version,'安装 Node.js 24')
 check('Git',()=>command('git','--version'),'安装 Git')
-check('Git 基线',()=>command('git','rev-parse','--verify','HEAD'),'在带提交历史的 Ply2 工作树中执行')
+check('Git 基线',()=>command('git','rev-parse','--verify','HEAD'),'在带提交历史的 Ply 工作树中执行')
 check('npm 依赖',()=>{
   const {dependencies,devDependencies} = JSON.parse(readFileSync('package.json','utf8'))
   for (const [name,version] of Object.entries({...dependencies,...devDependencies})) {

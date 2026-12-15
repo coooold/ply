@@ -1,13 +1,13 @@
 # 方案同步
 
-产品方案和技术方案由需求内的设计任务保存。各自的 `Source` 记录当前文本和比较基线，`Task.rev` 记录任务版本。关联主项目后，两份方案分别落在主项目的需求工作区 `.ply2/requirements/<需求 ID>/product.md` 和 `.ply2/requirements/<需求 ID>/technical.md`。路径以需求 ID 隔离同一项目中的多个需求。 [方案标识与路径](../../src/domain/planFiles.ts)
+产品方案和技术方案由需求内的设计任务保存。各自的 `Source` 记录当前文本和比较基线，`Task.rev` 记录任务版本。关联主项目后，两份方案分别落在主项目的需求工作区 `.ply/requirements/<需求 ID>/product.md` 和 `.ply/requirements/<需求 ID>/technical.md`。路径以需求 ID 隔离同一项目中的多个需求。 [方案标识与路径](../../src/domain/planFiles.ts)
 
 ## 写入与恢复
 
 | 入口 | 保存行为 |
 | --- | --- |
 | 方案同步 | 读取当前节点方案和已提交方案。已提交的磁盘文件缺失时，使用工作区方案补齐。磁盘内容变化时，更新工作区快照。 [保存协调](../../src/application/planActions.ts) |
-| 编辑器保存 | 核对草稿和受影响任务的编辑状态。影响已验收任务时先展示差异和受影响文件，确认后保存。 [编辑器](../../src/ui/Editor.tsx) · [保存协调](../../src/application/planActions.ts) |
+| 编辑器直接编辑 | 产品和技术方案直接更新正文并同步到项目文件，不保存独立草稿。打开旧工作区时丢弃方案草稿，普通文件和聊天输入不变。影响已验收任务时先展示差异和受影响文件，确认后保存。 [编辑器](../../src/ui/Editor.tsx) · [保存协调](../../src/application/planActions.ts) |
 | 节点工具 `write_plan` | 产品与技术节点分别保存自己的方案。先在工作区副本预演整批调用，再写入主项目。回复仍有效时应用工作区状态和节点推进。 [方案节点工具](../../src/domain/flowDeliverables.ts) · [节点会话](../../src/ui/sessionActions.ts) |
 
 保存、节点写入和磁盘同步在同一需求内串行执行。保存以写入前读取的磁盘快照为基线，原生命令核对分支、HEAD 和预期文本。项目写入成功但会话中断时，下次同步会读回已保存的方案，Agent 可以在原节点接续。 [写入与同步](../../src/application/planActions.ts) · [磁盘协议](../../src/platform/planStorage.ts) · [原生命令](../../native/src/repository.rs) · [工作区持久化](../architecture/persistence.md)
@@ -18,9 +18,9 @@
 
 有关联主项目时，执行前核对分支并同步可用方案。技术会话读取已提交的产品方案，计划会话读取两个已提交的方案及其版本。其他项目的开发任务也能获得主项目方案。未关联项目时沿用工作区中的方案。 [执行上下文](../../src/ui/sessionActions.ts)
 
-同目录的 `handoff.json` 保存需求流程、任务范围、依赖和当前版本的执行、审查、测试与验收记录。Ply2 根据已应用的流程操作更新文件，并在后续轮次从磁盘读回。交接失败时，原会话会收到错误消息。 [交接读写](../../src/application/agentHandoff.ts)
+同目录的 `handoff.json` 保存需求流程、任务范围、依赖和当前版本的执行、审查、测试与验收记录。Ply 根据已应用的流程操作更新文件，并在后续轮次从磁盘读回。交接失败时，原会话会收到错误消息。 [交接读写](../../src/application/agentHandoff.ts)
 
 ## 验证
 
 - 领域测试覆盖旧文档别名、版本失效、重复保存和防止覆盖分歧内容。 [节点交付物测试](../../tests/flow-deliverables.test.mjs)
-- 方案隔离、外部磁盘冲突和草稿恢复的实际操作在[隔离桌面实例](../isolated.md)核对。
+- 方案隔离、外部磁盘冲突和旧方案草稿清理的实际操作在[隔离桌面实例](../isolated.md)核对。

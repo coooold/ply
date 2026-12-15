@@ -84,7 +84,7 @@ function readme(evidence,report) {
   const {request,candidate,workspaceAfter,plan}=evidence
   const drift=workspaceAfter.drift.length
   const automated=evidence.rounds.at(-1)?.automaticAcceptance?.ok
-  return ['# Ply2 自动交付','','## 需求','',request,'','## 验收结果','',
+  return ['# Ply 自动交付','','## 需求','',request,'','## 验收结果','',
     ...evidence.rounds.filter(r=>r.resolution).map(r=>'第 '+r.round+' 轮重新集成。'+r.resolution.description),
     `- 候选提交 \`${candidate.commit}\``,
     automated?`- 自动验收通过。独立用例和 ${report.checks.length} 项交付检查通过，未追加模型复审。`:

@@ -72,8 +72,8 @@ class Element extends EventTarget {
 }
 
 const toolNames=[
-  'set_conversation_options','queue_turn','resume_turn','skip_turn','retry_turn','resolve_reply',
-  'set_request_paused','queue_development','list_projects','link_projects',
+  'set_conversation_options','start_code_review','queue_turn','resume_turn','skip_turn','retry_turn','resolve_reply',
+  'set_request_paused','set_request_delivery','queue_development','list_projects','link_projects',
   'open_request_form','open_task_changes','execute_task','edit_task','update_task_stage',
   'get_workflow','read_task','advance_node','write_plan','create_tasks','arrange_tasks'
 ]
@@ -88,7 +88,7 @@ test('空工作区的 Agent 工具清单完整且只读，切页保留设置草�
   const desktop={HTMLIFrameElement:class {},__TAURI__:{core:{async invoke(command,args){
     requests.push(command)
     if(command==='storage_info')return ['C:/test','C:/test',null]
-    if(command==='load_extensions')return {revision:0,config:{skills:[],servers:[{
+    if(command==='load_extensions')return {revision:0,config:{servers:[{
       name:'external_mcp_fixture',enabled:true,command:'',args:[],url:'https://example.invalid/mcp'
     }]}}
     if(command==='save')return saved.push(JSON.parse(args.data))
@@ -141,7 +141,7 @@ test('空工作区的 Agent 工具清单完整且只读，切页保留设置草�
     assert.equal(panels.length,1,'应打开 Agent 工具设置页')
     const panel=panels[0].parentNode
     const names=panel.textContent.match(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g)??[]
-    assert.deepEqual(names.sort(),[...toolNames].sort(),'实际调用名应完整、唯一，且仅来自 Ply2')
+    assert.deepEqual(names.sort(),[...toolNames].sort(),'实际调用名应完整、唯一，且仅来自 Ply')
     assert.doesNotMatch(panel.textContent,/\b(?:Bash|Read|Write|Grep|Glob)\b/,'不应单独列出 CLI 自带工具')
     assert.deepEqual([...visible(panel)].filter(node=>['button','input','select','textarea','a'].includes(node.localName)||
       node.hasAttribute('contenteditable')||['button','switch','checkbox','link','textbox','combobox'].includes(node.getAttribute('role'))),[],

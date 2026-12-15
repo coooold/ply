@@ -1,17 +1,23 @@
-export type Skill={name:string,content:string,enabled:boolean}
+export type SkillEntry={name:string,description:string,content:string,files:string[]}
+export type SkillCatalog={builtin:SkillEntry[],custom:SkillEntry[]}
 export type Server={name:string,command:string,args:string[],url:string,enabled:boolean}
-export type Extensions={skills:Skill[],servers:Server[]}
+export type Extensions={servers:Server[],skillRepository?:string}
 export type ExtensionSnapshot={revision:number,config:Extensions}
+export type SkillRepositorySyncOutcome=
+  | {status:'success'}
+  | {status:'failed',message:string}
+  | {status:'superseded'}
+export type SkillRepositorySyncResult={snapshot:ExtensionSnapshot,outcome:SkillRepositorySyncOutcome}
 
-export const MAX_SKILLS=32, MAX_SERVERS=16
-export const MAX_SKILL_BYTES=64*1024, MAX_SERVER_BYTES=8*1024
+export const MAX_SERVERS=16
+export const MAX_SERVER_BYTES=8*1024
 const bytes=(text:string)=>new TextEncoder().encode(text).length
 const control=/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
 
-export function normalizeExtensions({skills,servers}:Extensions):Extensions{
+export function normalizeExtensions({servers,skillRepository}:Extensions):Extensions{
   return {
-    skills:skills.map(skill=>({...skill,name:skill.name.trim()})),
-    servers:servers.map(server=>({...server,name:server.name.trim(),command:server.command.trim(),url:server.url.trim()}))
+    servers:servers.map(server=>({...server,name:server.name.trim(),command:server.command.trim(),url:server.url.trim()})),
+    ...(skillRepository===undefined?{}:{skillRepository:skillRepository.trim()})
   }
 }
 
@@ -23,21 +29,9 @@ function validAddress(url:string){
     return !!address.hostname&&!address.username&&!address.password
   }catch{return false}
 }
-export function extensionError({skills,servers}:Extensions):{kind:keyof Extensions,message:string}|undefined{
-  const skillError=(message:string)=>({kind:'skills' as const,message})
+export function extensionError({servers}:Extensions):{kind:'servers',message:string}|undefined{
   const serverError=(message:string)=>({kind:'servers' as const,message})
   const names=new Set<string>()
-  if(skills.length>MAX_SKILLS)return skillError('最多添加 '+MAX_SKILLS+' 个 Skill')
-  let size=0
-  for(const [i,{name,content}] of skills.entries()){
-    if(!name||[...name].length>64||control.test(name))return skillError(`第 ${i+1} 个 Skill 需填写 1–64 个字符的名称`)
-    if(names.has(name.toLowerCase()))return skillError(`第 ${i+1} 个 Skill 名称重复`)
-    names.add(name.toLowerCase())
-    if(!content.trim()||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(content))return skillError(`第 ${i+1} 个 Skill 需填写有效的指令内容`)
-    size+=bytes(content)
-  }
-  if(size>MAX_SKILL_BYTES)return skillError('Skill 内容合计不能超过 64 KiB')
-  names.clear()
   if(servers.length>MAX_SERVERS)return serverError('最多添加 '+MAX_SERVERS+' 个 MCP 服务')
   for(const [i,{name,command,args,url}] of servers.entries()){
     const prefix=`第 ${i+1} 个 MCP 服务`

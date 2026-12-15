@@ -9,7 +9,8 @@ import {transformSync} from 'esbuild'
 import {act,createElement as h,useReducer} from 'react'
 import {createRoot} from 'react-dom/client'
 import {createRequirement} from '../src/domain/requirements.ts'
-import {seed} from '../src/data/seed.ts'
+import {inbox} from '../src/domain/taskRuns.ts'
+import {upgrade,seed} from '../src/data/seed.ts'
 import {file,newTask,openTask,request,schedule,thread} from '../src/domain/workflow.ts'
 
 // Load the real components with the application's automatic JSX transform.
@@ -120,12 +121,12 @@ test('a confirmation queued before the edit preview leaves the file and draft un
   }))
 
 test('only explicit authorization for the current version accepts a task with a rewritten reviewed file',async t=>{
-  const root=mkdtempSync(join(tmpdir(),'ply2-task-accept-'))
+  const root=mkdtempSync(join(tmpdir(),'ply-task-accept-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8'}).trim()
   git('init','-q','-b','main')
-  git('config','user.name','Ply2 Test')
-  git('config','user.email','ply2@example.invalid')
+  git('config','user.name','Ply Test')
+  git('config','user.email','ply@example.invalid')
   git('config','core.autocrlf','false')
   const branch=git('symbolic-ref','HEAD')
   function commit(path,contents){
@@ -292,6 +293,53 @@ test('product design accepts a correction, pauses and resumes in the same conver
     assert.match(requests[6].args.prompt,/新方案：前缀搜索/)
     assert.doesNotMatch(requests[6].args.prompt,/旧方案：按子串搜索/)
   }))
+
+test('manual product design can find its bound worktree before and after an interrupted turn',()=>{
+  const projectRoot='/workspace/geo-fence'
+  const workspaceRoot='/workspace/worktrees/geo-fence'
+  return withChat(async ({w,requests,actions})=>{
+    const project={name:'geo-fence',root:projectRoot}
+    w.projects=[project]
+    let r
+    await act(async()=>{
+      r=createRequirement(w,'迁移 /iapi/mq/geoFence',[project],{
+        id:crypto.randomUUID(),mode:'worktree',merge:false,workspaces:[
+          {projectId:'geo-fence',projectRoot,workspaceRoot,mode:'worktree',defaultBranch:'main',branch:'ply/test'}
+        ]
+      })
+      actions.showNode(r,'product')
+    })
+    const product=r.flow.sessions.product
+    assert.deepEqual(requests[0].args.directories,{cwd:workspaceRoot})
+    const envelope=JSON.parse(requests[0].args.prompt.split('\n').at(-1))
+    assert.deepEqual(envelope.workflow.requirement.projects,[{name:project.name,root:workspaceRoot}])
+    await act(async()=>requests[0].reject(Error('Agent connection lost')))
+    assert.ok(product.interrupted)
+
+    await act(async()=>assert.equal(await actions.sendUserText(product,'不接着上次步骤，先梳理现有接口行为。'),true))
+    assert.deepEqual(requests[1].args.directories,{cwd:workspaceRoot})
+    const latest=JSON.parse(requests[1].args.prompt.split('\n').at(-1))
+    assert.deepEqual(latest.workflow.requirement.projects,envelope.workflow.requirement.projects)
+    assert.match(latest.messages[0].content,/不接着上次步骤，先梳理现有接口行为。/)
+    assert.ok(latest.tools.some(tool=>tool.function.name==='write_plan'))
+    const write={id:'p',type:'function',function:{name:'write_plan',arguments:{document:'product',markdown:'## 目标\n保留原回调'}}}
+    const advance={id:'a',type:'function',function:{name:'advance_node',arguments:{summary:'兼容迁移'}}}
+    const response=JSON.stringify({role:'assistant',tool_calls:[write,advance]})
+    await act(async()=>requests[1].resolve(response.replace('}},{','},{')))
+    assert.equal(r.flow.current,'product')
+    assert.equal(product.hold,undefined)
+    await act(async()=>requests[2].resolve(response))
+    assert.equal(r.flow.current,'technical')
+    assert.equal(r.tasks[0].files[0].text,write.function.arguments.markdown)
+    assert.equal(product.messages.some(m=>m.text.includes('tool_calls')),false)
+  },(command,args)=>{
+    if(command==='verify_git_flow')return
+    if(command==='read_plan_file')return null
+    if(command==='write_plan_file')return {path:args.path,text:args.text,branch:'ply/test',head:'abc'}
+    assert.fail(command)
+  })
+})
+
 test('a disk discrepancy does not stall the scheduled review or discard its test result',async()=>{
   const root='/workspace/demo'
   const file={root,path:'feature.ts',branch:'refs/heads/main',status:'modified',head:'abc',before:'base',after:'on disk'}
@@ -316,3 +364,168 @@ test('a disk discrepancy does not stall the scheduled review or discard its test
     assert.fail(command)
   })
 })
+
+test('项目聊天的临时 CR 在原轮切换主审，后续问答仍使用原配置',()=>withChat(async ({w,requests,actions})=>{
+  const project={name:'billing',root:'/workspace/billing'}
+  const chat={...thread(),title:'临时复核',projects:[project],composer:{...claude,fast:false}}
+  w.projects=[project]
+  w.chats=[chat]
+  w.chat=0
+  const send=text=>act(async()=>assert.ok(await actions.sendUserText(chat,text)))
+  const reply=(n,text)=>act(async()=>requests[n].resolve(text))
+  await send('帮我看看这次退款改得对不对')
+  const payload=n=>JSON.parse(requests[n].args.prompt.split('\n').at(-1))
+  const offered=n=>payload(n).tools.some(item=>item.function.name==='start_code_review')
+  assert.ok(offered(0))
+  await reply(0,JSON.stringify({calls:[{id:'promote',name:'start_code_review',arguments:{}}]}))
+  assert.equal(requests[1].args.pstack,'meeting')
+  assert.equal(payload(1).messages.at(-1).tool_call_id,'promote')
+  assert.ok(!offered(1))
+  await reply(1,'评审已完成，见 docs/review.html。')
+  await send('解释一下刚才的结果')
+  assert.equal(requests[2].args.pstack,undefined)
+  assert.deepEqual(configuration(requests[2]),claude)
+  await reply(2,'有一项退款精度问题。')
+}))
+
+test('整体 CR 回读模型亲写的 HTML，旧稿不能代替新一轮，阻塞也保留报告',()=>{
+  const root='/workspace/billing',files=new Map()
+  return withChat(async ({w,requests,actions})=>{
+    const r=request('计费精度','billing')
+    Object.assign(r,{projects:['billing'],primaryRoot:root,projectRoots:[root]})
+    w.projects=[{name:'billing',root}]
+    w.requests=[r]
+    r.flow.current='review'
+    const path='.ply/requirements/'+r.id+'/review.html'
+    await act(async()=>actions.showNode(r,'review'))
+    const channel=r.flow.sessions.review
+    const send=text=>act(async()=>assert.ok(await actions.sendUserText(channel,text)))
+    const reply=(i,text)=>act(async()=>requests[i].resolve(text))
+    channel.hold='已停止'
+    channel.messages.push({from:'我',text:'上一轮不应继承的长指令',trace:{outcome:'stopped',steps:[]}})
+    channel.nativeSession={agent:channel.agent,id:'stale',scope:JSON.stringify([root])}
+    await send('请完成CR')
+    assert.ok(!requests[0].args.prompt.includes('上一轮不应继承的长指令'))
+    assert.ok(!requests[0].args.sessionId)
+    assert.equal(requests[0].args.pstack,'meeting')
+    assert.equal(JSON.parse(requests[0].args.prompt.split('\n').at(-1)).workflow.requirement.reviewReport,path)
+    const draft='<!doctype html><html><body>负数退款丢失精度</body></html>'
+    files.set(path,draft.slice(0,-7))
+    await reply(0,'评审已完成')
+    assert.equal(r.reviewReport,undefined)
+    assert.equal(requests.length,2)
+    files.set(path,draft)
+    await reply(1,'未通过，见 review.html。')
+    assert.equal(r.flow.current,'review')
+    assert.equal(r.reviewReport.html,draft)
+    const advance=JSON.stringify({calls:[{name:'advance_node',arguments:{summary:'修复后通过'}}]})
+    await send('修复后复审')
+    await reply(2,advance)
+    assert.equal(r.flow.current,'review')
+    const final='<!doctype html>\r\n<html><body>退款精度已修复</body></html>'
+    files.set(path,final)
+    await reply(3,advance)
+    assert.equal(r.flow.current,'archive')
+    assert.equal(r.reviewReport.html,final)
+    assert.ok(channel.messages.some(m=>m.text.includes(path)))
+    assert.ok(channel.messages.every(m=>!m.text.includes('<html>')))
+
+    // A short CR from a different node must also pick up the new file, not the archived draft.
+    r.flow.results.product="产品方案已保存"
+    await act(async()=>actions.showNode(r,'product'))
+    await act(async()=>actions.sendUserText(r.flow.sessions.product,'请完成CR'))
+    await reply(4,JSON.stringify({calls:[{id:'promote',name:'start_code_review',arguments:{}}]}))
+    assert.equal(requests[5].args.pstack,'meeting')
+    await reply(5,'评审完成')
+    assert.equal(requests.length,7)
+    files.set(path,draft)
+    await reply(6,'复核未通过')
+    assert.equal(r.reviewReport.html,draft)
+    assert.equal(r.flow.current,'archive')
+  },(command,{path,text})=>{
+    if(command==='read_plan_file')return files.has(path)?{path,text:files.get(path)}:null
+    if(command==='write_plan_file'){
+      assert.ok(!path.endsWith('.html'),'HTML 应由模型直接生成')
+      files.set(path,text)
+      return {path,text}
+    }
+    assert.fail(command)
+  })
+})
+
+test('节点工具轮次只续传最新回执，原生上下文耗尽时在原聊天重建一次',()=>withChat(async ({w,requests,actions})=>{
+  window.__TAURI__.core.Channel=class {}
+  const r=createRequirement(w,'按标题查找便签',[])
+  const node=r.flow.sessions.product
+  node.composer={...codex,fast:false}
+  await act(async()=>{actions.showNode(r,'product')})
+  const answer=(i,id,result)=>act(async()=>{
+    requests[i].args.events.onmessage({type:'session',id})
+    requests[i].resolve(result)
+  })
+  await answer(0,'old','已确定只匹配标题开头')
+  await act(async()=>{await actions.sendUserText(node,'检查现有成果')})
+  assert.equal(requests[1].args.sessionId,'old')
+  await answer(1,'old',JSON.stringify({calls:[{id:'read-1',name:'get_workflow',arguments:{}}]}))
+  const payload=i=>JSON.parse(requests[i].args.prompt.split('\n').at(-1))
+  assert.equal(payload(2).messages[0].role,'assistant')
+  assert.equal(payload(2).messages.at(-1).tool_call_id,'read-1')
+  assert.equal(payload(2).tools,undefined)
+  await act(async()=>requests[2].reject('Codex 原生会话上下文已满'))
+  assert.equal(requests[3].args.sessionId,'')
+  assert.match(requests[3].args.prompt,/只匹配标题开头/)
+  assert.match(requests[3].args.prompt,/检查现有成果/)
+  assert.equal(payload(3).messages.at(-1).tool_call_id,'read-1')
+  await answer(3,'new','已检查')
+  assert.equal(node.nativeSession.id,'new')
+  assert.equal(node.messages.filter(m=>m.text==='检查现有成果').length,1)
+  await act(async()=>{node.draft='继续';await actions.send(node)})
+  assert.equal(requests[4].args.sessionId,'new')
+  await act(async()=>requests[4].reject('Codex 原生会话不可用'))
+  await act(async()=>requests[5].reject('模型输入过长'))
+  assert.equal(requests.length,6)
+  assert.equal(node.draft,'继续')
+}))
+
+test('清空节点会话后重启不重跑，继续发言不带旧上下文',()=>withChat(async ({w,requests,actions})=>{
+  const r=createRequirement(w,'便签搜索',[])
+  const node=r.flow.sessions.product
+  r.autoDeliver=true
+  await act(async()=>{actions.showNode(r,'product')})
+  await act(async()=>requests[0].resolve('旧消息：等待确认'))
+  node.nativeSession={id:'old',scope:'[]',agent:'Codex'}
+  node.draft='未发草稿'
+  await act(async()=>actions.clearChat(node))
+  assert.equal(node.draft,'未发草稿')
+  const reopened=upgrade(structuredClone(w))
+  const restored=reopened.requests[0].flow.sessions.product
+  assert.deepEqual(restored.messages,[])
+  assert.equal(restored.queue?.length??0,0)
+  assert.equal(inbox(reopened).length,0)
+  assert.equal(requests.length,1)
+  await act(async()=>{await actions.send(node)})
+  assert.equal(requests[1].args.sessionId,'')
+  assert.doesNotMatch(requests[1].args.prompt,/旧消息/)
+  assert.match(requests[1].args.prompt,/未发草稿/)
+  await act(async()=>requests[1].resolve('收到'))
+}))
+
+test('清空生成中的独立会话，迟到的回复和排队消息不会重新出现',()=>withChat(async ({w,requests,actions})=>{
+  const chat={...thread(),title:'独立会话',composer:{...codex,fast:false}}
+  w.chats=[chat]
+  w.chat=0
+  await act(async()=>{await actions.sendUserText(chat,'第一条')})
+  await act(async()=>{await actions.sendUserText(chat,'第二条')})
+  await act(async()=>{
+    const clearing=actions.clearChat(chat)
+    requests[0].resolve('迟到的旧回复')
+    await clearing
+  })
+  assert.deepEqual(chat.messages,[])
+  assert.equal(chat.hold,undefined)
+  assert.equal(chat.interrupted,undefined)
+  assert.equal(chat.queue?.length??0,0)
+  assert.equal(requests.length,1)
+  assert.equal(w.chats[0],chat)
+  assert.deepEqual(chat.composer,{...codex,fast:false})
+}))

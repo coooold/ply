@@ -13,7 +13,7 @@ export function NewRequest(){
   const options=catalogOptions.filter(p=>projects.some(x=>x.root===p.root&&!x.folder))
   const [mode,chooseMode]=useState<GitMode>('default')
   const [merge,setMerge]=useState(false)
-  const [storage,setStorage]=useState('~/ply2')
+  const [storage,setStorage]=useState('~/ply')
   useEffect(()=>{void storageInfo().then(([root])=>setStorage(root)).catch(()=>{})},[])
   const separator=storage.includes('\\')?'\\':'/'
   const treePath=[storage.replace(/[\\/]$/,''),'worktrees','〈需求 ID〉','〈项目 ID〉'].join(separator)
@@ -122,7 +122,7 @@ export function NewRequest(){
           {linked&&mode!=='default'&&<small>{mode==='branch'&&merge?'自动交付会提交本需求的方案与已验收改动，再合并到默认分支。':
             `完成开发后，可在需求的「工作空间配置」中${merge?'合并已提交的改动':'确认保留分支'}。`}</small>}
         </fieldset>
-        <p className="note">创建后进入产品方案设计会话。完成技术设计和计划拆解后，可在计划会话中委托交付。</p>
+        <p className="note">创建后进入产品方案设计。可在需求正文中直接委托自动交付，计划提交后开始开发。</p>
         {error&&<p role="alert" className="amber">{error}</p>}
       </div>
       <div className="row bottom">

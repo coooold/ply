@@ -12,13 +12,13 @@ const supported=windows || process.platform==='darwin'
 const runId='2026-12-12T05-00-00.000Z-0123abcd'
 
 function delivery(t) {
-  const cwd=mkdtempSync(join(tmpdir(),'ply2-release-'))
+  const cwd=mkdtempSync(join(tmpdir(),'ply-release-'))
   t.after(()=>rmSync(cwd,{recursive:true,force:true}))
   const git=(...args)=>execFileSync('git',args,{cwd,stdio:'pipe'})
   git('init','--quiet')
   writeFileSync(join(cwd,'.gitignore'),'.cache/\nartifacts/\n')
   git('add','.')
-  git('-c','user.name=Ply2','-c','user.email=ply2@example.com','-c','commit.gpgsign=false','commit','--quiet','-m','candidate')
+  git('-c','user.name=Ply','-c','user.email=ply@example.com','-c','commit.gpgsign=false','commit','--quiet','-m','candidate')
 
   const run=join(cwd,'.cache','runs',runId)
   const dist=join(run,'dist')
@@ -28,7 +28,7 @@ function delivery(t) {
   for (const file of ['index.html','app.js','app.css','searchWorker.js','mermaid.min.js','THIRD_PARTY.txt']) {
     writeFileSync(join(dist,file),file)
   }
-  const packagePath=join(artifacts,windows?'Ply2.exe':'Ply2.dmg')
+  const packagePath=join(artifacts,windows?'Ply.exe':'Ply.dmg')
   writeFileSync(packagePath,'valid installer')
   const bundle=bundleSnapshot(packagePath)
   const sums=join(artifacts,'SHA256SUMS')

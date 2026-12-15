@@ -36,8 +36,7 @@
 }
 .markdown-editor[data-editor-theme] ::selection{background:var(--md-selection);color:var(--md-selected-text)}
 .markdown-body:focus,
-.file-pane:has(.markdown-mode) .cm-editor.cm-focused,
-.skill-markdown>textarea:focus{outline:none}
+.file-pane:has(.markdown-mode) .cm-editor.cm-focused{outline:none}
 .markdown-body :is(h1,h2,h3,h4,h5,h6){
   margin:1.15em 0 .5em;font-weight:600;line-height:1.45;color:var(--md-heading,#edf0f6)
 }

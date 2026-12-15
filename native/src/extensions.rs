@@ -1,20 +1,14 @@
 use crate::Store;
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use url::Url;
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Extensions {
-    pub skills: Vec<Skill>,
     pub servers: Vec<Server>,
-}
-
-#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Skill {
-    pub name: String,
-    pub content: String,
-    pub enabled: bool,
+    #[serde(default, rename = "skillRepository", skip_serializing_if = "String::is_empty")]
+    pub skill_repository: String,
 }
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -34,35 +28,11 @@ pub struct ExtensionSnapshot {
 
 impl Extensions {
     pub fn validate(&self) -> Result<(), String> {
-        if self.skills.len() > 32 || self.servers.len() > 16 {
-            return Err("最多可配置 32 项 Skill 和 16 个 MCP 服务器".into());
+        if self.servers.len() > 16 {
+            return Err("最多可配置 16 个 MCP 服务器".into());
         }
 
         let mut names = HashSet::new();
-        let mut content_bytes = 0;
-        for skill in &self.skills {
-            let name = skill.name.trim();
-            if name.is_empty() || name.chars().count() > 64 || contains_control(&skill.name) {
-                return Err("Skill 名称须为 1–64 个字符，且不能含换行或控制字符".into());
-            }
-            if !names.insert(name.to_lowercase()) {
-                return Err("Skill 名称不能重复".into());
-            }
-            if skill.content.trim().is_empty()
-                || skill
-                    .content
-                    .chars()
-                    .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
-            {
-                return Err("Skill 内容须有正文，控制字符仅允许换行和制表符".into());
-            }
-            content_bytes += skill.content.len();
-            if content_bytes > 64 * 1024 {
-                return Err("Skill 内容合计不能超过 64 KiB".into());
-            }
-        }
-
-        names.clear();
         for server in &self.servers {
             if server.name.is_empty()
                 || server.name.len() > 48
@@ -125,28 +95,49 @@ fn validate_http_url(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn read_extensions(db: &Connection) -> Result<ExtensionSnapshot, String> {
+    let entry: Option<(i64, String)> = db
+        .query_row(
+            "SELECT revision,data FROM global_extensions WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((revision, data)) = entry else {
+        return Ok(ExtensionSnapshot::default());
+    };
+    let config: Extensions = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+    config.validate()?;
+    Ok(ExtensionSnapshot { revision, config })
+}
+
+fn check_revision(expected: i64, revision: i64) -> Result<(), String> {
+    if expected != revision {
+        return Err("另一窗口已更新 Skill 与 MCP 配置，请重新打开设置后再保存".into());
+    }
+    Ok(())
+}
+
+fn write_extensions(db: &Connection, revision: i64, config: &Extensions) -> Result<i64, String> {
+    let data = serde_json::to_string(config).map_err(|e| e.to_string())?;
+    let next_revision = revision.checked_add(1).ok_or("扩展配置版本号已达上限")?;
+    db.execute(
+        "INSERT INTO global_extensions(id,revision,data) VALUES(1,?1,?2)
+         ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,data=excluded.data",
+        params![next_revision, data],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(next_revision)
+}
+
 impl Store {
     pub fn load_extensions(&self) -> Result<ExtensionSnapshot, String> {
-        let entry: Option<(i64, String)> = self
-            .0
-            .query_row(
-                "SELECT revision,data FROM global_extensions WHERE id=1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        let Some((revision, data)) = entry else {
-            return Ok(ExtensionSnapshot::default());
-        };
-        let config: Extensions = serde_json::from_str(&data).map_err(|e| e.to_string())?;
-        config.validate()?;
-        Ok(ExtensionSnapshot { revision, config })
+        read_extensions(&self.0)
     }
 
     pub fn save_extensions(&mut self, expected: i64, config: &Extensions) -> Result<i64, String> {
         config.validate()?;
-        let data = serde_json::to_string(config).map_err(|e| e.to_string())?;
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -160,17 +151,57 @@ impl Store {
             .optional()
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
-        if expected != revision {
-            return Err("另一窗口已更新 Skill 与 MCP 配置，请重新打开设置后再保存".into());
-        }
-        let next_revision = revision.checked_add(1).ok_or("扩展配置版本号已达上限")?;
-        tx.execute(
-            "INSERT INTO global_extensions(id,revision,data) VALUES(1,?1,?2)
-             ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,data=excluded.data",
-            params![next_revision, data],
-        )
-        .map_err(|e| e.to_string())?;
+        check_revision(expected, revision)?;
+        let next_revision = write_extensions(&tx, revision, config)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(next_revision)
     }
+
+    /// Replace only the repository address, already normalized by the caller.
+    pub fn save_skill_repository(
+        &mut self,
+        expected: i64,
+        address: String,
+    ) -> Result<ExtensionSnapshot, String> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let mut snapshot = read_extensions(&tx)?;
+        check_revision(expected, snapshot.revision)?;
+        if snapshot.config.skill_repository != address {
+            snapshot.config.skill_repository = address;
+            snapshot.revision = write_extensions(&tx, snapshot.revision, &snapshot.config)?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(snapshot)
+    }
+}
+
+#[test]
+fn legacy_manual_skills_are_ignored_without_losing_repository_or_mcp() {
+    let store = Store::open(":memory:").unwrap();
+    let repository = "git@example.com:team/skills.git";
+    let legacy = serde_json::json!({
+        "skills": [{"name": "legacy", "content": "legacy instructions", "enabled": true}],
+        "servers": [{"name": "docs", "enabled": true, "command": "", "args": [], "url": "https://example.com/mcp"}],
+        "skillRepository": repository,
+    });
+    store
+        .0
+        .execute(
+            "INSERT INTO global_extensions(id, revision, data) VALUES(1, 7, ?1)",
+            [legacy.to_string()],
+        )
+        .unwrap();
+
+    let snapshot = store.load_extensions().unwrap();
+    assert_eq!(snapshot.revision, 7);
+    let config = serde_json::to_value(snapshot.config).unwrap();
+    assert_eq!(config["skillRepository"], repository);
+    assert_eq!(config["servers"], legacy["servers"]);
+    assert!(
+        config.get("skills").is_none(),
+        "旧手动 Skill 不应返回给客户端"
+    );
 }

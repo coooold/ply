@@ -46,6 +46,7 @@ pub(super) fn run(
         })?;
     #[cfg(windows)]
     let job = WindowsJob::assign(&child);
+    progress(json!({"type": "phase", "phase": "started"}));
     let mut stdin = child.stdin.take().expect("piped stdin");
     thread::spawn(move || {
         let _ = stdin.write_all(message.as_bytes());
@@ -121,7 +122,9 @@ pub(super) fn run(
             }
         }
     };
-    let success = status.success() && !stream.failed;
+    let success = status.success()
+        && !stream.failed
+        && (!stream.context_full || !stream.latest.trim().is_empty());
     stream.finish_actions(if success { "done" } else { "failed" }, &mut progress);
     if !success {
         return Err(cli_failure(
@@ -129,6 +132,7 @@ pub(super) fn run(
             options,
             &stderr_output.unwrap_or_default(),
             &stream.diagnostics,
+            stream.context_full,
         ));
     }
     let reply = stream.latest.trim();
@@ -194,7 +198,9 @@ struct TurnStream {
     latest: String,
     claude_blocks: BTreeMap<u64, String>,
     actions: HashMap<String, Value>,
+    processing: bool,
     failed: bool,
+    context_full: bool,
     diagnostics: Vec<u8>,
 }
 
@@ -225,6 +231,13 @@ impl TurnStream {
         if !text.trim().is_empty() && self.latest != text {
             self.latest = text.to_owned();
             progress(json!({"type": "text", "text": text}));
+        }
+    }
+
+    fn start_processing(&mut self, progress: &mut impl FnMut(Value)) {
+        if !self.processing {
+            self.processing = true;
+            progress(json!({"type": "phase", "phase": "processing"}));
         }
     }
 
@@ -282,9 +295,16 @@ impl TurnStream {
     fn codex(&mut self, event: &Value, line: &[u8], progress: &mut impl FnMut(Value)) {
         let kind = event["type"].as_str().unwrap_or_default();
         match kind {
+            "turn.started" => self.start_processing(progress),
             "turn.completed" => emit_usage(event, false, progress),
-            "turn.failed" => self.failure(line),
-            "error" => append_diagnostic(&mut self.diagnostics, line),
+            "turn.failed" | "error" => {
+                self.context_full |= context_limit_error(event);
+                if kind == "turn.failed" {
+                    self.failure(line);
+                } else {
+                    append_diagnostic(&mut self.diagnostics, line);
+                }
+            }
             "item.started" | "item.updated" | "item.completed" => {
                 let item = &event["item"];
                 if item["type"] == "agent_message" {
@@ -373,14 +393,28 @@ impl TurnStream {
                 if event["is_error"] == true
                     || matches!(event["subtype"].as_str(), Some(subtype) if subtype.starts_with("error"))
                 {
+                    self.context_full |= context_limit_error(event)
+                        || context_limit_error(&event["result"])
+                        || context_limit_error(&event["errors"]);
                     self.failure(line);
                 } else if let Some(text) = event["result"].as_str() {
                     self.text(text, progress);
                 }
             }
             Some("assistant") => {
+                let blocks = event["message"]["content"].as_array().into_iter().flatten();
+                if main
+                    && !event["error"].is_null()
+                    && (context_limit_error(&event["error"])
+                        || blocks.clone().any(|block| {
+                            block["type"] == "text" && context_limit_error(&block["text"])
+                        }))
+                {
+                    self.context_full = true;
+                    return;
+                }
                 let mut text = Vec::new();
-                for block in event["message"]["content"].as_array().into_iter().flatten() {
+                for block in blocks {
                     match block["type"].as_str() {
                         Some("tool_use") => self.claude_tool(block, progress),
                         Some("text") if main => text.extend(block["text"].as_str()),
@@ -388,6 +422,10 @@ impl TurnStream {
                     }
                 }
                 self.text(&text.join("\n"), progress);
+            }
+            Some("error") if main => {
+                self.context_full |= context_limit_error(event);
+                append_diagnostic(&mut self.diagnostics, line);
             }
             Some("user") => {
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
@@ -410,7 +448,10 @@ impl TurnStream {
 
     fn claude_partial(&mut self, event: &Value, main: bool, progress: &mut impl FnMut(Value)) {
         match event["type"].as_str() {
-            Some("message_start") if main => self.claude_blocks.clear(),
+            Some("message_start") if main => {
+                self.start_processing(progress);
+                self.claude_blocks.clear();
+            }
             Some("content_block_start") if event["content_block"]["type"] == "tool_use" => {
                 self.claude_tool(&event["content_block"], progress);
             }
@@ -459,6 +500,45 @@ impl TurnStream {
             _ => ("调用工具", Some(name)),
         };
         self.action(id, title, detail, "running", progress);
+    }
+}
+
+pub(super) fn context_limit_message(message: &str) -> bool {
+    let message = message.trim();
+    let message = message.strip_prefix("API Error:").unwrap_or(message).trim();
+    let message = message.strip_prefix("400 ").unwrap_or(message).trim();
+    if message.starts_with('{') {
+        return serde_json::from_str::<Value>(message)
+            .is_ok_and(|error| context_limit_error(&error));
+    }
+    let message = message.to_ascii_lowercase();
+    [
+        "prompt is too long",
+        "your input exceeds the context window",
+        "codex ran out of room in the model's context window",
+        "this model's maximum context length is",
+        "context length exceeded",
+        "context window exceeded",
+    ]
+    .into_iter()
+    .any(|prefix| message.starts_with(prefix))
+}
+
+fn context_limit_error(value: &Value) -> bool {
+    match value {
+        Value::String(message) => {
+            context_limit_message(message)
+                || matches!(
+                    message.as_str(),
+                    "context_length_exceeded" | "context_window_exceeded"
+                )
+        }
+        Value::Array(errors) => errors.iter().any(context_limit_error),
+        Value::Object(fields) => ["message", "error", "code", "type"]
+            .into_iter()
+            .filter_map(|key| fields.get(key))
+            .any(context_limit_error),
+        _ => false,
     }
 }
 

@@ -1,18 +1,18 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Ply2",
-  "version": "0.3.0",
-  "identifier": "app.ply2.desktop",
+  "productName": "Ply",
+  "version": "0.3.1",
+  "identifier": "app.ply.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run build",
-    "frontendDist": "../dist"
+    "beforeBuildCommand": "npm run build -- --outdir .cache/tauri-frontend",
+    "frontendDist": "../.cache/tauri-frontend"
   },
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      {"label":"main","title":"Ply2","width":1280,"height":800,"minWidth":980,"minHeight":620,"center":true,"theme":"Dark","dragDropEnabled":false}
+      {"label":"main","title":"Ply","width":1280,"height":800,"minWidth":980,"minHeight":620,"center":true,"theme":"Dark","backgroundColor":"#1b1d21","dragDropEnabled":false}
     ],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'",

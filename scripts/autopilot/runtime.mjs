@@ -16,7 +16,7 @@ export function dependencyKey(cwd,env=process.env) {
 }
 
 export function executionEnv(job) {
-  return {PLY2_VERIFY_CACHE_DIR:join(job.root,'.cache','validation')}
+  return {PLY_VERIFY_CACHE_DIR:join(job.root,'.cache','validation')}
 }
 
 export async function withDependencies(job,cwd,run,prepare=install) {

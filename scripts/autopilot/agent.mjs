@@ -6,6 +6,8 @@ import { stat, mkdir, open, readFile, writeFile } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 
 const defaultModel = 'gpt-6.2-sol'
+export const reviewModel = 'gpt-6.3-astra'
+const codexReviewer = new URL('../../native/src/agent/review.toml',import.meta.url)
 const defaultTimeoutMs = 30 * 60 * 1000
 const windows = process.platform === 'win32'
 
@@ -19,7 +21,7 @@ async function candidateFile(file) {
   }
 }
 
-export async function codexCommand(search=process.env.PATH) {
+export async function codexCommand(search=process.env.PATH, home=process.env.HOME) {
   const directories=absoluteSearchPath(search)
   for (const directory of directories) {
     if(!windows){
@@ -47,6 +49,10 @@ export async function codexCommand(search=process.env.PATH) {
         if(await candidateFile(node))return [node,npmEntry]
       }
     }
+  }
+  if (process.platform === 'darwin' && home && isAbsolute(home)) {
+    const file = join(home, runtime.codexMacosFallbackDir, 'codex')
+    if (await candidateFile(file)) return [file]
   }
   throw new Error('找不到本机 Codex CLI，请检查安装及 PATH。')
 }
@@ -136,6 +142,13 @@ async function run(command, args, { cwd, prompt, stdout, stderr, signal, timeout
   }
 }
 
+function codexTurnOptions(role,model,reviewerPath){
+  if(role!=='review')return ['-m',model,'-c','model_reasoning_effort="medium"']
+  return ['-m',reviewModel,'-c','model_reasoning_effort="high"','--enable','multi_agent_v2',
+    '-c','agents.ply_cr_reviewer.description="独立代码评审：沿真实调用链核对变更、证据和回归"',
+    '-c','agents.ply_cr_reviewer.config_file='+JSON.stringify(reviewerPath)]
+}
+
 export async function ask({ cwd, dir, role, prompt, schema, signal, onAction, model = defaultModel, timeoutMs = defaultTimeoutMs }) {
   signal?.throwIfAborted()
   if (!isAbsolute(dir)) throw new Error('Codex 调用记录需要绝对目录路径。')
@@ -146,8 +159,10 @@ export async function ask({ cwd, dir, role, prompt, schema, signal, onAction, mo
   const schemaPath = join(dir, 'schema.json')
   const replyPath = join(dir, 'reply.json')
   const stderrPath = join(dir, 'stderr.log')
+  const reviewerPath = join(dir, 'ply-cr-reviewer.toml')
   await writeFile(join(dir, 'prompt.md'), prompt, { flag: 'wx' })
   await writeFile(schemaPath, `${JSON.stringify(schema, null, 2)}\n`, { flag: 'wx' })
+  if(role==='review')await writeFile(reviewerPath,await readFile(codexReviewer),{flag:'wx'})
 
   try {
     const [command, ...prefix] = await codexCommand()
@@ -156,7 +171,7 @@ export async function ask({ cwd, dir, role, prompt, schema, signal, onAction, mo
       const stderr = await open(stderrPath, 'wx')
       try {
         await run(command, [
-          ...prefix, 'exec', '-C', cwd, '--sandbox', runtime.codexSandbox, '-m', model, '-c', 'model_reasoning_effort="medium"',
+          ...prefix, 'exec', '-C', cwd, '--sandbox', runtime.codexSandbox, ...codexTurnOptions(role,model,reviewerPath),
           '--output-schema', schemaPath, '--output-last-message', replyPath, '--json', '-',
         ], { cwd, prompt, stdout, stderr, signal, timeoutMs, onAction })
       } finally {

@@ -1,6 +1,12 @@
 import {appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs'
 import {basename, join} from 'node:path'
 
+export function projectChannel(root,id){
+  const current='.ply/auto/'+id
+  const previous='.ply2/auto/'+id
+  return root&&!existsSync(join(root,current))&&existsSync(join(root,previous))?previous:current
+}
+
 const designs=['product','technical','plan']
 function prepare(folder){
   mkdirSync(folder,{recursive:true})
@@ -10,7 +16,7 @@ function prepare(folder){
 
 export function traceTool(job,type,content){
   if(!job.root||!job.state?.id)return
-  const folder=join(job.root,'.ply2','auto',job.state.id)
+  const folder=join(job.root,projectChannel(job.root,job.state.id))
   prepare(folder)
   appendFileSync(join(folder,'chat.jsonl'),JSON.stringify({
     time:new Date().toISOString(),role:'harness',id:job.state.stage??job.state.id,type,content
@@ -21,7 +27,7 @@ export function traceTool(job,type,content){
 // its individual Chat turn. Older checkpoints can populate missing files.
 export function publishDesign(job,name,answer){
   if(!job.root || !designs.includes(name)) return answer
-  const folder=join(job.root,'.ply2','auto',job.state.id)
+  const folder=join(job.root,projectChannel(job.root,job.state.id))
   prepare(folder)
   const file=join(folder,name+'.json')
   writeFileSync(file+'.tmp',JSON.stringify(answer.result,null,2)+'\n')
@@ -32,9 +38,9 @@ export function publishDesign(job,name,answer){
 // Parallel authors and retries each have their own input and reply.
 export function channel(job,cwd,dir,role,body){
   const {root,state}=job
-  if(!root || !state.id) return {body,reply:value=>value}
+  if(!root || !state.id) return {body,reply:(value,finalize)=>finalize?finalize(value):value}
   const id=basename(dir)
-  const project='.ply2/auto/'+state.id
+  const project=projectChannel(root,state.id)
   const folder=join(root,project)
   prepare(folder)
   const local=join(cwd,project)
@@ -53,26 +59,30 @@ export function channel(job,cwd,dir,role,body){
     writeFileSync(join(local,file),readFileSync(join(folder,file)))
     upstream.push(project+'/'+file)
   }
-  for(const name of ['review.md','verification.md']){
+  for(const name of ['review.md','review.html','verification.md']){
     const file=join(folder,name)
     if(!existsSync(file))continue
     writeFileSync(join(local,name),readFileSync(file))
     upstream.push(project+'/'+name)
   }
   const relative=project+'/'+id
+  const reviewOutput=role==='review'?relative+'/review.html':undefined
   const chat=join(folder,'chat.jsonl')
   const record=(type,content)=>appendFileSync(chat,JSON.stringify({time:new Date().toISOString(),id,role,type,content})+'\n')
   const input=join(root,relative,'input.md')
   mkdirSync(join(root,relative),{recursive:true})
-  const checks=['develop','repair'].includes(role)
-    ? ['在本轮工作副本中用 npm run verify -- quick 做类型与关联单测，说明真实执行结果。集成后由 harness 在候选上运行构建、独立用例和交付验证。']:[]
-  writeFileSync(input,['需求原文',state.request,...upstream,...checks,body].join('\n'))
+  const handoff=reviewOutput?[
+    '本轮请直接在当前工作副本中写入完整离线 HTML：'+reviewOutput+'\n'+
+    '最终报告会发布到 '+project+'/review.html，与 technical.json、product.json 同目录；相对链接按最终目录编写。'+
+    '暂需补充源码时先返回 reads，完成本轮审查后再写 HTML。完成后仍提交调度 JSON，HTML 不进入 JSON。',
+  ]:[]
+  writeFileSync(input,['需求原文',state.request,...upstream,...handoff,body].join('\n'))
   mkdirSync(join(cwd,relative),{recursive:true})
   const copy=join(cwd,relative,'input.md')
   writeFileSync(copy,readFileSync(input))
   record('start',relative+'/input.md')
   return {
-    body:'项目交接通道为 '+relative+'/input.md。以下内容由 harness 从该文件读入，包含本轮所需的上游材料。通过当前 Chat 提交约定的 JSON，harness 会写入同目录 reply.json 并交给下一位 Agent。请在当前工作目录实际执行与任务有关的命令，区分实测和推断。\n'+readFileSync(copy,'utf8'),
+    body:'本轮交接资料：'+relative+'/input.md；最终 JSON 回执写入同目录 reply.json。\n'+readFileSync(copy,'utf8'),
     onAction({type,item}){
       if(item.type==='agent_message' && item.phase==='final_answer') return
       const action=item.command??item.text??item.tool??item.changes??item.query??item.type
@@ -84,12 +94,36 @@ export function channel(job,cwd,dir,role,body){
       console.log('Chat · '+role+' · '+status+' · '+detail.slice(0,280))
     },
     error(message){record('error',message)},
-    reply(value){
+    reply(value,finalize){
+      let html
+      if(reviewOutput&&!value.reads?.length){
+        const draft=join(cwd,reviewOutput)
+        try{
+          html=readFileSync(draft)
+          if(!/<html\b[^>]*>[\s\S]+<\/html>\s*$/i.test(html.toString('utf8')))throw Error('审查 Agent 写入的 HTML 报告不完整')
+          writeFileSync(join(root,reviewOutput),html)
+        }catch(error){
+          const reason=error.code==='ENOENT'&&error.path===draft?'本轮未找到审查 Agent 写入的 HTML 文件':error.message
+          record('report.missing',{path:reviewOutput,reason})
+          throw Error('未更新 '+reviewOutput+' · '+reason)
+        }
+        // The scheduler tracks references to this round, not duplicate evidence from the model.
+        const link=item=>({...item,evidence:reviewOutput})
+        value={...value,criteria:value.criteria.map(link),issues:value.issues?.map(link)}
+      }
       const file=join(root,relative,'reply.json')
-      writeFileSync(file,JSON.stringify(value,null,2)+'\n')
+      writeFileSync(file,JSON.stringify(finalize?finalize(value):value,null,2)+'\n')
       const result=JSON.parse(readFileSync(file,'utf8'))
       record('reply',{file:relative+'/reply.json',summary:result.summary,verdict:result.verdict})
       console.log('Chat · '+role+' · '+(result.verdict??'回复')+' · '+relative+'/reply.json')
+      if(html){
+        const target=join(folder,'review.html')
+        writeFileSync(target+'.tmp',html)
+        renameSync(target+'.tmp',target)
+        const path=project+'/review.html'
+        record('report',{path})
+        console.log('Chat · '+role+' · 已保存 '+path)
+      }
       return result
     }
   }

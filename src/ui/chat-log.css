@@ -53,8 +53,12 @@
 .chat-status-live {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
+  flex-wrap: wrap;
 }
+
+.chat-status-live [role="status"] { min-width: 0; overflow-wrap: anywhere }
+.chat-elapsed { white-space: nowrap; font-variant-numeric: tabular-nums }
 
 .chat-status-live::before {
   content: '';

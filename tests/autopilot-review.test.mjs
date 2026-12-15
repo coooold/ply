@@ -8,7 +8,7 @@ import {completeReview,reviewContext,writeReview} from '../scripts/autopilot/rev
 import {developWave} from '../scripts/autopilot/team.mjs'
 
 test('a review issue needs new evidence to close and two stalled rounds lead to root-cause analysis',t=>{
-  const root=mkdtempSync(join(tmpdir(),'ply2 review '))
+  const root=mkdtempSync(join(tmpdir(),'ply review '))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const state={id:'0123456789',rounds:[]}
   const plan={criteria:['恢复原任务'],risks:[{severity:'high',risk:'任务草稿丢失',

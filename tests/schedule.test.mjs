@@ -45,3 +45,20 @@ test('升级标记已完成的旧人工 Git 验收，保留进度、下游任务
   advance(r,t)
   assert.throws(()=>advance(r,t,'按两份输入核对行数'),/项目测试/)
 })
+
+test('升级旧需求时仅清理已被后续成功澄清取代的失败断点',()=>{
+  const w=seed(),r=request('接口迁移','api')
+  w.requests.push(r)
+  const session=r.flow.sessions.product={agent:'Codex',draft:'待补充',messages:[
+    {from:'我',text:'迁移接口',trace:{outcome:'failed'}}],
+    hold:'失败',interrupted:{index:0,turn:{text:'迁移接口'}}}
+  upgrade(w)
+  assert.equal(session.hold,'失败')
+  session.messages.push({from:'我',text:'沿用现有消费组',trace:{outcome:'done'}},{from:'Codex',text:'已确认'})
+  upgrade(w)
+  assert.equal(session.interrupted,undefined)
+  assert.equal(session.hold,undefined)
+  assert.equal(session.messages[1].text,'沿用现有消费组')
+  assert.equal(session.draft,'待补充')
+  assert.ok(!session.queue?.length)
+})

@@ -16,7 +16,7 @@ test('方案修订保留验证历史并同步快照，重试不增版本，旧�
   r.primaryRoot='C:/web'
   const t=r.tasks[0],source=t.files[0]
   const legacy={name:'需求文档',path:source.path,source:{...source}}
-  const path='.ply2/requirements/'+r.id+'/product.md'
+  const path='.ply/requirements/'+r.id+'/product.md'
   const current={name:'web',root:r.primaryRoot,path,source:{...source,path}}
   r.documents=[legacy,current]
   writePlan(r,{document:'product',markdown:product})
@@ -54,6 +54,9 @@ test('跨项目开发任务保留交接和前向依赖，重试稳定且无效�
     {name:'实现导出页面',project:'web',deps:[4,2,4],description,acceptanceCriteria},
     {name:'增加导出接口',project:'billing',deps:[2]}
   ]}
+  const automatic={...structuredClone(r),autoDeliver:true}
+  createTasks(automatic,args)
+  assert.deepEqual(automatic.tasks.slice(2).map(t=>t.deps),[[4],[]])
   const result=createTasks(r,args)
   assert.equal(result,'T3 实现导出页面\nT4 增加导出接口')
   assert.deepEqual(r.tasks.slice(2).map(t=>[t.id,t.project,t.deps,t.kind]),[[3,'web',[4,2],'开发'],[4,'billing',[2],'开发']])

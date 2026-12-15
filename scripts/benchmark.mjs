@@ -46,7 +46,7 @@ async function linkDependencies(folder) {
 
 async function deleteTemporary(folder, parent) {
   const target = await realpath(folder)
-  if (dirname(target) !== await realpath(parent) || !basename(target).startsWith('ply2-bench-')) {
+  if (dirname(target) !== await realpath(parent) || !basename(target).startsWith('ply-bench-')) {
     throw Error('临时评测目录路径无效 · ' + target)
   }
   await rm(target, {recursive: true, force: true})
@@ -84,7 +84,7 @@ async function verify(folder, task) {
 }
 
 function reportFile(id) {
-  if (!/^ply2-bench-E0[1-7]-[\w-]+$/u.test(id ?? '')) throw Error('请使用 prepare 返回的尝试编号。')
+  if (!/^ply-bench-E0[1-7]-[\w-]+$/u.test(id ?? '')) throw Error('请使用 prepare 返回的尝试编号。')
   return join(reports, id + '.json')
 }
 
@@ -125,7 +125,7 @@ async function prepare(id, {model, from}) {
   const task = taskById(id)
   const previous = from ? await load(from) : undefined
   if (previous && previous.task !== id) throw Error('恢复基线时必须选择原评测任务。')
-  const directory = await mkdtemp(join(tmpdir(), 'ply2-bench-' + id + '-'))
+  const directory = await mkdtemp(join(tmpdir(), 'ply-bench-' + id + '-'))
   const baseline = join(directory, 'initial')
   const workspace = join(directory, 'workspace')
   try {
@@ -142,7 +142,7 @@ async function prepare(id, {model, from}) {
     await git('init','-q','-b','main','--template=')
     await git('config','core.autocrlf','false')
     await git('add','--',...checkout,'TASK.md')
-    await git('-c','user.name=Ply2 benchmark','-c','user.email=benchmark@example.invalid',
+    await git('-c','user.name=Ply benchmark','-c','user.email=benchmark@example.invalid',
       'commit','--no-gpg-sign','-qm','Coding benchmark starting point')
     const record = {
       id: basename(directory), task: id, model: model?.trim() || null, startedAt: stamp(),
@@ -161,7 +161,7 @@ async function prepare(id, {model, from}) {
 async function accept(id) {
   return update(id, async record => {
     const task = taskById(record.task)
-    const folder = await mkdtemp(join(tmpdir(), 'ply2-bench-evaluate-'))
+    const folder = await mkdtemp(join(tmpdir(), 'ply-bench-evaluate-'))
     try {
       await copyEntries(record.initial, folder, harness)
       await copyEntries(record.workspace, folder, application)
@@ -277,7 +277,7 @@ async function summary(json) {
 async function selfCheck(id) {
   const selected = id === 'all' || id === undefined ? Object.keys(tasks) : [id]
   for (const key of selected) taskById(key)
-  const folder = await mkdtemp(join(tmpdir(), 'ply2-bench-self-check-'))
+  const folder = await mkdtemp(join(tmpdir(), 'ply-bench-self-check-'))
   try {
     await copyEntries(root, folder, [...application, ...harness])
     await linkDependencies(folder)

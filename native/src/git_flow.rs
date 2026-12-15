@@ -195,7 +195,7 @@ fn default_branch(root: &Path) -> Result<String, String> {
     let mut branches = branches
         .lines()
         .filter_map(|branch| branch.strip_prefix("refs/heads/"))
-        .filter(|branch| !branch.starts_with("ply2/"));
+        .filter(|branch| !branch.starts_with("ply/") && !branch.starts_with("ply2/"));
     match (branches.next(), branches.next()) {
         (Some(branch), None) => Ok(branch.into()),
         (None, None) if commit_head(root, "HEAD")?.is_none() => symbolic_ref(root, "HEAD")?
@@ -343,7 +343,7 @@ fn feature_branch(requirement_id: &str) -> Result<String, String> {
     if !valid_id(requirement_id) {
         return Err("需求标识无效".into());
     }
-    Ok(format!("ply2/{requirement_id}"))
+    Ok(format!("ply/{requirement_id}"))
 }
 
 fn missing_path(path: &Path) -> Result<(), String> {
@@ -697,12 +697,13 @@ fn verify_workspace(
         return Err("需求工作区存在重复的 Git 仓库".into());
     }
     let default = default_branch(root)?;
-    let expected = if workspace.mode == Mode::Default {
-        &default
+    let branch_matches = if workspace.mode == Mode::Default {
+        workspace.branch == default
     } else {
-        feature
+        workspace.branch == feature
+            || workspace.branch.strip_prefix("ply2/") == Some(requirement_id)
     };
-    if workspace.default_branch != default || workspace.branch != expected {
+    if workspace.default_branch != default || !branch_matches {
         return Err(format!(
             "{}：保存的需求分支或默认分支已变化",
             root.display()
@@ -1041,8 +1042,8 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let root = canonical(&root).unwrap();
         git(&root, ["init", "-b", "main"]).unwrap();
-        git(&root, ["config", "user.name", "Ply2 test"]).unwrap();
-        git(&root, ["config", "user.email", "ply2@example.invalid"]).unwrap();
+        git(&root, ["config", "user.name", "Ply test"]).unwrap();
+        git(&root, ["config", "user.email", "ply@example.invalid"]).unwrap();
         git(&root, ["config", "commit.gpgsign", "false"]).unwrap();
         commit(&root, "base.txt", "base");
         ProjectInput {
@@ -1063,7 +1064,7 @@ mod tests {
         use crate::{repository::Projects, Store};
         let dir = tempfile::tempdir().unwrap();
         let projects = [repo(dir.path(), "one"), repo(dir.path(), "two")];
-        let home = dir.path().join("Ply2 工作区");
+        let home = dir.path().join("Ply 工作区");
         let db_path = dir.path().join("old.sqlite3");
         let db = Store::open(&db_path).unwrap();
         let mut catalog = Projects::default();
@@ -1084,7 +1085,7 @@ mod tests {
             .register_worktrees(&prepared, |records| db.remember_worktrees(records))
             .unwrap();
         drop(catalog);
-        let migrated = home.join("ply2.sqlite3");
+        let migrated = home.join("ply.sqlite3");
         Store::copy_database(&db_path, &migrated).unwrap();
         let records = Store::open(&migrated)
             .unwrap()
@@ -1139,8 +1140,12 @@ mod tests {
     fn automatic_branch_merge_waits_for_resolved_and_committed_conflicts() {
         let dir = tempfile::tempdir().unwrap();
         let projects = [repo(dir.path(), "one"), repo(dir.path(), "two")];
-        let prepared = prepare(dir.path(), "req-1", Mode::Branch, &projects).unwrap();
+        let mut prepared = prepare(dir.path(), "req-1", Mode::Branch, &projects).unwrap();
         let [first, second] = projects.each_ref().map(|project| &project.root);
+        assert_eq!(prepared.workspaces[0].branch, "ply/req-1");
+        // A repository upgraded from the previous release keeps its saved branch.
+        git(second, ["branch", "-m", "ply2/req-1"]).unwrap();
+        prepared.workspaces[1].branch = "ply2/req-1".into();
         let conflicting_file = "合并 冲突.txt";
         commit(first, "feature.txt", "first project feature");
         commit(second, conflicting_file, "feature version");
@@ -1193,11 +1198,8 @@ mod tests {
             git(second, ["show", &format!("main:{conflicting_file}")]).unwrap(),
             "combined version"
         );
-        for root in [first, second] {
-            assert_eq!(
-                checkout(root).unwrap().branch.as_deref(),
-                Some("ply2/req-1")
-            );
+        for (root, expected) in [(first, "ply/req-1"), (second, "ply2/req-1")] {
+            assert_eq!(checkout(root).unwrap().branch.as_deref(), Some(expected));
         }
     }
 }

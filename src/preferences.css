@@ -30,6 +30,10 @@ button:disabled{opacity:.58}
 .prefPage{padding:17px 24px 14px;overflow:auto}
 .prefPage h2{font-size:16px}
 .prefPage h4{margin:16px 0 3px;color:var(--blue);font-weight:500;font-size:12px}
+.projectMemoryProject>span{min-width:0}
+.projectMemoryProject small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.projectMemoryProject select{flex:none}
+.projectMemoryText{resize:vertical}
 .agentToolGroup h3{margin:16px 0 4px;color:var(--blue);font-weight:500;font-size:12px}
 .agentToolList{margin:0;padding-inline-start:20px;line-height:1.75;overflow-wrap:anywhere}
 .prefField{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:8px 0;border-bottom:1px solid #30333b}

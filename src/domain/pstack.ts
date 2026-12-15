@@ -1,11 +1,12 @@
 import {planDocument} from './planFiles.ts'
 import type {Task} from './workflow.ts'
 
-export type PstackStage='initial'|'product'|'technical'|'plan'|'develop'|'review'|'test'|'accept'|'archive'
+export type PstackStage='initial'|'product'|'technical'|'plan'|'develop'|'review'|'meeting'|'test'|'accept'|'archive'
 
 export function nodeStage(id:string):PstackStage|undefined{
   switch(id){
-    case 'product':case 'technical':case 'plan':case 'review':case 'archive':return id
+    case 'product':case 'technical':case 'plan':case 'archive':return id
+    case 'review':return 'meeting'
   }
 }
 

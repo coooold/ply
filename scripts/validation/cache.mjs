@@ -1,6 +1,6 @@
 import {execFileSync} from 'node:child_process'
 import {createHash,randomUUID} from 'node:crypto'
-import {copyFileSync,cpSync,existsSync,mkdirSync,readFileSync,readdirSync,readlinkSync,renameSync,rmSync,writeFileSync} from 'node:fs'
+import {copyFileSync,cpSync,existsSync,mkdirSync,readFileSync,readdirSync,readlinkSync,realpathSync,renameSync,rmSync,statSync,utimesSync,writeFileSync} from 'node:fs'
 import {basename,delimiter,dirname,join,resolve} from 'node:path'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {frontendSnapshot} from './source.mjs'
@@ -10,7 +10,7 @@ const hashFile=path=>createHash('sha256').update(readFileSync(path)).digest('hex
 const version=(program,args)=>execFileSync(program,args,{encoding:'utf8',windowsHide:true,timeout:10000}).trim()
 
 export function verificationRoot() {
-  return resolve(process.env.PLY2_VERIFY_CACHE_DIR || '.cache/validation')
+  return resolve(process.env.PLY_VERIFY_CACHE_DIR || '.cache/validation')
 }
 
 function environmentKey(key,value) {
@@ -64,6 +64,27 @@ export function rustTargets(root) {
     process.platform,process.arch,version('cargo',['--version','--verbose']),version('rustc',['--version','--verbose']),configEnv
   ])
   return join(root,'cargo',toolchain.slice(0,16))
+}
+
+// Keep shared dependency artifacts, but Cargo's local crate fingerprints may
+// overlap across snapshots with older mtimes. Call under the target's lock.
+export async function withRustCheckout(target,run,{cwd=process.cwd(),refresh=false}={}) {
+  const checkout=realpathSync.native(cwd)
+  const {dev,ino,birthtimeNs}=statSync(checkout,{bigint:true})
+  const owner=digest([checkout,String(dev),String(ino),String(birthtimeNs)])
+  const stamp=join(target,'.ply-checkout-v1')
+  let previous
+  try {previous=readFileSync(stamp,'utf8')}
+  catch (error) {if (error.code!=='ENOENT') throw error}
+  const clean=existsSync(target)&&(refresh||previous!==owner)
+  // A failed or interrupted switch must not leave the old checkout authorized.
+  if (clean) rmSync(stamp,{force:true})
+  const passed=await run(clean)
+  if (passed && (clean||previous!==owner)) {
+    mkdirSync(target,{recursive:true})
+    writeFileSync(stamp,owner)
+  }
+  return passed
 }
 
 function processRunning(pid) {
@@ -126,9 +147,11 @@ export function resultCache(root,assertRunning) {
       } catch {return false}
       copyFileSync(join(entry,'output.log'),log)
       if (artifact) cpSync(join(entry,'dist'),artifact,{recursive:true})
+      const now=new Date()
+      utimesSync(entry,now,now)
       return true
     }
-    if (restore()) return {code:0,signal:null,cache:{key,hit:true}}
+    // Cache eviction and restoration share this lock, including cache hits.
     return withLock(entry+'.lock',assertRunning,async()=>{
       if (restore()) return {code:0,signal:null,cache:{key,hit:true}}
       const result=await run()

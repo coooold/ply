@@ -20,12 +20,15 @@ struct Scripts {
     test: Option<String>,
 }
 
+const GO_TEST_ARGS: &[&str] = &["test", "-json", "-count=1"];
+
 enum Suite {
     Package {
         manager: &'static str,
         node_harness: bool,
     },
     Cargo,
+    Go(Vec<String>),
 }
 
 impl Suite {
@@ -33,6 +36,7 @@ impl Suite {
         match self {
             Self::Package { manager, .. } => format!("{manager} run test"),
             Self::Cargo => "cargo test --workspace".into(),
+            Self::Go(paths) => format!("go {} {}", GO_TEST_ARGS.join(" "), paths.join(" ")),
         }
     }
 
@@ -53,20 +57,47 @@ impl Suite {
                 command.args(["test", "--workspace", "--color", "never"]);
                 command
             }
+            Self::Go(paths) => {
+                let mut command = Command::new("go");
+                command.args(GO_TEST_ARGS).args(paths);
+                command
+            }
         }
     }
 
-    fn reports_no_passing_cases(&self, stdout: &str) -> bool {
+    fn case_detector(&self) -> Option<runner::CaseDetector> {
         match self {
-            Self::Cargo => !runner::cargo_has_passing_cases(stdout),
+            Self::Go(_) => Some(go_case_passed),
+            _ => None,
+        }
+    }
+
+    fn reports_no_passing_cases(&self, execution: &runner::Execution) -> bool {
+        match self {
+            Self::Cargo => !runner::cargo_has_passing_cases(&execution.stdout),
+            Self::Go(_) => !execution.case_passed,
             Self::Package {
                 node_harness: true, ..
-            } => stdout
+            } => execution
+                .stdout
                 .lines()
                 .any(|line| matches!(line.trim(), "# pass 0" | "ℹ pass 0")),
             Self::Package { .. } => false,
         }
     }
+}
+
+fn go_case_passed(line: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Event {
+        action: String,
+        test: Option<String>,
+    }
+
+    serde_json::from_slice::<Event>(line).is_ok_and(|event| {
+        event.action == "pass" && event.test.is_some_and(|test| !test.is_empty())
+    })
 }
 
 fn package_suite(root: &Path) -> Result<Option<Suite>, Diagnostic> {
@@ -129,6 +160,10 @@ fn package_suite(root: &Path) -> Result<Option<Suite>, Diagnostic> {
 }
 
 pub fn run(roots: &[PathBuf]) -> Report {
+    run_scoped(roots, None)
+}
+
+pub fn run_scoped(roots: &[PathBuf], go_tests: Option<&[Vec<String>]>) -> Report {
     let mut seen = HashSet::new();
     let mut runners = Vec::new();
     let mut results = Vec::new();
@@ -152,6 +187,29 @@ pub fn run(roots: &[PathBuf]) -> Report {
         if root.join("Cargo.toml").is_file() {
             suites.push(Suite::Cargo);
         }
+        if root.join("go.mod").is_file() {
+            match go_tests {
+                None => suites.push(Suite::Go(vec!["./...".into()])),
+                Some(groups)
+                    if !groups.is_empty()
+                        && groups.iter().all(|group| {
+                            !group.is_empty()
+                                && group.iter().all(|path| {
+                                    path.starts_with("./")
+                                        && !Path::new(path)
+                                            .components()
+                                            .any(|part| part == std::path::Component::ParentDir)
+                                })
+                        }) =>
+                {
+                    suites.extend(groups.iter().cloned().map(Suite::Go))
+                }
+                Some(_) => {
+                    failed = true;
+                    results.push("Go 测试范围必须为以 ./ 开头的项目内相对路径。".into());
+                }
+            }
+        }
         if suites.is_empty() {
             incomplete = true;
             diagnostics.push(Diagnostic::MissingSuite {
@@ -164,9 +222,9 @@ pub fn run(roots: &[PathBuf]) -> Report {
             if !runners.contains(&label) {
                 runners.push(label);
             }
-            match runner::execute(root, &mut suite.command()) {
+            match runner::execute(root, &mut suite.command(), suite.case_detector()) {
                 Ok(execution) => {
-                    let no_passing_cases = suite.reports_no_passing_cases(&execution.stdout);
+                    let no_passing_cases = suite.reports_no_passing_cases(&execution);
                     if !execution.status.success() {
                         failed = true;
                     } else if no_passing_cases {
@@ -194,6 +252,18 @@ pub fn run(roots: &[PathBuf]) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn go_requires_a_passing_test_not_a_package_or_a_skipped_case() {
+        for line in [
+            r#"{"Action":"pass","Package":"orders"}"#,
+            r#"{"Action":"skip","Test":"TestOrder"}"#,
+            r#"{"Action":"output","Output":"PASS"}"#,
+        ] {
+            assert!(!go_case_passed(line.as_bytes()), "{line}");
+        }
+        assert!(go_case_passed(br#"{"Action":"pass","Test":"TestOrder"}"#));
+    }
 
     fn node_repository() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();

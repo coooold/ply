@@ -1,3 +1,4 @@
+import {projectChannel} from './channel.mjs'
 import {existsSync,mkdirSync,renameSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 
@@ -158,12 +159,12 @@ const labels={open:'待修复',resolved:'已解决','out-of-scope':'范围争议
 export function writeReview(job,plan,n) {
   const {state,root}=job
   const {issues,history,noProgress,failedRounds}=tracking(state.rounds.slice(0,n))
-  const result={path:'.ply2/auto/'+state.id+'/review.md',noProgress,failedRounds,
+  const result={path:projectChannel(root,state.id)+'/review.md',noProgress,failedRounds,
     open:issues.filter(issue=>issue.status==='open').map(({history,...issue})=>issue),
     scopeDisputes:issues.filter(issue=>issue.status==='out-of-scope').map(({history,...issue})=>issue),
     rootCause:history.at(-1)?.rootCause}
   if(!root||!state.id)return result
-  const folder=join(root,'.ply2','auto',state.id)
+  const folder=join(root,projectChannel(root,state.id))
   mkdirSync(folder,{recursive:true})
   const ignore=join(folder,'.gitignore')
   if(!existsSync(ignore))writeFileSync(ignore,'*\n')

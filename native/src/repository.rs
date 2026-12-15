@@ -20,7 +20,7 @@ const MAX_TEXT: usize = 256 * 1024;
 const MAX_HANDOFF: usize = 8 * 1024 * 1024;
 
 fn text_limit(path: &str) -> usize {
-    if path.ends_with("/handoff.json") && validate_plan_path(path).is_ok() {
+    if path.ends_with("/handoff.json") && validate_plan_path(path, false).is_ok() {
         MAX_HANDOFF
     } else {
         MAX_TEXT
@@ -443,6 +443,15 @@ impl Projects {
         branch: Option<&str>,
     ) -> Result<(), String> {
         self.project(root)?.create_entry(path, directory, branch)
+    }
+
+    // A task scoped to another repository still delivers its report beside
+    // the technical document, without adding the entire primary repository.
+    pub(crate) fn review_directory(&self, root: &str, path: &str) -> Result<PathBuf, String> {
+        validate_plan_path(path, true)?;
+        let project = self.project(root)?;
+        project.resolve_parent(path, false).map_err(io_error)?;
+        Ok(project.root.join(path).parent().unwrap().to_owned())
     }
 
     pub fn read_plan(&self, root: &str, path: &str) -> Result<Option<Source>, String> {
@@ -1024,7 +1033,15 @@ impl Project {
     }
 
     fn read_plan(&self, path: &str) -> Result<Option<Source>, String> {
-        validate_plan_path(path)?;
+        validate_plan_path(path, true)?;
+        let current = self.read_plan_at(path)?;
+        match (current, path.strip_prefix(".ply/")) {
+            (None, Some(relative)) => self.read_plan_at(&format!(".ply2/{relative}")),
+            (current, _) => Ok(current),
+        }
+    }
+
+    fn read_plan_at(&self, path: &str) -> Result<Option<Source>, String> {
         let entry = self.resolve_parent(path, false).and_then(|(parent, name)| {
             parent.symlink_metadata(name)?;
             Ok((parent, name))
@@ -1158,7 +1175,7 @@ impl Project {
         expected: Option<&FileSnapshot>,
         branch: Option<&str>,
     ) -> Result<Source, String> {
-        validate_plan_path(path)?;
+        validate_plan_path(path, false)?;
         validate_limited_text(text.as_bytes(), text_limit(path))?;
         self.check_git_worktree()?;
         let branch = match branch {
@@ -1172,6 +1189,20 @@ impl Project {
         if expected.is_some_and(|file| file.head != head) {
             return Err(HEAD_CHANGED.into());
         }
+        // Copy forward a legacy file only if it still matches the text that was read.
+        let expected = match expected {
+            Some(previous) if path.starts_with(".ply/") && self.read_plan_at(path)?.is_none() => {
+                let legacy = self.read_plan(path)?.ok_or(FILE_CHANGED)?;
+                if !legacy.path.starts_with(".ply2/")
+                    || legacy.text != previous.text
+                    || legacy.head != head
+                {
+                    return Err(FILE_CHANGED.into());
+                }
+                None
+            }
+            expected => expected,
+        };
         let (parent, name) = self
             .resolve_parent(path, expected.is_none())
             .map_err(|error| {
@@ -1426,15 +1457,16 @@ pub(crate) fn safe_component(part: &str) -> bool {
         || cfg!(windows) && part.ends_with(['.', ' ']))
 }
 
-fn validate_plan_path(path: &str) -> Result<(), String> {
+fn validate_plan_path(path: &str, include_review_report: bool) -> Result<(), String> {
     let mut parts = path.split('/');
-    if parts.next() == Some(".ply2")
+    if matches!(parts.next(), Some(".ply" | ".ply2"))
         && parts.next() == Some("requirements")
         && parts.next().is_some_and(safe_component)
-        && matches!(
-            parts.next(),
-            Some("product.md" | "technical.md" | "handoff.json")
-        )
+        && match parts.next() {
+            Some("product.md" | "technical.md" | "handoff.json") => true,
+            Some("review.html") => include_review_report,
+            _ => false,
+        }
         && parts.next().is_none()
     {
         Ok(())
@@ -1614,7 +1646,7 @@ mod tests {
     fn repo() -> TempDir {
         let directory = tempdir().unwrap();
         run_git(directory.path(), &["init", "-b", "main"]);
-        run_git(directory.path(), &["config", "user.name", "Ply2 test"]);
+        run_git(directory.path(), &["config", "user.name", "Ply test"]);
         run_git(
             directory.path(),
             &["config", "user.email", "test@example.invalid"],
@@ -1627,10 +1659,10 @@ mod tests {
     #[test]
     fn creates_and_updates_nested_plan_files_with_branch_and_snapshot_checks() {
         let directory = repo();
-        let path = ".ply2/requirements/requirement-1/product.md";
-        let other = ".ply2/requirements/requirement-2/product.md";
+        let path = ".ply/requirements/requirement-1/product.md";
+        let other = ".ply/requirements/requirement-2/product.md";
         let file = directory.path().join(path);
-        fs::write(directory.path().join(".gitignore"), ".ply2/\n").unwrap();
+        fs::write(directory.path().join(".gitignore"), ".ply/\n").unwrap();
         let mut projects = Projects::default();
         let listing = projects.preview(directory.path()).unwrap();
         let root = &listing.root;
@@ -1638,13 +1670,13 @@ mod tests {
 
         assert!(projects.read_plan(root, ".gitignore").is_err());
         assert!(projects
-            .write_plan(root, ".ply2/unrelated.md", "方案", None, None)
+            .write_plan(root, ".ply/unrelated.md", "方案", None, None)
             .is_err());
         assert!(projects.read_plan(root, path).unwrap().is_none());
         assert!(projects
             .write_plan(root, path, "方案", None, Some("other"))
             .is_err());
-        assert!(!directory.path().join(".ply2").exists());
+        assert!(!directory.path().join(".ply").exists());
         let plan = projects
             .write_plan(root, path, "方案", None, Some("main"))
             .unwrap();
@@ -1657,7 +1689,44 @@ mod tests {
         );
         assert!(projects.read(root, path).is_err());
 
-        let handoff = ".ply2/requirements/requirement-1/handoff.json";
+        let legacy = ".ply2/requirements/requirement-1/technical.md";
+        let renamed = ".ply/requirements/requirement-1/technical.md";
+        projects
+            .write_plan(root, legacy, "原方案", None, Some("main"))
+            .unwrap();
+        let old = projects.read_plan(root, renamed).unwrap().unwrap();
+        assert_eq!(old.path, legacy);
+        let expected = FileSnapshot {
+            text: old.text,
+            head: old.head,
+        };
+        projects
+            .write_plan(root, renamed, "更新方案", Some(&expected), Some("main"))
+            .unwrap();
+        let current = projects.read_plan(root, renamed).unwrap().unwrap();
+        assert_eq!(
+            (current.path.as_str(), current.text.as_str()),
+            (renamed, "更新方案")
+        );
+        assert_eq!(
+            fs::read_to_string(directory.path().join(legacy)).unwrap(),
+            "原方案"
+        );
+
+        let review_path = ".ply/requirements/requirement-1/review.html";
+        assert_eq!(
+            projects.review_directory(root, review_path).unwrap(),
+            Path::new(root).join(".ply/requirements/requirement-1")
+        );
+        assert!(projects.review_directory(root, "../review.html").is_err());
+        let report = "<!doctype html><h1>评审报告</h1>";
+        fs::write(directory.path().join(review_path), report).unwrap();
+        assert_eq!(
+            projects.read_plan(root, review_path).unwrap().unwrap().text,
+            report
+        );
+
+        let handoff = ".ply/requirements/requirement-1/handoff.json";
         let state = r#"{"schema":1,"workflow":{"current":"plan"}}"#;
         projects
             .write_plan(root, handoff, state, None, Some("main"))

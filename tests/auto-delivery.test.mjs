@@ -71,7 +71,8 @@ test('归档后录入新的任务改动，旧归档和评审失效',()=>{
   const last=newTask(r,'格式','api',[t.id],[])
   Object.assign(last,{phase:'已验收',review:1,test:1,accepted:1,run:{...t.run,at:'2099-01-01T00:00:00Z'},
     changes:[{...t.changes[0],before:'1',after:'2'}]})
-  prepareDeliveryNode(r,'review')
+  assert.equal(prepareDeliveryNode(r,'review').text,'请完成整体 CR。')
+  r.reviewReport={html:'<!doctype html><h1>评审报告</h1>'}
   nodeCapability(r,'review').execute([advance])
   prepareDeliveryNode(r,'archive')
   nodeCapability(r,'archive').execute([advance])
@@ -80,6 +81,7 @@ test('归档后录入新的任务改动，旧归档和评审失效',()=>{
   assert.equal(r.flow.current,'review')
   assert.equal(r.flow.results.archive,undefined)
   assert.equal(r.flow.results.review,undefined)
+  assert.equal(r.reviewReport,undefined)
   assert.equal(nextDeliveryNode(r),undefined)
   assert.ok(done(t))
   Object.assign(last,{phase:'已验收',review:last.rev,test:last.rev,accepted:last.rev})

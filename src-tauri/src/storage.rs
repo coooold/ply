@@ -8,12 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tempfile::{Builder, NamedTempFile};
 
-const DATABASE: &str = "ply2.sqlite3";
-const SIDECARS: [&str; 3] = [
-    "ply2.sqlite3-wal",
-    "ply2.sqlite3-shm",
-    "ply2.sqlite3-journal",
-];
+const DATABASE: &str = "ply.sqlite3";
+const LEGACY_DATABASE: &str = "ply2.sqlite3";
+const SIDECAR_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 const LOCATOR: &str = "storage-root.json";
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -46,10 +43,18 @@ pub struct Storage {
 
 impl Storage {
     pub fn open(home: &Path, legacy: &Path) -> Result<Self, String> {
-        Self::open_with_default(legacy, &home.join("ply2"))
+        Self::open_inner(legacy, &home.join("ply"), Some(&home.join("ply2")))
     }
 
     pub fn open_with_default(legacy: &Path, default_root: &Path) -> Result<Self, String> {
+        Self::open_inner(legacy, default_root, None)
+    }
+
+    fn open_inner(
+        legacy: &Path,
+        default_root: &Path,
+        old_default: Option<&Path>,
+    ) -> Result<Self, String> {
         let legacy = ensure_directory(legacy)?;
         let lock_path = legacy.join("storage.lock");
         let lock = OpenOptions::new()
@@ -60,7 +65,7 @@ impl Storage {
             .open(&lock_path)
             .map_err(|error| path_error(&lock_path, error))?;
         lock.try_lock()
-            .map_err(|error| format!("无法锁定 Ply2 存储配置，请关闭其他 Ply2 进程。{error}"))?;
+            .map_err(|error| format!("无法锁定 Ply 存储配置，请关闭其他 Ply 进程。{error}"))?;
 
         let locator = legacy.join(LOCATOR);
         let mut config = match fs::read(&locator) {
@@ -69,7 +74,7 @@ impl Storage {
                     serde_json::from_slice(&bytes).map_err(|error| path_error(&locator, error))?;
                 if !has_database(&config.active)? {
                     return Err(format!(
-                        "找不到当前 Ply2 数据库：{}",
+                        "找不到当前 Ply 数据库：{}",
                         config.active.display()
                     ));
                 }
@@ -77,10 +82,21 @@ impl Storage {
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let target = ensure_directory(default_root);
-                let has_legacy = target.as_ref().ok() != Some(&legacy) && has_database(&legacy)?;
+                let prior = if target.as_ref().ok() != Some(&legacy) && has_database(&legacy)? {
+                    Some(legacy)
+                } else if !has_database(default_root)? && !has_sidecars(default_root)? {
+                    match old_default {
+                        Some(old) if has_database(old)? => {
+                            Some(dunce::canonicalize(old).map_err(|error| path_error(old, error))?)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
                 let (target, create_default) = match target {
                     Ok(target) => (target, false),
-                    Err(_) if has_legacy => (default_root.to_owned(), true),
+                    Err(_) if prior.is_some() => (default_root.to_owned(), true),
                     Err(error) => return Err(error),
                 };
                 let mut config = Config {
@@ -88,8 +104,8 @@ impl Storage {
                     pending: None,
                     retired: BTreeMap::new(),
                 };
-                if has_legacy {
-                    config.active = legacy;
+                if let Some(prior) = prior {
+                    config.active = prior;
                     config.pending = Some(Pending {
                         path: target,
                         create_default,
@@ -127,7 +143,7 @@ impl Storage {
     }
 
     pub fn database_path(&self) -> PathBuf {
-        self.root.join(DATABASE)
+        database_path(&self.root)
     }
 
     #[cfg(test)]
@@ -197,7 +213,7 @@ fn migrate(locator: &Path, config: &mut Config, mut pending: Pending) -> Result<
     check_destination(config, &pending)?;
     ensure_worktrees(&target.join("worktrees"))?;
 
-    let source = config.active.join(DATABASE);
+    let source = database_path(&config.active);
     let temp = NamedTempFile::new_in(target).map_err(|error| path_error(target, error))?;
     let temp = temp.into_temp_path();
     Store::copy_database(&source, &temp).map_err(|error| path_error(&source, error))?;
@@ -215,12 +231,15 @@ fn migrate(locator: &Path, config: &mut Config, mut pending: Pending) -> Result<
     if check_destination(config, &pending)? {
         // A directory created by tempfile guarantees that the archive name is vacant.
         let archive = Builder::new()
-            .prefix(".ply2-backup-")
+            .prefix(".ply-backup-")
             .tempdir_in(target)
             .map_err(|error| path_error(target, error))?;
-        let destination = target.join(DATABASE);
-        fs::rename(&destination, archive.path().join(DATABASE))
-            .map_err(|error| path_error(&destination, error))?;
+        let destination = database_path(target);
+        fs::rename(
+            &destination,
+            archive.path().join(destination.file_name().unwrap()),
+        )
+        .map_err(|error| path_error(&destination, error))?;
         let _ = archive.keep();
     }
 
@@ -258,7 +277,7 @@ fn write_config(path: &Path, config: &Config) -> Result<(), String> {
 
 fn ensure_directory(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
-        return Err("Ply2 存储目录必须使用绝对路径".into());
+        return Err("Ply 存储目录必须使用绝对路径".into());
     }
     fs::create_dir_all(path).map_err(|error| path_error(path, error))?;
     dunce::canonicalize(path).map_err(|error| path_error(path, error))
@@ -277,19 +296,34 @@ fn ensure_worktrees(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn database_path(root: &Path) -> PathBuf {
+    let new = root.join(DATABASE);
+    let old = root.join(LEGACY_DATABASE);
+    if fs::symlink_metadata(&new).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        && fs::symlink_metadata(&old).is_ok()
+    {
+        old
+    } else {
+        new
+    }
+}
+
 fn has_database(root: &Path) -> Result<bool, String> {
-    let path = root.join(DATABASE);
+    let path = database_path(root);
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() => Ok(true),
-        Ok(_) => Err(format!("Ply2 数据库路径有其他用途：{}", path.display())),
+        Ok(_) => Err(format!("Ply 数据库路径有其他用途：{}", path.display())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(path_error(&path, error)),
     }
 }
 
 fn has_sidecars(root: &Path) -> Result<bool, String> {
-    for filename in SIDECARS {
-        let path = root.join(filename);
+    for (database, suffix) in [DATABASE, LEGACY_DATABASE]
+        .into_iter()
+        .flat_map(|name| SIDECAR_SUFFIXES.map(|suffix| (name, suffix)))
+    {
+        let path = root.join(format!("{database}{suffix}"));
         match fs::symlink_metadata(&path) {
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
@@ -307,7 +341,7 @@ fn check_destination(config: &Config, pending: &Pending) -> Result<bool, String>
             return Ok(false);
         }
         if config.retired.contains_key(target) || pending.candidate_digest.is_some() {
-            let existing = digest(&target.join(DATABASE))?;
+            let existing = digest(&database_path(target))?;
             if config.retired.get(target) == Some(&existing)
                 || pending.candidate_digest.as_ref() == Some(&existing)
             {
@@ -316,7 +350,7 @@ fn check_destination(config: &Config, pending: &Pending) -> Result<bool, String>
         }
     }
     Err(format!(
-        "目标目录已有其他 Ply2 数据库或恢复文件，请选择其他位置：{}",
+        "目标目录已有其他 Ply 数据库或恢复文件，请选择其他位置：{}",
         target.display()
     ))
 }
@@ -352,9 +386,10 @@ mod tests {
         let home = dunce::canonicalize(temp.path()).unwrap();
         let home = home.as_path();
         let legacy = ensure_directory(&home.join("legacy")).unwrap();
-        let default = home.join("ply2");
+        let default = home.join("ply");
         let custom = home.join("custom");
-        let mut old = Store::open(legacy.join(DATABASE)).unwrap();
+        let old_default = ensure_directory(&home.join("ply2")).unwrap();
+        let mut old = Store::open(old_default.join(LEGACY_DATABASE)).unwrap();
         old.save("local", 0, SNAPSHOT).unwrap();
         drop(old);
 
@@ -363,7 +398,7 @@ mod tests {
         assert_eq!(storage.root(), default);
         assert_eq!(storage.configured_root().unwrap(), default);
         assert!(storage.worktrees_path().is_dir());
-        assert!(legacy.join(DATABASE).is_file());
+        assert!(old_default.join(LEGACY_DATABASE).is_file());
         assert!(Storage::open(home, &legacy).is_err());
         let mut initial = Store::open(storage.database_path()).unwrap();
         assert_eq!(initial.load("local").unwrap().unwrap().revision, 1);
@@ -406,7 +441,7 @@ mod tests {
             item.unwrap()
                 .file_name()
                 .to_string_lossy()
-                .starts_with(".ply2-backup-")
+                .starts_with(".ply-backup-")
         }));
     }
 }

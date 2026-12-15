@@ -1,9 +1,9 @@
 import {useEffect,useState,type CSSProperties,type ReactNode} from 'react'
-import {PanelsTopLeft,SlidersHorizontal,CodeXml,MessageSquare,List,BookOpen,Plug,Braces} from 'lucide-react'
-import {Extensions} from './Extensions'
+import {PanelsTopLeft,SlidersHorizontal,CodeXml,MessageSquare,List,BookOpen,Plug,Braces,NotebookText} from 'lucide-react'
+import {Extensions,type RepositorySyncStatus} from './Extensions'
 import {LanguageSettings} from './LanguageSettings'
 import {extensionError,normalizeExtensions,type Extensions as Config,type ExtensionSnapshot} from '../domain/extensions'
-import {loadExtensions,saveExtensions,invoke,storageInfo,flush,saveWorkspaceSettings} from '../platform/persistence'
+import {loadExtensions,saveExtensions,syncSkillRepository,invoke,storageInfo,flush,saveWorkspaceSettings} from '../platform/persistence'
 import {useApp} from './context'
 import {type Settings as Options} from '../domain/workflow.ts'
 import {EDITOR_THEMES,resolveEditorTheme,type EditorTheme} from '../domain/editorThemes.ts'
@@ -11,6 +11,7 @@ import {targets,visit,blocked} from '../domain/taskRuns.ts'
 import {nodeConversation,targetTitle} from './statusLabel'
 import {agents,models,defaultAgentOptions,type Agent} from '../domain/agents.ts'
 import {flowToolNames} from '../domain/requestFlow.ts'
+import {availableProjects} from '../domain/requirements.ts'
 import {languagePacks,resolveLocale,useI18n} from '../i18n/index.ts'
 import {conversationToolNames} from './conversationTools'
 
@@ -24,6 +25,7 @@ export function appearance(p:Pick<Options,'font'|'tabs'|'wrap'|'numbers'|'text'>
 
 const pages={
   settings:['settings.general',PanelsTopLeft],
+  projectMemory:['settings.projectMemory',NotebookText],
   schedule:['settings.scheduling',SlidersHorizontal],
   codePrefs:['settings.editor',CodeXml],
   chatPrefs:['settings.chat',MessageSquare],
@@ -65,9 +67,20 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
   const {workspace,compact,...settings}=w.settings
   const current={...settings,limit:w.limit}
   const [p,set]=useState(current)
+  const projects=availableProjects(w)
+  const [selectedProject,selectProject]=useState('')
+  const memoryRoot=projects.find(project=>project.root===selectedProject)?.root??projects[0]?.root
+  const [memoryEdits,setMemoryEdits]=useState<Record<string,string>>({})
+  const memoryChanges=Object.entries(memoryEdits).filter(([root,text])=>
+    text.trim()!==(w.knowledge?.[root]??''))
   const [error,fail]=useState('')
   const [snapshot,setSnapshot]=useState<ExtensionSnapshot>()
   const [draft,setDraft]=useState<Config>()
+  const [catalogRefresh,refreshCatalog]=useState(0)
+  const [repositorySync,setRepositorySync]=useState<{address:string,result:RepositorySyncStatus}>()
+  const syncing=repositorySync?.result.status==='syncing'
+  const repositoryAddress=draft?.skillRepository??''
+  const repositoryStatus=syncing||repositorySync?.address===repositoryAddress?repositorySync?.result:undefined
   const [loadError,setLoadError]=useState('')
   const [attempt,retry]=useState(0)
   const extensionPage=page==='skillPrefs'||page==='mcpPrefs'
@@ -97,8 +110,32 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
         </select>}
     </label>
   }
+  function changeRepositoryAddress(address:string){
+    setDraft(current=>current&&({...current,skillRepository:address}))
+    setRepositorySync(current=>current?.result.status==='syncing'?current:undefined)
+    fail('')
+  }
+  async function syncRepository(){
+    if(saving||syncing||!snapshot||!repositoryAddress.trim())return
+    const address=repositoryAddress
+    setRepositorySync({address,result:{status:'syncing'}})
+    fail('')
+    try{
+      const {snapshot:saved,outcome}=await syncSkillRepository(snapshot.revision,address)
+      // Even when fetching fails, the address write has already committed.
+      setSnapshot(saved)
+      const savedAddress=saved.config.skillRepository??''
+      if(outcome.status!=='superseded'){
+        setDraft(current=>current&&(current.skillRepository??'')===address
+          ?{...current,skillRepository:savedAddress}:current)
+      }
+      setRepositorySync({address:outcome.status==='superseded'?address:savedAddress,result:outcome})
+    }catch(e){
+      setRepositorySync({address,result:{status:'saveFailed',message:String(e)}})
+    }finally{refreshCatalog(n=>n+1)}
+  }
   async function save(){
-    if(saving)return
+    if(saving||syncing)return
     const {limit,...prefs}=p
     setSaving(true)
     try{
@@ -118,8 +155,13 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
           notify(t(selected===storage[0]?'settings.storageCancelled':'settings.storageSaved'))
         }catch(e){setPage('settings');fail(String(e));return}
       }
-      if(prefs.locale!==current.locale||prefs.editorTheme!==current.editorTheme){
-        try{await saveWorkspaceSettings(w,prefs,limit)}
+      if(memoryChanges.length||prefs.locale!==current.locale||prefs.editorTheme!==current.editorTheme){
+        const knowledge=memoryChanges.length?{...w.knowledge}:undefined
+        if(knowledge)for(const [root,text] of memoryChanges){
+          if(text.trim())knowledge[root]=text.trim()
+          else delete knowledge[root]
+        }
+        try{await saveWorkspaceSettings(w,prefs,limit,knowledge)}
         catch(e){fail(t('settings.workspaceSaveFailed',{error:String(e)}));return}
       }else if(dirty&&!edit(()=>{w.settings={...w.settings,...prefs};w.limit=limit}))return
       modal(null)
@@ -145,6 +187,21 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
         <p className="note">{t('settings.storageHint')}</p>
         {storage[2]&&<p role="alert" className="amber">{t('settings.storageMigrationFailed',{error:storage[2]})}</p>}
       </div>:<small>{storageError?t('settings.storageReadFailed',{error:storageError}):t('settings.storageReading')}</small>}
+    </>,
+    projectMemory:<>
+      <p className="note">{t('settings.projectMemoryHint')}</p>
+      {memoryRoot?<><label className="prefField projectMemoryProject">
+        <span>{t('settings.projectMemoryProject')}<small title={memoryRoot}>{memoryRoot}</small></span>
+        <select value={memoryRoot} aria-label={t('settings.projectMemoryProject')} onChange={e=>selectProject(e.target.value)}>
+          {projects.map(({name,root})=><option key={root} value={root}>{name}</option>)}
+        </select>
+      </label>
+      <h4><label htmlFor="project-memory-text">{t('settings.projectMemoryContent')}</label></h4>
+      <textarea id="project-memory-text" className="input projectMemoryText" rows={8}
+        value={memoryEdits[memoryRoot]??w.knowledge?.[memoryRoot]??''} onChange={e=>{
+          setMemoryEdits({...memoryEdits,[memoryRoot]:e.target.value})
+          fail('')
+        }}/></>:<p>{t('settings.projectMemoryEmpty')}</p>}
     </>,
     schedule:<>
       <h4>{t('settings.parallelRuns')}</h4>
@@ -201,6 +258,7 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
     </>
   }
   const status=storageDirty?'settings.storagePending':page==='lspPrefs'?'settings.lspScope':
+    page==='projectMemory'?'settings.projectMemoryScope':
     extensionsDirty||extensionPage?'settings.extensionsScope':'settings.globalScope'
   return <form onSubmit={e=>{e.preventDefault();void save()}}>
     <div className="settingsBody" inert={saving}><div className="prefMenu">{pageIds.map(id=>{
@@ -217,7 +275,12 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
     </div>}
     {requested&&extensionKinds.map(kind=><div className="prefPage" key={kind} hidden={page!==extensionPages[kind]}>
       <h2>{t(pages[extensionPages[kind]][0])}</h2>
-      {draft?<Extensions kind={kind} value={draft} onChange={next=>{setDraft(next);fail('')}}/>:
+      {draft?kind==='skills'?<Extensions kind="skills" address={repositoryAddress} active={page==='skillPrefs'} refresh={catalogRefresh}
+        repository={{onChange:changeRepositoryAddress,onSync:syncRepository,status:repositoryStatus}}/>:
+        <Extensions kind="servers" value={draft} onChange={next=>{
+          setDraft(current=>current&&({...current,servers:next.servers}))
+          fail('')
+        }}/>:
         loadError?<><p role="alert" className="amber">{t('settings.extensionsReadFailed',{error:loadError})}</p>
           <button type="button" className="btn" onClick={()=>{setLoadError('');retry(n=>n+1)}}>{t('settings.retry')}</button></>:<p>{t('settings.extensionsReading')}</p>}
     </div>)}
@@ -226,7 +289,7 @@ export function Settings({initial,saving,setSaving,previewEditorTheme}: {
     </div>}</div>
     <div className="row prefActions"><small role="status" className={error?'amber':''}>{saving?t('settings.saving'):error||t(status)}</small>
       <button type="button" className="btn" onClick={()=>modal(null)} disabled={saving}>{t('common.cancel')}</button>
-      <button className="primary" disabled={saving||(!dirty&&!extensionsDirty&&!storageDirty)}>{t('settings.save')}</button>
+      <button className="primary" disabled={saving||syncing||(!dirty&&!extensionsDirty&&!storageDirty&&!memoryChanges.length)}>{t('settings.save')}</button>
     </div>
   </form>
 }

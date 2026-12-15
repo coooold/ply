@@ -89,7 +89,7 @@ test('negative', () => assert.equal(sum(2, -3), -1));
     git(&["add", "."]);
     git(&[
         "-c",
-        "user.name=Ply2 test",
+        "user.name=Ply test",
         "-c",
         "user.email=test@example.invalid",
         "-c",

@@ -1,7 +1,14 @@
 .extensions{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-top:6px;min-width:0}
 .skillSource{margin:8px 0;gap:4px}
-.pstackSelectors{display:grid;grid-template-columns:124px minmax(0,1fr);gap:8px}
-.pstackBody{height:clamp(164px,100vh - 410px,234px);padding:8px 10px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+.skillBrowser{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);grid-template-rows:minmax(0,1fr);gap:8px;min-width:0;height:clamp(152px,100vh - 380px,300px)}
+.skillBrowser>.extensionList{max-height:none}
+.skillBrowser .extensionRow{white-space:normal}
+.skillBrowser .extensionRow>span{overflow-wrap:anywhere}
+.skillDetail{display:flex;flex-direction:column;gap:6px;min-width:0;min-height:0}
+.skillFiles{border:1px solid var(--line);border-radius:5px;background:#1e2025}
+.skillFiles summary{padding:4px 8px;cursor:pointer}
+.skillFiles ul{margin:0;padding:0 8px 5px 24px;max-height:76px;overflow:auto;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
+.skillDetail>.skillBody{flex:1;min-height:0;margin:0;padding:8px 10px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .extensions .extensionsDescription{margin:0;font-size:11px}
 .extensionsDescription{color:var(--dim)}
 .extensionTools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
@@ -31,11 +38,8 @@
 .extensionRemove{color:#f0a5a4}
 .extensionFieldPair{display:grid;grid-template-columns:minmax(0,1fr) 128px;gap:8px}
 .extensionField{display:grid;min-width:0;gap:3px}
+.skillRepositoryRow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
 .extensionField select{width:100%;min-height:28px}
 .extensionInput{width:100%;min-height:28px;padding:4px 8px;border:1px solid #434b56;border-radius:5px;background:#1a1d21}
 .extensionCode{font:13px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace}
 textarea.extensionInput{min-height:60px;max-height:200px;resize:vertical}
-.skill-markdown{min-width:0}
-.skill-markdown>.row{justify-content:space-between;margin-bottom:4px}
-.skill-markdown .markdown-editor{height:210px;resize:vertical;min-height:154px;overflow:hidden;border:1px solid #434b56;border-radius:5px}
-.skill-markdown .markdown-body{padding:10px 12px 24px}

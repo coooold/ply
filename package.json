@@ -1,6 +1,6 @@
 {
-  "name": "ply2",
-  "version": "0.3.0",
+  "name": "ply",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,6 +13,8 @@
     "desktop": "node scripts/desktop.mjs dev",
     "package": "node scripts/desktop.mjs build",
     "doctor": "node scripts/doctor.mjs",
+    "work": "node scripts/verify.mjs --work",
+    "cache": "node scripts/cache.mjs",
     "check": "node scripts/verify.mjs check",
     "verify": "node scripts/verify.mjs",
     "verify:all": "node scripts/verify.mjs all",

@@ -2,7 +2,7 @@ import type {ChatUsage, Settings, Workspace, Source, Thread} from '../domain/wor
 import type {Agent,AgentOptions} from '../domain/agents.ts'
 import type {ImageAttachment} from '../domain/chatAttachments.ts'
 import type {PstackStage} from '../domain/pstack.ts'
-import type {Extensions,ExtensionSnapshot} from '../domain/extensions.ts'
+import type {Extensions,SkillCatalog,ExtensionSnapshot,SkillRepositorySyncResult} from '../domain/extensions.ts'
 import {importLegacyPlans} from '../data/legacyPlans.ts'
 import {migrateRequestEditors} from '../domain/sessionEditor.ts'
 import {seed,upgrade} from '../data/seed.ts'
@@ -12,13 +12,15 @@ type DesktopChannel<T>={onmessage:(event:T)=>void}
 declare global { interface Window {__TAURI__?:{core:{invoke:Invoke,Channel?:new <T>()=>DesktopChannel<T>}}} }
 export const invoke:Invoke=(command,args)=>{
   const bridge=window.__TAURI__?.core
-  if(!bridge)return Promise.reject(Error('请从桌面应用启动 Ply2'))
+  if(!bridge)return Promise.reject(Error('请从桌面应用启动 Ply'))
   return bridge.invoke(command,args)
 }
 export const storageInfo=()=>invoke<[string,string,string|null]>('storage_info')
-export type SessionDirectories={cwd?:string,related?:string[]}
+export type SessionDirectories={cwd?:string,related?:string[],review?:[string,string]}
 type AskOptions=Partial<Pick<AgentOptions,'effort'|'fast'>> & {sessionId?:string,pstack?:PstackStage,images?:readonly ImageAttachment[]}
+export type AgentPhase='started'|'processing'
 export type AgentEvent=
+  | {type:'phase',phase:AgentPhase}
   | {type:'session',id:string}
   | {type:'usage',usage:ChatUsage}
   | {id:string,title:string,detail?:string,status:'running'|'done'|'failed'}
@@ -70,15 +72,16 @@ export async function cancelAsk(runId:string):Promise<void>{
 export type AgentAvailability=Record<Agent,boolean>
 export const agentAvailability=()=>invoke<AgentAvailability>('agent_availability')
 export const loadExtensions=()=>invoke<ExtensionSnapshot>('load_extensions')
-export type PstackGuide={title:string,focus:string,skills:string[]}
-export const loadPstack=()=>invoke<PstackGuide[]>('pstack_catalog')
+export const loadSkillCatalog=()=>invoke<SkillCatalog>('skill_catalog')
 export const saveExtensions=(expected:number,config:Extensions)=>invoke<number>('save_extensions',{expected,config})
+export const syncSkillRepository=(expected:number,address:string)=>
+  invoke<SkillRepositorySyncResult>('sync_skill_repository',{expected,address})
 const name='local'
 type SavedSnapshot={revision:number,data:string}
 let savedSnapshot:SavedSnapshot|null=null
 let queue=Promise.resolve()
 let failed=false
-const committedPreferences=new WeakMap<Workspace,Pick<Workspace,'settings'|'limit'>>()
+const committedPreferences=new WeakMap<Workspace,Pick<Workspace,'settings'|'limit'|'knowledge'>>()
 const pendingOptions=new Set<{workspace:Workspace,channel:Thread}>()
 export async function flush(){
   await queue
@@ -125,12 +128,12 @@ export function persist(w:Workspace,report:(error:string)=>void){
   }).catch(e=>{failed=true;report(String(e))})
 }
 
-export function saveWorkspaceSettings(w:Workspace,prefs:Partial<Settings>,limit:number){
+export function saveWorkspaceSettings(w:Workspace,prefs:Partial<Settings>,limit:number,knowledge?:Workspace["knowledge"]){
   const snapshot=captureSnapshot(w)
   const saved=queue.then(async()=>{
     if(failed)throw Error('保存失败，请先导出当前内容')
     const workspace=snapshot()
-    const committed={settings:{...workspace.settings,...prefs},limit}
+    const committed={settings:{...workspace.settings,...prefs},limit,...(knowledge?{knowledge}:{})}
     await writeSnapshot(JSON.stringify({...workspace,...committed}))
     committedPreferences.set(w,committed)
     Object.assign(w,committed)

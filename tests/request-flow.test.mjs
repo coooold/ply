@@ -1,11 +1,33 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {nodeCapability} from '../src/domain/requestFlow.ts'
+import {nodeCapability,toolResponse} from '../src/domain/requestFlow.ts'
 import {request} from '../src/domain/workflow.ts'
 
 const advance={name:'advance_node',arguments:{summary:'方案已就绪'}}
 const write={name:'write_plan',arguments:{document:'product',markdown:'# 商品查询'}}
 const read={name:'read_task',arguments:{id:1}}
+
+test('节点提示词在工作流变化前保持相同的工具前缀',()=>{
+  const r=request('商品查询','web')
+  const before=nodeCapability(r,'product').prompt('初版')
+  r.tasks[0].files[0].text='已修订的方案草稿'
+  const after=nodeCapability(r,'product').prompt('修改初版')
+  const stablePrefix=before.split(',"workflow":')[0]
+  assert.match(stablePrefix,/"name":"read_task"/)
+  assert.equal(after.split(',"workflow":')[0],stablePrefix)
+  const payload=JSON.parse(after.split('\n').at(-1))
+  assert.equal(payload.workflow.tasks[0].files[0].text,'已修订的方案草稿')
+  assert.deepEqual(payload.messages,[{role:'user',content:'修改初版'}])
+})
+
+test('节点已续接时只发本轮新增消息并沿用工具调用 ID',()=>{
+  const r=request('商品查询','web')
+  const receipts=toolResponse('',[{...read,id:'read-design'}],['当前方案'])
+  const prompt=nodeCapability(r,'product').prompt('读取设计任务',receipts,undefined,true)
+  const payload=JSON.parse(prompt.split('\n').at(-1))
+  assert.deepEqual(payload,{messages:receipts})
+  assert.equal(payload.messages[1].tool_call_id,'read-design')
+})
 
 test('已暂停、跳步、重复、过期和格式错误的调用不会推进节点或覆盖方案',()=>{
   const r=request('商品查询','web')

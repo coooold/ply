@@ -4,7 +4,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 set "exitCode=1"
 pushd "%~dp0"
 if errorlevel 1 (
-    echo Could not open the Ply2 repository folder.
+    echo Could not open the Ply repository folder.
     goto finish
 )
 
@@ -22,11 +22,11 @@ if not "%exitCode%"=="0" (
     goto restoreDirectory
 )
 
-echo Building Ply2 for Windows...
+echo Building Ply for Windows...
 call npm.cmd run package
 set "exitCode=%errorlevel%"
 if "%exitCode%"=="0" (
-    echo Package ready: "%CD%\artifacts\Ply2.exe"
+    echo Package ready: "%CD%\release\Ply.exe"
 ) else (
     echo Packaging failed with exit code %exitCode%.
 )
