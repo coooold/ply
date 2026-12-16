@@ -1,0 +1,7 @@
+{
+  "productName": "Ply Test",
+  "identifier": "app.ply.devtest",
+  "bundle": {
+    "icon": ["icons/test/32x32.png", "icons/test/128x128.png", "icons/test/icon.icns", "icons/test/icon.ico"]
+  }
+}

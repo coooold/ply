@@ -1,20 +1,10 @@
 import type {Editor,NodeViewRenderer,NodeViewRendererProps} from '@tiptap/core'
 import CodeBlock from '@tiptap/extension-code-block'
 import {Selection,TextSelection,type Transaction} from '@tiptap/pm/state'
-import {loadMermaid} from './loadMermaid'
+import {diagramRenderer} from './loadMermaid'
 import './markdown-diagrams.css'
 
-let initialized=false
 let nextDiagram=0
-
-async function diagramRenderer(){
-  const renderer=await loadMermaid()
-  if(!initialized){
-    renderer.initialize({startOnLoad:false,theme:'dark',securityLevel:'strict',suppressErrorRendering:true})
-    initialized=true
-  }
-  return renderer
-}
 
 function mermaidLanguage(language:unknown){
   return typeof language==='string'&&/^mermaid(?:\s|$)/i.test(language.trim())

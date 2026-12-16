@@ -195,7 +195,11 @@ fn default_branch(root: &Path) -> Result<String, String> {
     let mut branches = branches
         .lines()
         .filter_map(|branch| branch.strip_prefix("refs/heads/"))
-        .filter(|branch| !branch.starts_with("ply/") && !branch.starts_with("ply2/"));
+        .filter(|branch| {
+            !branch.starts_with("ply/")
+                && !branch.starts_with("ply2/")
+                && !branch.starts_with("ply-feature/")
+        });
     match (branches.next(), branches.next()) {
         (Some(branch), None) => Ok(branch.into()),
         (None, None) if commit_head(root, "HEAD")?.is_none() => symbolic_ref(root, "HEAD")?
@@ -342,6 +346,15 @@ fn valid_id(id: &str) -> bool {
 fn feature_branch(requirement_id: &str) -> Result<String, String> {
     if !valid_id(requirement_id) {
         return Err("需求标识无效".into());
+    }
+    // New requests use UUIDv8 with a local YYMMDD and five random hex digits
+    // in the tail (see createFeatureBranch). Older requests retain their paths.
+    if requirement_id.len() == 36 && requirement_id.as_bytes()[14] == b'8' {
+        let (date, random) = requirement_id[25..].split_at(6);
+        if date.bytes().all(|b| b.is_ascii_digit()) && random.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Ok(format!("ply-feature/{date}-{random}"));
+        }
     }
     Ok(format!("ply/{requirement_id}"))
 }
@@ -1074,7 +1087,16 @@ mod tests {
                 .finish_with(&listing.root, true, |record| db.remember_project(record))
                 .unwrap();
         }
-        let prepared = prepare(&home, "req-1", Mode::Worktree, &projects).unwrap();
+        let id = "8ea12461-c641-8aa9-b59a-9260102a0bc9";
+        git(&projects[0].root, ["branch", "-m", "trunk"]).unwrap();
+        let prepared = prepare(&home, id, Mode::Worktree, &projects).unwrap();
+        for workspace in &prepared.workspaces {
+            assert_eq!(workspace.branch, "ply-feature/260102-a0bc9");
+            assert_eq!(
+                default_branch(&workspace.project_root).unwrap(),
+                workspace.default_branch
+            );
+        }
         let ws = &prepared.workspaces[0];
         let path = ws.workspace_root.to_str().unwrap();
         assert!(catalog

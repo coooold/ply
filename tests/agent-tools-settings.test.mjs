@@ -75,7 +75,7 @@ const toolNames=[
   'set_conversation_options','start_code_review','queue_turn','resume_turn','skip_turn','retry_turn','resolve_reply',
   'set_request_paused','set_request_delivery','queue_development','list_projects','link_projects',
   'open_request_form','open_task_changes','execute_task','edit_task','update_task_stage',
-  'get_workflow','read_task','advance_node','write_plan','create_tasks','arrange_tasks'
+  'request_clarification','request_review_repairs','get_workflow','read_task','advance_node','write_plan','create_tasks','arrange_tasks','name_requirement'
 ]
 
 test('空工作区的 Agent 工具清单完整且只读，切页保留设置草稿',async t=>{

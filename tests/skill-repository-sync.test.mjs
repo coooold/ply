@@ -91,6 +91,7 @@ async function renderSettings(t,initialCustom=[]){
     async invoke(command,args){
       requests.push({command,args})
       if(command==='storage_info')return ['/fixture','/fixture',null]
+      if(command==='test_mcp_server')return args.server.name
       if(command==='load_extensions')return structuredClone(stored)
       if(command==='skill_catalog')return {custom,builtin}
       if(command==='sync_skill_repository'){
@@ -208,7 +209,7 @@ async function renderSettings(t,initialCustom=[]){
     replies.forEach(reply=>reply.resolve({status:'success'}))
     root.unmount()
   })
-  return {open,nodes,dialog,button,addressInput,mcpToggle,event,click,inputAddress,feedback,count,replies}
+  return {open,nodes,dialog,button,requests,addressInput,mcpToggle,event,click,inputAddress,feedback,count,replies}
 }
 
 test('Skill 同步刷新技能列表、保留 MCP 草稿，失败后可用同一地址重试',async t=>{
@@ -300,4 +301,34 @@ test('自定义和内置 Skill 均可从列表选中并查看正文与配套文�
   assert.deepEqual(controls(section('内置')),[],'内置技能不配置同步或选择流程节点')
   await checkBrowser(section('内置'),builtin)
   assert.ok(button('保存设置').hasAttribute('disabled'),'查看 Skill 不修改设置')
+})
+
+test('MCP 弹窗测试当前 JSON，不提交草稿；取消编辑保留已添加的服务',async t=>{
+  const {open,nodes,dialog,button,requests,event,click,count}=await renderSettings(t)
+  const editor=()=>nodes().find(node=>node.getAttribute('aria-label')==='MCP 配置 JSON')
+  async function paste(json){
+    Object.getOwnPropertyDescriptor(Element.prototype,'value').set.call(editor(),json)
+    await event(editor(),'input')
+  }
+  await open(1)
+  await click('MCP 管理')
+  await click('新增 MCP 服务')
+  await paste('{')
+  await click('测试连接')
+  assert.equal(editor().getAttribute('aria-invalid'),'true')
+  assert.equal(count('test_mcp_server'),0)
+  await paste('{"servers":{"docs":{"url":"https://example.org/mcp"}}}')
+  await click('测试连接')
+  assert.equal(requests.find(r=>r.command==='test_mcp_server').args.server.url,'https://example.org/mcp')
+  assert.match(dialog().textContent,/docs · 连接成功/)
+  assert.ok(button('保存设置').hasAttribute('disabled'))
+  await click('添加')
+  await click('编辑 docs')
+  assert.equal(JSON.parse(editor().defaultValue).mcpServers.docs.url,'https://example.org/mcp')
+  await paste('{"command":"other"}')
+  await click('取消')
+  assert.equal(editor(),undefined)
+  assert.equal(count('save_extensions'),0)
+  await click('保存设置')
+  assert.equal(requests.find(r=>r.command==='save_extensions').args.config.servers[1].url,'https://example.org/mcp')
 })

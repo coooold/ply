@@ -55,6 +55,17 @@ fn main() {
     let mut skills = String::new();
     let mut files = String::new();
     bundle(&root, false, &mut skills, &mut files);
+    let harness = root.parent().unwrap().join("HARNESS.md");
+    println!("cargo:rerun-if-changed={}", harness.display());
+    files.push_str(&format!("(\"HARNESS.md\", include_bytes!({harness:?}), false),\n"));
+    // The installed review skill runs outside the source checkout.
+    let mermaid = root.parent().unwrap().join("node_modules/mermaid");
+    for (asset, name) in [("dist/mermaid.min.js", "mermaid.min.js"), ("LICENSE", "mermaid.LICENSE")] {
+        let path = mermaid.join(asset);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let name = format!("skills/ply-review-report/assets/{name}");
+        files.push_str(&format!("({name:?}, include_bytes!({path:?}), false),\n"));
+    }
     fs::write(Path::new(&env::var_os("OUT_DIR").unwrap()).join("skills.rs"),
         format!("const SKILLS: &[Builtin] = &[{skills}];\nconst FILES: &[(&str, &[u8], bool)] = &[{files}];")).unwrap();
     tauri_build::build()

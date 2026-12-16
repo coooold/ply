@@ -1,18 +1,18 @@
 import {selectDocument,sessionEditor} from './domain/sessionEditor.ts'
 import {bindChatProject,requestScope,setRequestProjects} from './domain/directories.ts'
 import {FolderOpen,MessageSquare,Plus} from 'lucide-react'
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useMemo,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {I18nProvider,useI18n} from './i18n/index.ts'
 import {createI18n,errorText} from './i18n/messages.ts'
-import {schedule,get,thread,type Task,type Workspace,type Request,type SoloChat,type EditorTarget,type EditorTheme} from './domain/workflow.ts'
+import {defaultWorkspaceName,schedule,get,thread,type Task,type Workspace,type Request,type SoloChat,type EditorTarget,type EditorTheme} from './domain/workflow.ts'
 import {trackPlanning} from './domain/planning.ts'
 import {useProjects} from './ui/useProjects'
 import {syncPlans} from './application/planActions.ts'
 import {planRequestId} from './domain/planFiles.ts'
 import {chooseProject,finishProject,type Project} from './platform/projects'
 import {Actions} from './ui/Actions'
-import {agentAvailability,load,persist,saveConversationOptions,storageInfo,exportSource,type AgentAvailability} from './platform/persistence'
+import {agentAvailability,invoke,load,persist,saveConversationOptions,storageInfo,exportSource,type AgentAvailability} from './platform/persistence'
 import {ProjectDialog,type Selection} from './ui/ProjectDialog'
 import {Navigation} from './ui/Navigation'
 import {Chat} from './ui/Chat'
@@ -45,7 +45,7 @@ function StartChat({onStart,onAddProject}:{onStart:()=>void,onAddProject?:()=>vo
   </section>
 }
 
-function App({initial}:{initial:Workspace}){
+function App({initial,test}:{initial:Workspace,test:boolean}){
   const w=initial
   const locale=w.settings.locale
   useEffect(()=>{
@@ -197,7 +197,10 @@ function App({initial}:{initial:Workspace}){
   const actions=useSessionActions({w,edit,running,setRunning,loadProject,notify,locked,exclusive,showChanges,modal,saveConversationOptions})
   const changesOpen=viewingChanges?.task===t&&!solo&&!r?.activeNode?viewingChanges:undefined
   useEffect(()=>{if(!changesOpen&&viewingChanges)setViewingChanges(undefined)},[changesOpen,viewingChanges])
-  const controller={...actions,newChat,forgetProjects,showChanges,historyJump,setHistoryJump,w,r,t,jobs,edit,modal,initialBrief,notify,projects,connect,refresh,loadProject,preview,...session,jump,openDocument,locked,exclusive,running,setRunning,available}
+  const {t:translate}=useMemo(()=>createI18n(locale),[locale])
+  const name=w.settings.workspace===defaultWorkspaceName?translate('sidebar.localWorkspace'):w.settings.workspace
+  const workspaceName=test?translate('sidebar.testWorkspace',{name}):name
+  const controller={workspaceName,...actions,newChat,forgetProjects,showChanges,historyJump,setHistoryJump,w,r,t,jobs,edit,modal,initialBrief,notify,projects,connect,refresh,loadProject,preview,...session,jump,openDocument,locked,exclusive,running,setRunning,available}
   useAutoMerge(controller)
   return <I18nProvider locale={locale}><Context.Provider value={controller}>
     <WorkspaceLayout locked={locked} widths={w.panelWidths}
@@ -214,8 +217,9 @@ function App({initial}:{initial:Workspace}){
 }
 const root=createRoot(document.getElementById('app')!)
 async function start(){
-  const w=await load()
+  const [w,id]=await Promise.all([load(),invoke<string>('plugin:app|identifier')])
+  const test=id.startsWith('app.ply.dev')||id.startsWith('app.ply.smoke')
   if(recoverRuns(w))persist(w,console.error)
-  root.render(<App initial={w}/>)
+  root.render(<App initial={w} test={test}/>)
 }
 start().catch(e=>root.render(<p role="alert">无法打开工作区 · {String(e)}</p>))

@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use ply_store::{
-    extensions::{ExtensionSnapshot, Extensions},
+    extensions::{ExtensionSnapshot, Extensions, Server},
     git, repository, Snapshot, Store,
 };
 use std::collections::{hash_map::Entry, HashMap};
@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{ipc::JavaScriptChannelId, Manager, State, Webview};
 
+mod browser;
 mod checkpoints;
 mod language_tools;
 mod pstack;
@@ -192,6 +193,11 @@ fn load_extensions(db: State<'_, Database>) -> Result<ExtensionSnapshot, String>
     db.lock().map_err(|e| e.to_string())?.load_extensions()
 }
 
+#[tauri::command]
+async fn test_mcp_server(server: Server) -> Result<String, String> {
+    ply_store::mcp_probe::test(server).await
+}
+
 #[derive(serde::Serialize)]
 struct SkillCatalog {
     builtin: Vec<pstack::SkillEntry>,
@@ -371,12 +377,87 @@ async fn create_project_entry(
 }
 
 #[tauri::command]
+async fn rename_project_entry(
+    state: State<'_, Repositories>,
+    root: String,
+    path: String,
+    name: String,
+    branch: Option<String>,
+) -> Result<String, String> {
+    with_projects(&state, move |projects| {
+        projects.rename_entry(&root, &path, &name, branch.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_project_entry(
+    state: State<'_, Repositories>,
+    root: String,
+    path: String,
+    branch: Option<String>,
+) -> Result<(), String> {
+    with_projects(&state, move |projects| {
+        projects.trash_entry(&root, &path, branch.as_deref(), |file| {
+            let context = trash::TrashContext::new();
+            #[cfg(target_os = "macos")]
+            let context = {
+                use trash::macos::{DeleteMethod, TrashContextExtMacos};
+                let mut context = context;
+                context.set_delete_method(DeleteMethod::NsFileManager);
+                context
+            };
+            context
+                .delete(file)
+                .map_err(|e| format!("移入废纸篓失败：{e}"))
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reveal_project_entry(
+    state: State<'_, Repositories>,
+    root: String,
+    path: String,
+) -> Result<(), String> {
+    let file = with_projects(&state, move |projects| projects.reveal_entry(&root, &path)).await?;
+    use std::process::Command;
+    #[cfg(target_os = "macos")]
+    let result = Command::new("/usr/bin/open").arg("-R").arg(file).spawn();
+    #[cfg(windows)]
+    let result = Command::new("explorer.exe")
+        .arg("/select,")
+        .arg(dunce::simplified(&file))
+        .spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let result = Command::new("xdg-open")
+        .arg(file.parent().unwrap_or(&file))
+        .spawn();
+    result
+        .map(drop)
+        .map_err(|e| format!("无法打开文件管理器：{e}"))
+}
+
+#[tauri::command]
 async fn read_project(
     state: State<'_, Repositories>,
     root: String,
     path: String,
 ) -> Result<repository::Source, String> {
     with_projects(&state, move |projects| projects.read(&root, &path)).await
+}
+
+#[tauri::command]
+async fn open_project_html(
+    state: State<'_, Repositories>,
+    root: String,
+    path: String,
+) -> Result<(), String> {
+    let url = with_projects(&state, move |projects| projects.html_file_url(&root, &path)).await?;
+    tauri::async_runtime::spawn_blocking(move || browser::open(url.as_str()))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -509,12 +590,17 @@ async fn export_file(text: String) -> Result<bool, String> {
 
 fn main() {
     let context = tauri::generate_context!();
-    #[cfg(target_os = "macos")]
     let context = {
-        use sha2::Digest;
         let mut context = context;
         let config = context.config_mut();
+        if config.identifier == storage::TEST_ID {
+            for window in &mut config.app.windows {
+                window.title.push_str(" · 测试");
+            }
+        }
+        #[cfg(target_os = "macos")]
         if config.identifier.starts_with("app.ply.dev") {
+            use sha2::Digest;
             // Set the WKWebView profile at runtime, outside Tauri's config code generation.
             let hash = sha2::Sha256::digest(config.identifier.as_bytes());
             let mut profile = [0; 16];
@@ -549,10 +635,8 @@ fn main() {
         .setup(|app| {
             let path = app.path().app_data_dir()?;
             let identifier = &app.config().identifier;
-            let isolated =
-                identifier.starts_with("app.ply.smoke") || identifier.starts_with("app.ply.dev");
             // Existing installations keep the locator, lock and installed resources.
-            let path = if !isolated {
+            let path = if !storage::is_isolated(identifier) {
                 let previous = path.with_file_name("app.ply2.desktop");
                 if previous.is_dir() {
                     previous
@@ -566,13 +650,8 @@ fn main() {
             app.manage(Arc::new(language_tools::Tools::new(
                 path.join("language-servers"),
             )));
-            // Development and smoke flavors use their own app data as the default storage root.
-            let storage = if isolated {
-                storage::Storage::open_with_default(&path, &path)
-            } else {
-                storage::Storage::open(&app.path().home_dir()?, &path)
-            }
-            .map_err(std::io::Error::other)?;
+            let storage = storage::Storage::open(&app.path().home_dir()?, &path, identifier)
+                .map_err(std::io::Error::other)?;
             let db = Store::open(storage.database_path()).map_err(std::io::Error::other)?;
             let skill_source = db
                 .load_extensions()
@@ -615,6 +694,7 @@ fn main() {
             skill_catalog,
             load_extensions,
             save_extensions,
+            test_mcp_server,
             sync_skill_repository,
             agent_availability,
             read_requirement_link,
@@ -626,7 +706,11 @@ fn main() {
             finish_project,
             list_project,
             create_project_entry,
+            rename_project_entry,
+            delete_project_entry,
+            reveal_project_entry,
             read_project,
+            open_project_html,
             search_project_files,
             search_project_paths,
             read_plan_file,

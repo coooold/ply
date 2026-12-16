@@ -1,8 +1,10 @@
+import {assessBlockers,blockerFields,reviewCycle} from './reviewPolicy.ts'
 import {LocalizedError} from '../i18n/messages.ts'
 import {requestThreads} from './directories.ts'
 import type {FlowTool} from './requestFlow.ts'
 import {planDocumentMatch,updatePlanDocument} from './planChanges.ts'
 import {incompletePlan,planDocument,planFiles,requestPlanFile,requestPlanPath} from './planFiles.ts'
+import {scheduleDevelopment} from './developmentQueue.ts'
 import {movePlanTask,revealPlanTask} from './planTree.ts'
 import {affected,done,get,label,newTask,nextTaskId,requestProjects,type Request} from './workflow.ts'
 
@@ -32,7 +34,7 @@ function writePlan(r:Request,{document,markdown}:Record<string,unknown>){
   return path+' · v'+task.rev
 }
 
-type TaskSpec={name:string,project:string,deps:number[],parentId?:number|null,description?:string,acceptanceCriteria?:string[],goTests?:string[][]}
+type TaskSpec={name:string,project:string,deps:number[],parentId?:number|null,group?:string,description?:string,acceptanceCriteria?:string[],goTests?:string[][]}
 const taskId=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0
 
 function createTasks(r:Request,{tasks}:Record<string,unknown>){
@@ -41,20 +43,22 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
   const names=projects.length?projects:['']
   const specs=tasks.map((raw:unknown):TaskSpec=>{
     if(!raw||typeof raw!=='object')throw new LocalizedError('chat.flow.taskFields')
-    const {name,project,deps,parentId,description,acceptanceCriteria,goTests}=raw as Record<string,unknown>
+    const {name,project,deps,parentId,group,description,acceptanceCriteria,goTests}=raw as Record<string,unknown>
     if(typeof name!=='string'||!name.trim())throw new LocalizedError('chat.flow.taskName')
     if(typeof project!=='string'||!names.includes(project))throw new LocalizedError('chat.flow.taskProject')
     if(!Array.isArray(deps)||!deps.every(taskId))throw new LocalizedError('chat.flow.dependencyIds')
-    // Automatically delivered plans travel with the task, not as runnable dependencies.
-    const dependencies=r.autoDeliver?deps.filter(id=>!r.tasks.some(t=>t.id===id&&t.kind==='设计')):deps
+    // Submitted plans travel with the task, not as runnable dependencies.
+    const dependencies=r.executionMode||r.autoDeliver?deps.filter(id=>!r.tasks.some(t=>t.id===id&&t.kind==='设计')):deps
     if(parentId!==undefined&&parentId!==null&&!taskId(parentId))throw new LocalizedError('chat.flow.parentId')
+    if(group!==undefined&&(typeof group!=='string'||!group.trim()||parentId!=null))
+      throw new LocalizedError('chat.flow.taskGroup')
     if(description!==undefined&&(typeof description!=='string'||!description.trim()))throw new LocalizedError('chat.flow.taskDescription')
     if(acceptanceCriteria!==undefined&&(!Array.isArray(acceptanceCriteria)||!acceptanceCriteria.length||
       !acceptanceCriteria.every(line=>typeof line==='string'&&line.trim())))throw new LocalizedError('chat.flow.taskCriteria')
     if(goTests!==undefined&&(!Array.isArray(goTests)||!goTests.length||!project||
       goTests.some(group=>!Array.isArray(group)||!group.length||group.some(path=>typeof path!=='string'||!path.trim()))))
       throw new LocalizedError('chat.flow.taskCriteria')
-    return {name:name.trim(),project,goTests,deps:[...new Set<number>(dependencies)],parentId,
+    return {name:name.trim(),project,goTests,deps:[...new Set<number>(dependencies)],parentId,group:group?.trim(),
       description:description?.trim(),acceptanceCriteria:acceptanceCriteria?.map(line=>line.trim())}
   })
 
@@ -70,6 +74,7 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
       if(matches.length!==1||task.kind!=='开发'||
         task.deps.length!==spec.deps.length||task.deps.some(id=>!spec.deps.includes(id))||
         spec.parentId!==undefined&&task.parentId!==(spec.parentId??undefined)||
+        spec.group!==undefined&&task.group!==spec.group||
         spec.goTests!==undefined&&JSON.stringify(task.goTests)!==JSON.stringify(spec.goTests)||
         spec.description!==undefined&&task.description!==spec.description||
         spec.acceptanceCriteria!==undefined&&(task.acceptanceCriteria?.length!==spec.acceptanceCriteria.length||
@@ -117,6 +122,7 @@ function createTasks(r:Request,{tasks}:Record<string,unknown>){
     if(spec.project&&r.projects?.length)task.scopedProject=true
     task.deps=spec.deps
     if(spec.parentId!=null)task.parentId=spec.parentId
+    if(spec.group)task.group=spec.group
     if(spec.goTests)task.goTests=spec.goTests
     if(spec.description!==undefined)task.description=spec.description
     if(spec.acceptanceCriteria!==undefined)task.acceptanceCriteria=spec.acceptanceCriteria
@@ -140,14 +146,68 @@ const arrangeTasks:FlowTool['run']=(r,{moves},_node,translate)=>{
     movePlanTask(plan,task,target,position)
     return task
   })
-  for(const {id,parentId} of updated){
+  for(const {id,parentId,group} of updated){
     const task=get(r,id)
     if(parentId===undefined)delete task.parentId
     else task.parentId=parentId
+    if(group===undefined)delete task.group
+    else task.group=group
   }
   if(plan.planOrder)r.planOrder=plan.planOrder
   if(plan.collapsedBranches)r.collapsedBranches=plan.collapsedBranches
   return [translate('chat.flow.tasksReordered'),...Array.from(new Set(updated),label)].join('\n')
+}
+
+const taskFields={
+  name:{type:'string',minLength:1,description:'任务名称。'},
+  description:{type:'string',minLength:1,description:'写清任务改动范围、具体产物及交接。'},
+  acceptanceCriteria:{type:'array',minItems:1,items:{type:'string',minLength:1},
+    description:'每项说明验证输入或操作和预期结果。'},
+  project:{type:'string',description:'任务所属的需求关联项目。'},
+  deps:{type:'array',items:{type:'integer',minimum:1},description:'用数字编号引用实际执行前置任务。可以引用本批新任务。'},
+  goTests:{type:'array',minItems:1,items:{type:'array',minItems:1,items:{type:'string',minLength:1}},
+    description:'仅填项目已有 Go 测试包或同目录 Go 文件。每组是一次 go test 的相对路径，不传命令或参数。'}
+}
+
+export const reviewRepairTool:FlowTool={
+  name:'request_review_repairs',
+  description:'整体代码评审不通过且缺陷可直接修复时，在写好本轮完整评审报告后提交修复任务。每项写明对应发现、代码位置、行为影响和验证。此调用是本轮最后一个工具，不与 advance_node 同用。',
+  parameters:{type:'object',additionalProperties:false,required:['summary','tasks'],properties:{
+    summary:{type:'string',minLength:1,description:'面向用户简述整体评审未通过的原因和修复方向。'},
+    tasks:{type:'array',minItems:1,items:{type:'object',additionalProperties:false,
+      required:['name','project','description','acceptanceCriteria','deps','rootCause','blocking','severity','contract','impact'],
+      properties:{...taskFields,...blockerFields}}}
+  }},
+  run:(r,{summary,tasks},node,translate)=>{
+    const flow=r.flow
+    if(node.id!=='review'||flow?.current!=='review'||!r.primaryRoot)
+      throw new LocalizedError('chat.flow.reviewRepairOnly')
+    const implementation=r.tasks.filter(t=>t.kind==='开发')
+    if(!implementation.length||!implementation.every(done))throw new LocalizedError('chat.flow.tasksNotAccepted')
+    if(typeof summary!=='string'||!summary.trim())throw new LocalizedError('chat.flow.summary')
+    if(!Array.isArray(tasks)||!tasks.length)throw new LocalizedError('chat.flow.tasksRequired')
+    const group=translate('chat.flow.reviewRepairGroup')
+    const repairs=tasks.map(raw=>{
+      if(!raw||typeof raw!=='object')throw new LocalizedError('chat.flow.taskFields')
+      const {name,project,description,acceptanceCriteria,deps,goTests}=raw as Record<string,unknown>
+      if(typeof description!=='string'||!description.trim())throw new LocalizedError('chat.flow.taskDescription')
+      if(!Array.isArray(acceptanceCriteria)||!acceptanceCriteria.length)throw new LocalizedError('chat.flow.taskCriteria')
+      if(typeof project!=='string'||!project)throw new LocalizedError('chat.flow.taskProject')
+      if(typeof name==='string'&&implementation.some(t=>t.name===name.trim()&&t.project===project))
+        throw new LocalizedError('chat.flow.duplicateTasks')
+      return {name,project,description,acceptanceCriteria,deps,group,goTests}
+    })
+    const blockers=assessBlockers(flow,tasks)
+    const count=r.tasks.length
+    createTasks(r,{tasks:repairs})
+    const taskIds=r.tasks.slice(count).map(task=>task.id)
+    const round={summary:summary.trim(),taskIds,blockers}
+    flow.reviewRepairs={summary:round.summary,taskIds,history:[...reviewCycle(flow).history,round]}
+    const session=flow.sessions.review
+    if(session)session.deliveryScheduled=false
+    if(r.executionMode!=='manual')scheduleDevelopment(r,taskIds)
+    return translate('chat.flow.repairsCreated',{count:taskIds.length})
+  }
 }
 
 export const deliverableTools:FlowTool[]=[
@@ -156,7 +216,7 @@ export const deliverableTools:FlowTool[]=[
     description:'将完整 Markdown 写入当前节点对应的方案文档。方案补齐后可在同一批调用中推进。',
     parameters:{type:'object',additionalProperties:false,required:['document','markdown'],properties:{
       document:{type:'string',enum:['product','technical'],description:'product 为产品方案，technical 为技术方案。'},
-      markdown:{type:'string',minLength:1,description:'完整方案文档的 Markdown 内容。'}
+      markdown:{type:'string',minLength:1,description:'按 ply-plan-writing 提交完整 Markdown，Ply 自动预览。'}
     }},
     run:(r,args,node)=>{
       if(node?.document&&args.document!==planDocument(node.document))throw new LocalizedError('chat.flow.wrongPlan')
@@ -175,7 +235,8 @@ export const deliverableTools:FlowTool[]=[
           description:'交给开发和审查 Agent 的本任务验收条件。每项说明验证输入或操作和预期结果。'},
         project:{type:'string',description:'需求关联项目的名称。未关联项目时填写空字符串。'},
         deps:{type:'array',items:{type:'integer',minimum:1},description:'执行前置任务的数字编号，例如 2 表示 T2。可以引用本批新任务。没有前置任务时填空数组。'},
-        parentId:{type:['integer','null'],minimum:1,description:'开发计划中的上级开发任务编号，可以引用本批新任务。新建顶层任务时省略或填 null。重复提交已有任务时可省略。'}
+        group:{type:'string',minLength:1,description:'可选的功能分组名称。同名分组仅用于展示，没有任务编号或执行依赖。使用分组时省略 parentId。'},
+        parentId:{type:['integer','null'],minimum:1,description:'已有树形计划中的上级开发任务编号。仅在父任务也交付实际成果时使用。'}
       }}}
     }},
     run:createTasks

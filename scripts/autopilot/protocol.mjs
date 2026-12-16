@@ -21,7 +21,7 @@ export const schemas={
   test:response({summary:string,path:string,code:string}),
   develop:response({summary:string,edits:array(object({path:string,before:string,after:string}))}),
   review:response({...verdict,criteria:array(object(criterion)),issues:array(object({
-    id:string,status:fields(['open','resolved','out-of-scope']),severity,problem:string
+    id:string,status:fields(['open','resolved','out-of-scope','non-blocking']),severity,problem:string
   })),rootCause:string}),
   accept:response({...verdict,criteria:array(object({...criterion,evidence:string})),findings:array(string),scopeDispositions:array(object({
     id:string,status:fields(['in-scope','out-of-scope']),evidence:string
@@ -154,7 +154,7 @@ export function prompt(role,body){
     test:'独立测试使用 node:test 与 node:assert/strict，新路径为 tests/<英文语义名>.test.mjs。若已写入工作副本，返回 path 和空 code；否则用 code 返回全文。',
     develop:'实现本轮分配的开发任务。',
     repair:'根据本轮反馈返修。连续两轮未收敛时，在 summary 记录共同根因与复验点。',
-    review:'你是本轮 CR 主审，可委派原生 ply_cr_reviewer。criteria 只给 id、met，证据写进 HTML。issues 用已有 review.issues 编号，新问题 id 留空；已证实关闭才 resolved，范围争议写 out-of-scope，证据不足的保持 open。省略旧问题则保留原状态；review.otherIssues 由调度器更新。仅 root-cause 模式填写 rootCause。',
+    review:'你是本轮 CR 主审，可按实际风险委派原生 ply_cr_reviewer。按 record.review.mode 执行：full 首次全量；incremental 只复核遗留问题、修复差异和受影响调用链；root-cause 在此范围重审反复失败的共同根因、简化方案与复验依据，并填写 rootCause。criteria 只给 id、met。阻断项（open）必须由本次变更引入或放大，说明触发路径、具体影响、违反的需求或契约及归属；severity 只描述影响，非阻断问题填 non-blocking 并可判 pass。问题和影响标到代码行段，详细依据写在弹窗中。同一根因合并，不为多个等价反例分别返修。已证实关闭才标 resolved；既有阻断项的范围争议用 out-of-scope，交独立验收核定，不能改成 non-blocking 来绕过复核。issues 用已有 review.issues 编号，新问题留空。省略旧问题则保留原状态；review.otherIssues 由调度器更新。',
     accept:'独立验收当前候选。criteria.evidence 给可定位证据。findings 只列必修项，无则 []。scopeDispositions 引用 record.scopeDisputes 的 id，核实后标 in-scope 或 out-of-scope 并给证据；证据不足可省略。'
   }[role]
   const edit=['develop','repair'].includes(role)

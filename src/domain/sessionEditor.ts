@@ -1,7 +1,8 @@
 import {sameDocument} from './documents.ts'
 import {explorerPath,requestFiles,sessionProjects} from './explorer.ts'
-import {planDocument} from './planFiles.ts'
-import {openTask,type EditorTarget,type EditorState,type EditorTab,type Request,type Task,type Workspace} from './workflow.ts'
+import type {FlowNode} from './flowDefinition.ts'
+import {planDocument,requestReviewReportPath} from './planFiles.ts'
+import {openTask,waiting,type EditorTarget,type EditorState,type EditorTab,type Request,type Task,type Workspace} from './workflow.ts'
 
 type RequestFiles=ReturnType<typeof requestFiles>
 
@@ -9,11 +10,16 @@ function planFile(files:RequestFiles,path:string){
   return files.find(file=>file.task?.kind==='设计'&&explorerPath(file.source.path)===explorerPath(path))
 }
 
+function nodeDocument(r:Request,node:FlowNode,files?:RequestFiles){
+  if(node.document)return planFile(files??requestFiles(r),node.document)
+  if(node.id==='review')return requestReviewReportPath(r)
+}
+
 function initialEditor(r:Request,files:RequestFiles):EditorState{
   const editor:EditorState={tabs:[],active:0}
   const node=r.flow?.definition.nodes.find(n=>n.id===r.activeNode)
   if(node){
-    const file=node.document&&planFile(files,node.document)
+    const file=nodeDocument(r,node,files)
     if(file)selectDocument(editor,file)
     return editor
   }
@@ -29,17 +35,24 @@ function initialEditor(r:Request,files:RequestFiles):EditorState{
   return editor
 }
 
-export function selectNodeDocument(r:Request,path:string){
-  const file=planFile(requestFiles(r),path)
+export function selectNodeDocument(r:Request,node:FlowNode){
+  const file=nodeDocument(r,node)
   if(file)selectDocument(r.editor??={tabs:[],active:0},file)
 }
 
+export function canOpenTaskSession(r:Request,task:Task){
+  return task.kind!=='开发'||!waiting(r,task).length
+}
+
 export function openTaskSession(w:Workspace,index:number,task:Task){
-  openTask(w,index,task)
-  if(task.kind!=='设计')return
   const r=w.requests[index]
-  const plan=requestFiles(r).find(file=>file.task===task&&planDocument(file.source.path))
-  if(plan)selectDocument(r.editor??={tabs:[],active:0},plan)
+  if(!r?.tasks.includes(task)||!canOpenTaskSession(r,task))return false
+  openTask(w,index,task)
+  if(task.kind==='设计'){
+    const plan=requestFiles(r).find(file=>file.task===task&&planDocument(file.source.path))
+    if(plan)selectDocument(r.editor??={tabs:[],active:0},plan)
+  }
+  return true
 }
 
 function recoverDraft(r:Request,origin:string,tab:EditorTab,draft:string):EditorTab{
@@ -154,4 +167,24 @@ export function closeDocument(editor:EditorState,tab:EditorTab){
   editor.tabs.splice(index,1)
   if(index<editor.active)editor.active--
   editor.active=Math.max(0,Math.min(editor.active,editor.tabs.length-1))
+}
+
+// Reconcile all open editors after a successful project file operation.
+export function syncProjectEntry(w:Workspace,root:string,path:string,nextPath?:string){
+  const entry=explorerPath(path)
+  const next=nextPath===undefined?undefined:explorerPath(nextPath)
+  for(const {editor} of [w,...w.requests,...w.chats]){
+    if(!editor)continue
+    for(const tab of [...editor.tabs]){
+      if(tab.root!==root||tab.diff==='request')continue
+      const current=explorerPath(tab.path)
+      if(current!==entry&&!current.startsWith(entry+'/'))continue
+      if(next!==undefined){
+        tab.path=next+current.slice(entry.length)
+        if(tab.original)tab.original={...tab.original,path:tab.path}
+      }else if(tab.draft===undefined){
+        closeDocument(editor,tab)
+      }
+    }
+  }
 }

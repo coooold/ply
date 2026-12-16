@@ -1,12 +1,14 @@
-import {done,invalidate,label,state,waiting,type QueuedTurn,type Request,type Task,type Thread,type Workspace,type SoloChat,type TaskChange} from './workflow.ts'
+import {done,invalidate,label,state,taskAutoDelivery,waiting,type QueuedTurn,type Request,type Task,type Thread,type Workspace,type SoloChat,type TaskChange} from './workflow.ts'
+import {reviewRepairsPending} from './autoDelivery.ts'
 import {requestScope} from './directories.ts'
 import type {FileChange} from '../platform/taskChanges.ts'
 import {openTaskSession} from './sessionEditor.ts'
 import {selectNode} from './requestFlow.ts'
-import {conversationOptions} from './agents.ts'
+import {planPending} from './developmentQueue.ts'
+export {planPending,planCandidates,scheduleDevelopment} from './developmentQueue.ts'
 import {planningStep} from './flowDefinition.ts'
 import {requestPlanFile} from './planFiles.ts'
-import {createI18n,LocalizedError} from '../i18n/messages.ts'
+import {createI18n} from '../i18n/messages.ts'
 import {basePack} from '../i18n/registry.ts'
 
 export type Target={channel:Thread,title:string,request?:Request,task?:Task,node?:string,solo?:SoloChat}
@@ -48,8 +50,25 @@ export function runProjects(w:Workspace,target:Target,turn:QueuedTurn){
 }
 export function nextTurn(target:Target){
   const queue=target.channel.queue
-  return queue?.find(turn=>turn.control)??(blocked(target)?undefined:queue?.[0])
+  const control=queue?.find(turn=>turn.control)
+  if(control)return control
+  const clarification=target.channel.clarification
+  if(clarification)return blocked(target,defaultRunLabels,true)?undefined:
+    queue?.find(turn=>turn.clarificationReply===clarification.turnId)
+  return blocked(target)?undefined:queue?.[0]
 }
+
+export function clarificationReply(channel:Thread,turn:QueuedTurn):QueuedTurn{
+  return channel.clarification?{...turn,clarificationReply:channel.clarification.turnId}:turn
+}
+
+export function resumeClarifiedTurn(channel:Thread,turn:QueuedTurn):QueuedTurn{
+  const clarification=channel.clarification
+  if(!clarification||turn.clarificationReply!==clarification.turnId)return turn
+  const {question,impact,originalRequest,execute,quality}=clarification
+  return {...turn,execute,quality,clarificationContext:{question,impact,originalRequest}}
+}
+
 export function resumeInterrupted(channel:Thread,preserveDraft=false){
   const saved=channel.interrupted?.turn
   if(!channel.hold||!saved)return false
@@ -60,10 +79,6 @@ export function resumeInterrupted(channel:Thread,preserveDraft=false){
   return true
 }
 
-export function planPending(r:Request){
-  const flow=r.flow
-  return !!(r.brief&&flow?.current&&planningStep(flow.definition,flow.current))
-}
 const defaultRunLabels=createI18n(basePack.locale).t
 const holdLabels={
   失败:'sidebar.state.failed',
@@ -71,12 +86,14 @@ const holdLabels={
   已停止:'sidebar.state.stopped'
 } as const
 
-export function blocked({request:r,task:t,channel,node}:Target,translate=defaultRunLabels){
+export function blocked({request:r,task:t,channel,node}:Target,translate=defaultRunLabels,ignoreClarification=false){
   if(channel.hold){
     const key=holdLabels[channel.hold]
     return key?translate(key):channel.hold
   }
   if(r?.paused)return translate('sidebar.queuePaused')
+  if(node==='review'&&r&&reviewRepairsPending(r))return translate('chat.flow.waitingReviewRepairs')
+  if(channel.clarification&&!ignoreClarification)return translate('sidebar.state.clarification')
   if(r?.flow&&node&&node===r.flow.current){
     const step=planningStep(r.flow.definition,node)
     const design=step&&'document' in step?requestPlanFile(r,step.document)?.task:undefined
@@ -114,6 +131,7 @@ export function taskTreeActions(request:Request,task:Task,running:Running[]){
     running.some(job=>job.channel===channel))return
   const resuming=!!(channel.hold&&channel.interrupted)
   // Waiting turns behind an interruption cannot run until the Agent addresses it.
+  if(channel.clarification)return
   if(channel.queue?.length&&(!resuming||channel.queue.some(turn=>turn.control)))return
   const start=resuming?'sidebar.taskStart.resume':taskStartByPhase[task.phase]
   const passReviewAndCommit=canPassReviewAndCommit(request,task,running)
@@ -123,6 +141,7 @@ export function taskTreeActions(request:Request,task:Task,running:Running[]){
 export function readyTurns(w:Workspace,running:Running[]){
   const all=targets(w)
   const occupied=new Set<string>()
+  const uncommitted=new Map<string,Set<Task>>()
   const claim=(roots:string[])=>roots.forEach(root=>occupied.add(root))
   const busy=new Set(running.map(j=>j.channel))
   for(const job of running)if(job.roots)claim(job.roots)
@@ -135,15 +154,34 @@ export function readyTurns(w:Workspace,running:Running[]){
   for(const item of all){
     if(item.channel.active||busy.has(item.channel))claimRequest(item)
     if(item.channel.active||item.task?.draft||busy.has(item.channel))claim(rootsOf(item))
+    const {request,task}=item
+    if(request&&task?.kind==='开发'&&taskAutoDelivery(request,task)&&!done(task)){
+      for(const change of task.changes??[]){
+        if(change.commit)continue
+        let owners=uncommitted.get(change.root)
+        if(!owners)uncommitted.set(change.root,owners=new Set())
+        owners.add(task)
+      }
+    }
   }
-  const candidates=all.filter(x=>!x.channel.active&&!busy.has(x.channel)&&nextTurn(x))
-  candidates.sort((a,b)=>nextTurn(a)!.at-nextTurn(b)!.at)
+  const candidates=all.flatMap(item=>{
+    const turn=!item.channel.active&&!busy.has(item.channel)&&nextTurn(item)
+    return turn?[{item,turn}]:[]
+  })
+  candidates.sort((a,b)=>a.turn.at-b.turn.at)
   const ready:Target[]=[]
-  for(const item of candidates){
+  for(const {item,turn} of candidates){
     if(running.length+ready.length>=w.limit)break
     if(item.request&&(activeNodes.has(item.request)||item.node&&activeRequests.has(item.request)))continue
-    const roots=runProjects(w,item,nextTurn(item)!).map(project=>project.root)
+    const roots=runProjects(w,item,turn).map(project=>project.root)
     if(roots.some(root=>occupied.has(root)))continue
+    // Don't start another automatic development turn on top of an unpublished
+    // task. Recovery and quality turns can still drain existing ownership.
+    if(item.task&&turn.automatic&&turn.execute&&!turn.quality&&!turn.resume&&!turn.clarificationReply&&
+      roots.some(root=>{
+        const owners=uncommitted.get(root)
+        return owners&&(owners.size>1||!owners.has(item.task!))
+      }))continue
     ready.push(item)
     claim(roots)
     claimRequest(item)
@@ -182,14 +220,16 @@ export function inbox(w:Workspace){
     const {request:r,task:t,channel}=item
     if(channel.active)return []
     const status=t?state(r!,t):''
+    const automatic=r&&(t?taskAutoDelivery(r,t):r.autoDeliver)
     const reason=t&&r?.gitFlow?.mergeError&&r.tasks.find(x=>x.kind==='开发')===t?'合并待处理':
       channel.hold?('执行'+channel.hold):
+      channel.clarification?'待澄清':
       channel.awaitingReply?'待回复':
       channel.queue?.some(q=>q.quality)?'':
-      r?.autoDeliver&&channel.queue?.length&&!t?.draft&&!channel.pending&&!blocked(item)?'':
-      r?.autoDeliver&&!channel.queue?.length&&!r.paused&&(
+      automatic&&channel.queue?.length&&!t?.draft&&!channel.pending&&!blocked(item)?'':
+      automatic&&!channel.queue?.length&&!r?.paused&&(
         (t?.phase==='开发'&&status==='可执行')||
-        (item.node===r.flow?.current&&channel.deliveryScheduled===true&&!channel.messages.length))?'待执行':
+        (item.node===r?.flow?.current&&channel.deliveryScheduled===true&&!channel.messages.length))?'待执行':
       ['人工接管','待确认','待验收'].includes(status)?status:
       t&&status==='可执行'&&t.phase==='审查'?'待审查':
       t&&status==='可执行'&&t.phase==='测试'?(t.run?.rev===t.rev&&!t.run.passed?'测试失败':'待测试'):
@@ -242,21 +282,4 @@ export function attributeChanges(r:Request,t:Task,before:FileChange[],after:File
     t.changes=changes
   }
   return changed
-}
-
-export function planCandidates(request:Request){
-  if(request.paused||planPending(request))return []
-  return request.tasks.filter(t=>t.kind==='开发'&&!done(t)&&t.phase==='开发'&&!t.talk.queue?.length&&!t.talk.active&&!t.talk.hold)
-}
-
-export function scheduleDevelopment(request:Request){
-  const candidates=planCandidates(request)
-  if(!request.primaryRoot)throw new LocalizedError('chat.tool.noDeliveryProject')
-  request.autoDeliver=true
-  for(const task of candidates){
-    const channel=task.talk
-    channel.queue=[{id:crypto.randomUUID(),at:Date.now(),automatic:true,execute:true,
-      text:'请根据需求方案完成当前任务，验证改动并说明结果。',options:conversationOptions(channel)}]
-  }
-  return candidates.length
 }

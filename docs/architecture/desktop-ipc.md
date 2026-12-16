@@ -5,6 +5,7 @@
 | 行为 | 前端与命令 | 原生服务 |
 | --- | --- | --- |
 | 工作区与独立存储 | [persistence](../../src/platform/persistence.ts) → `load`、`save`、`load_extensions`、`save_extensions`、`save_chat_image`、`read_chat_image` | [Store](../../native/src/lib.rs) 在 SQLite 校验快照修订并读写各类数据 |
+| 文件管理与外部打开 | [projects](../../src/platform/projects.ts) → `rename_project_entry`、`delete_project_entry`、`reveal_project_entry`、`open_project_html` | 项目根与相对路径定位磁盘项。重命名传入新名称并返回新相对路径，删除移入系统回收站；文件管理器定位和浏览器打开不写入编辑草稿 |
 | 项目文件、搜索和方案 | [projects](../../src/platform/projects.ts)、[useSearch](../../src/ui/useSearch.ts)、[planStorage](../../src/platform/planStorage.ts) → `read_project`、`search_project_files`、`write_project`、`read_plan_file`、`write_plan_file` 等 | [repository](../../native/src/repository.rs) 解析授权根及相对路径，核对文件或方案各自的写入快照 |
 | 分支、工作树与需求清理 | [gitFlow](../../src/platform/gitFlow.ts) → `prepare_git_flow`、`verify_git_flow`、`activate_git_flow`、`finish_git_flow`、`auto_merge_git_flow`。[DeleteRequirement](../../src/ui/DeleteRequirement.tsx) → `delete_requirement` | [Tauri workflow](../../src-tauri/src/workflow.rs) 协调授权、SQLite 与 [git_flow](../../native/src/git_flow.rs) |
 | 归档 Git 状态 | [gitFlow](../../src/platform/gitFlow.ts) → `git_workspace_status`，传入 `root` | [repository](../../native/src/repository.rs) 返回授权工作区当前的 `branch`、`head` 和完整 `changes`。状态包含暂存、工作树修改、未跟踪、删除和子模块，重命名项包含 `originalPath` |

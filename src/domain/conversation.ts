@@ -138,7 +138,7 @@ export function decideTask(w:Workspace,r:Request,t:Task,input:string){
       return say(r.paused?'本需求已暂停。草稿仍可编辑。':'已按前置条件恢复调度。')
     }
     if(commands.navigation.test(cmd))return say('请在左侧任务树选择任务，或用全局搜索定位。')
-    if(commands.add.test(cmd))return say('请点击左侧需求标题旁的「新建任务」，选择项目和前置任务。')
+    if(commands.add.test(cmd))return say('请点击左侧「开发计划拆解」旁的「新建任务」，填写任务名称并选择执行者。')
     if(/进度|状态|为什么|如何|等待|卡住|下一步|阻塞|检查项|测试范围|测试内容|测什么|验证范围/.test(cmd)&&!cmd.startsWith('退回')&&!cmd.startsWith('测试通过'))return say(answer(w,r,t,cmd))
     if(commands.diff.test(cmd)){t.view='diff';return say('已打开当前任务的变更。')}
     if(commands.report.test(cmd)){t.view='test';return say('已打开当前版本的测试报告。')}

@@ -1,5 +1,5 @@
-import {useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {FileText,FileDiff,FolderOpen,Save,X,ArrowLeft,ArrowRight,Braces,ListTree,RefreshCw,LocateFixed,PanelRightClose,CopyX} from 'lucide-react'
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
+import {SquarePen,Eye,CodeXml,ExternalLink,FileText,FileDiff,FolderOpen,Save,X,ArrowLeft,ArrowRight,Braces,ListTree,RefreshCw,LocateFixed,PanelRightClose,CopyX} from 'lucide-react'
 import {useSidebarMenu} from './SidebarMenu'
 import {diffLines} from 'diff'
 import {useApp} from './context'
@@ -7,13 +7,15 @@ import {useI18n} from '../i18n/index.ts'
 import {attributeChanges} from '../domain/taskRuns.ts'
 import {snapshot,type FileChange} from '../platform/taskChanges.ts'
 import {affected,done,label,invalidate,type DocumentPath,type EditorTab,type EditorTheme,type Source} from '../domain/workflow.ts'
-import {planDocument} from '../domain/planFiles.ts'
+import {readPlan} from '../platform/planStorage.ts'
+import {incompletePlan,planDocument,requestReviewReportPath} from '../domain/planFiles.ts'
 import {savePlan} from '../application/planActions.ts'
 import {closeDocument} from '../domain/sessionEditor.ts'
 import {sameDocument} from '../domain/documents.ts'
-import {explorerPath} from '../domain/explorer.ts'
+import {explorerPath,requestChangeTree,requestFileHistory} from '../domain/explorer.ts'
 import {exportSource,flush,invoke} from '../platform/persistence'
-import {readFile,readProjectDiff} from '../platform/projects'
+import {openProjectHtml,readFile,readProjectDiff} from '../platform/projects'
+import {TaskFilePreview} from './TaskChanges'
 import {FileTree} from './ProjectFiles'
 import {CodeEditor,type CodeActions} from './CodeEditor'
 import {MarkdownEditor,MarkdownMode,isMarkdown} from './MarkdownEditor'
@@ -67,9 +69,10 @@ function EditorTabs({close,reveal}:{close:(...tabs:EditorTab[])=>void,reveal:(ta
   const {tabs:files,documentPath,openDocument,projects}=useApp()
   const {menu,copy}=useSidebarMenu()
   const active=files.indexOf(documentPath!)
-  const names=files.map(file=>explorerPath(file.path).split('/').at(-1)!+(file.diff?' · Git 差异':''))
+  const suffix=(file:EditorTab)=>file.diff==='request'?' · 本需求变更':file.diff?' · Git 差异':''
+  const names=files.map(file=>explorerPath(file.path).split('/').at(-1)!+suffix(file))
   const tabs=files.map((file,view)=>{
-    const name=names[view],title=file.name+' / '+file.path+(file.diff?' · Git 差异':'')
+    const name=names[view],title=file.name+' / '+file.path+suffix(file)
     return {view,name:names.indexOf(name)===names.lastIndexOf(name)?name:title,dirty:file.draft!==undefined,title,diff:!!file.diff}
   })
   function tabMenu(view:number){
@@ -157,6 +160,73 @@ function EditorTabs({close,reveal}:{close:(...tabs:EditorTab[])=>void,reveal:(ta
 type Place=DocumentPath&Position
 const jumps=new WeakMap<object,{back:Place[],forward:Place[]}>()
 const sourceTabs=new WeakSet<EditorTab>()
+const planModes=new WeakMap<EditorTab,'preview'|'edit'|'source'>()
+
+function HtmlPreview({text,title,openLine}:{text:string,title:string,openLine?:(root:string,path:string,line:number)=>void}){
+  const lineObserver=useRef<MutationObserver | undefined>(undefined)
+  useLayoutEffect(()=>()=>lineObserver.current?.disconnect(),[])
+  const latestOpenLine=useRef(openLine)
+  useLayoutEffect(()=>{latestOpenLine.current=openLine},[openLine])
+  const srcDoc=useMemo(()=>{
+    // Packaged Tauri builds add a style nonce to the CSP inherited by srcdoc.
+    const nonce=document.querySelector<HTMLStyleElement>('#ply-startup-style')?.nonce
+    if(!nonce&&!text.includes('#'))return text
+    const doc=new DOMParser().parseFromString(text,'text/html')
+    if(nonce)for(const style of doc.querySelectorAll('style'))style.setAttribute('nonce',nonce)
+    // A srcdoc frame resolves bare fragments against the parent application's URL.
+    for(const link of doc.querySelectorAll('a[href^="#"]'))link.setAttribute('href','about:srcdoc'+link.getAttribute('href'))
+    return (doc.doctype?'<!doctype html>':'')+doc.documentElement.outerHTML
+  },[text])
+  return <iframe className="html-preview" title={title} sandbox={openLine?'allow-same-origin':''} srcDoc={srcDoc}
+    onLoad={openLine?event=>{
+      lineObserver.current?.disconnect()
+      const doc=event.currentTarget.contentDocument
+      if(!doc||doc.URL.split('#',1)[0]!=='about:srcdoc')return
+      // WebKit suppresses even parent-installed click listeners in a scriptless
+      // sandbox. Native disclosure still works; observe its state from Ply.
+      const observer=new MutationObserver(records=>{
+        for(const record of records){
+          const toggle=record.target as HTMLDetailsElement
+          if(!toggle.open)continue
+          toggle.open=false
+          const link=toggle.firstElementChild
+          const file=toggle.closest('[data-ply-root][data-ply-path]')
+          const root=file?.getAttribute('data-ply-root'),path=file?.getAttribute('data-ply-path')
+          const line=link?.getAttribute('data-ply-line')??'',number=Number(line)
+          if(root&&path&&/^[1-9]\d*$/.test(line)&&Number.isSafeInteger(number))latestOpenLine.current?.(root,path,number)
+        }
+      })
+      lineObserver.current=observer
+      for(const link of doc.querySelectorAll(':is(.prr,.ply-plan) a[data-ply-line]')){
+        const toggle=doc.createElement('details'),summary=doc.createElement('summary')
+        for(const attr of ['class','title','aria-label','data-ply-line']){
+          const value=link.getAttribute(attr)
+          if(value)summary.setAttribute(attr,value)
+        }
+        summary.append(...link.childNodes)
+        toggle.append(summary)
+        link.replaceWith(toggle)
+        observer.observe(toggle,{attributes:true,attributeFilter:['open']})
+      }
+    }:undefined}/>
+}
+
+function PlanPreview({text,projects,openLine}:{text:string,projects:readonly {name:string;root?:string}[],openLine:(root:string,path:string,line:number)=>void}){
+  const {t:tr}=useI18n()
+  const localProjects=projects.flatMap(({name,root})=>root?[{name,root}]:[])
+  const projectRefs=JSON.stringify(localProjects)
+  const [result,setResult]=useState<{text:string;projectRefs:string;html?:string}>()
+  useEffect(()=>{
+    let active=true
+    import('./planPreview').then(({renderPlanPreview})=>renderPlanPreview(text,localProjects))
+      .then(html=>{if(active)setResult({text,projectRefs,html})})
+      .catch(()=>{if(active)setResult({text,projectRefs})})
+    return ()=>{active=false}
+  },[text,projectRefs])
+  const current=result?.text===text&&result.projectRefs===projectRefs?result:undefined
+  return current?.html?<HtmlPreview title={tr('editor.preview')} text={current.html} openLine={openLine}/>:
+    <p className="muted" role="status">{tr(current?'editor.previewFailed':'editor.previewLoading')}</p>
+}
 
 function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
   const {w,r,t,projects,files,running,edit,notify,exclusive,jump,loadProject,editor,openDocument,scope}=useApp()
@@ -164,12 +234,7 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
   const code=useRef<CodeActions>(null)
   const [,redraw]=useState(0)
   const markdown=isMarkdown(tab.path)
-  const visual=markdown&&!sourceTabs.has(tab)
-  function switchMode(source:boolean){
-    if(source)sourceTabs.add(tab)
-    else sourceTabs.delete(tab)
-    redraw(n=>n+1)
-  }
+  const html=/\.html?$/i.test(tab.path)
   const appliedJump=useRef<typeof jump>(undefined)
   const history=jumps.get(editor)??{back:[],forward:[]}
   const visible=(item:Place)=>item.root?scope.some(p=>p.root===item.root):files.some(f=>sameDocument(f,item))
@@ -200,6 +265,13 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
   const folder=!!w.projects?.find(p=>p.root===tab.root)?.folder
   const doc=files.find(f=>sameDocument(f,tab))
   const plan=doc?.task?.kind==='设计'&&planDocument(doc.source.path)?doc:undefined
+  const report=html&&w.chat<0&&r?requestReviewReportPath(r):undefined
+  const reviewing=!!report&&sameDocument(report,tab)
+  function openPreviewLine(root:string,path:string,line:number){
+    const project=scope.find(p=>p.root===root)
+    if(!project||/^(?:[\\/]|[a-z]:)/i.test(path)||path.split(/[\\/]/).includes('..'))return
+    openDocument({name:project.name,root,path},line)
+  }
   const flow=r?.flow
   const designNode=plan&&flow?.definition.nodes.find(node=>node.document&&planDocument(node.document)===planDocument(plan.source.path))
   const designChannel=designNode&&flow?.sessions[designNode.id]
@@ -213,17 +285,34 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
   const text=plan?proposal?.text??source?.text:tab.draft??source?.text
   const dirty=!plan&&tab.draft!==undefined
   const comparing=diff===tab
+  const planMode=plan?(planModes.get(tab)??(incompletePlan(text??'')?'edit':'preview')):undefined
+  const visual=planMode?planMode!=='source':(markdown||html)&&!sourceTabs.has(tab)
+  function switchPlanMode(mode:'preview'|'edit'|'source'){
+    planModes.set(tab,mode)
+    redraw(n=>n+1)
+  }
+  function switchMode(source:boolean){
+    if(planMode){switchPlanMode(source?'source':'edit');return}
+    if(source)sourceTabs.add(tab)
+    else sourceTabs.delete(tab)
+    redraw(n=>n+1)
+  }
   useEffect(()=>showDiff(undefined),[tab])
   useEffect(()=>{
     if(!tab.root||plan)return
     let active=true
     setLoaded(previous=>previous?.tab===tab?previous:undefined)
-    readFile(tab.root,tab.path).then(source=>{
+    const read=reviewing?readPlan(r,tab.root,tab.path):readFile(tab.root,tab.path)
+    read.then(source=>{
+      if(!source){
+        if(active)setLoaded({tab,error:tr('editor.noReport')})
+        return
+      }
       if(expectedBranch&&expectedBranch!==source.branch)throw Error('当前分支与需求不符。请切回 '+expectedBranch+' 后刷新项目。')
       if(active)setLoaded({tab,source})
     }).catch(error=>{if(active)setLoaded({tab,error:String(error)})})
     return ()=>{active=false}
-  },[tab,tab.root,tab.path,project,expectedBranch,plan])
+  },[tab,tab.root,tab.path,project,expectedBranch,plan,reviewing,reviewing&&r.reviewReport])
   useEffect(()=>{
     if(jump?.tab!==tab||!source||appliedJump.current===jump)return
     showDiff(undefined)
@@ -252,6 +341,7 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
     if(!source||!writable)return
     if(plan){
       if(value===source.text)return
+      if(planMode==='edit')planModes.set(tab,'edit')
       if(accepted.length)proposeRevision({tab,text:value})
       else updatePlan(value)
       return
@@ -261,7 +351,7 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
         delete tab.draft
         delete tab.original
       }else{
-        tab.original??={...source,path:tab.path}
+        tab.original??={...source,path:reviewing?source.path:tab.path}
         tab.draft=value
       }
     })
@@ -283,7 +373,7 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
       let current:FileChange[]|undefined
       if(tab.root){
         await flush()
-        await invoke('write_project',{root:tab.root,path:tab.path,expected:source.text,head:source.head??'',text,branch:expectedBranch??source.branch})
+        await invoke('write_project',{root:tab.root,path:reviewing?source.path:tab.path,expected:source.text,head:source.head??'',text,branch:expectedBranch??source.branch})
         setLoaded({tab,source:{...source,text}})
         if(owner){
           try{current=(await snapshot(tab.root)).filter(file=>file.path===tab.path)}
@@ -344,8 +434,19 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
       {canForward()&&<button title="前进 (Alt + →)" aria-label="前进" onClick={forward}><ArrowRight/></button>}
       <span title={(tab.root??tab.name)+' / '+tab.path}>{tab.name} / {displayPath}</span>
       {writing?<small className="blue">{writing.testing?tr('chat.editorTesting'):tr('chat.editorWriting',{agent:writing.agent})}</small>:plan&&blocked?<small>请先处理受影响任务的编辑或执行</small>:folder?<small>编辑副本</small>:dirty?<small className="blue">未保存</small>:null}
-      {source&&!comparing&&markdown&&<MarkdownMode source={!visual} onChange={switchMode}/>}
-      {source&&!comparing&&!markdown&&<>
+      {source&&!comparing&&planMode&&<div className="markdown-mode" role="group" aria-label={tr('editor.planMode')}>
+        <button title={tr('editor.preview')} aria-label={tr('editor.preview')} aria-pressed={planMode==='preview'} onClick={()=>switchPlanMode('preview')}><Eye/></button>
+        <button title={tr('editor.editPlan')} aria-label={tr('editor.editPlan')} aria-pressed={planMode==='edit'} onClick={()=>switchPlanMode('edit')}><SquarePen/></button>
+        <button title={tr('editor.source')} aria-label={tr('editor.source')} aria-pressed={planMode==='source'} onClick={()=>switchPlanMode('source')}><CodeXml/></button>
+      </div>}
+      {source&&!comparing&&markdown&&!planMode&&<MarkdownMode source={!visual} onChange={switchMode}/>}
+      {source&&!comparing&&html&&<>
+        <button title={tr('editor.preview')} aria-label={tr('editor.preview')} aria-pressed={visual} onClick={()=>switchMode(false)}><Eye/></button>
+        <button title={tr('editor.source')} aria-label={tr('editor.source')} aria-pressed={!visual} onClick={()=>switchMode(true)}><CodeXml/></button>
+      </>}
+      {html&&tab.root&&(!reviewing||source)&&<button title={tr('editor.browser')} aria-label={tr('editor.browser')}
+        onClick={()=>openProjectHtml(tab.root!,disk?.source?.path??tab.path).catch(error=>notify(String(error)))}><ExternalLink/></button>}
+      {source&&!comparing&&!markdown&&!visual&&<>
         <button title="转到定义 (F12 或 ⌘ / Ctrl + 单击)" aria-label="转到定义" onClick={()=>code.current?.definition()}><ListTree/></button>
         {!writing&&<button title="代码补全 (Ctrl + 空格)" aria-label="代码补全" onClick={()=>code.current?.complete()}><Braces/></button>}
       </>}
@@ -355,6 +456,8 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
     <div className="content">
       {!source?<p className="muted" role="status">{disk?.error||'正在读取文件…'}</p>:
         comparing?<Changes f={source} before={dirty?source.text:source.base} after={text}/>:
+        visual&&html?<HtmlPreview key={reviewing?'review':'html'} title={tr('editor.preview')} text={text!} openLine={reviewing?openPreviewLine:undefined}/>:
+        planMode==='preview'?<PlanPreview text={text!} projects={scope} openLine={openPreviewLine}/>:
         visual?<MarkdownEditor scope={tab} path={tab.path} text={text!} writable={writable} onChange={change} focusEmpty editorTheme={editorTheme}/>:
         <CodeEditor ref={code} root={tab.root} path={tab.path} scope={tab} notify={notify} onBack={back} onForward={forward}
           canBack={canBack} canForward={canForward}
@@ -364,12 +467,13 @@ function FileContent({tab,editorTheme}:{tab:EditorTab,editorTheme:EditorTheme}){
 }
 
 export function Editor({editorTheme}:{editorTheme:EditorTheme}){
-  const {w,r,editor,documentPath,openDocument,edit,scope,connect,modal}=useApp()
+  const {w,workspaceName,r,editor,documentPath,openDocument,edit,scope,connect,modal}=useApp()
   const [reveal,locate]=useState(0)
   const [batch,confirm]=useState<EditorTab[]>([])
   const pending=batch[0]
   const dialog=useRef<HTMLDialogElement>(null)
   const home=w.chat<0&&!r
+  const historyTree=w.chat<0&&r?requestChangeTree(r):undefined
   useEffect(()=>{if(pending)dialog.current?.showModal()},[pending])
   function close(...tabs:EditorTab[]){
     const dirty=tabs.filter(tab=>tab.draft!==undefined&&pending!==tab)
@@ -379,12 +483,13 @@ export function Editor({editorTheme}:{editorTheme:EditorTheme}){
     confirm(dirty)
   }
   return <section className="work" aria-label="工作区">
-    <FileTree close={close} reveal={reveal} key={w.chat>=0?'chat'+w.chat:'request'+w.active}/>
+    <FileTree historyTree={historyTree} reveal={reveal} key={w.chat>=0?'chat'+w.chat:'request'+w.active}/>
     {documentPath?<><EditorTabs close={close} reveal={tab=>{openDocument(tab);locate(n=>n+1)}}/>
-      {documentPath.diff?<GitDiff doc={documentPath} key={JSON.stringify([documentPath.root,documentPath.path])}/>:<FileContent tab={documentPath} editorTheme={editorTheme}/>}</>:
+      {documentPath.diff==='request'?<TaskFilePreview key={JSON.stringify([r.id,documentPath.root,documentPath.path])}
+        history={requestFileHistory(historyTree??[],documentPath.root,documentPath.path)}/>:documentPath.diff?<GitDiff doc={documentPath} key={JSON.stringify([documentPath.root,documentPath.path])}/>:<FileContent tab={documentPath} editorTheme={editorTheme}/>}</>:
     <div className="workspace-start">
       <FolderOpen aria-hidden="true"/>
-      <h1>{scope[0]?.name??(home?w.settings.workspace:'尚未打开文件')}</h1>
+      <h1>{scope[0]?.name??(home?workspaceName:'尚未打开文件')}</h1>
       <p>{scope.length?'从项目文件树选择文件，或双击 Shift 搜索。':home?'添加本地项目以浏览和编辑文件。':w.chat>=0?'在左侧会话旁关联项目。':'右键点击左侧需求，在「工作空间配置」中关联项目。'}</p>
       {home&&<button className="primary" onClick={()=>scope.length?modal('newRequest'):connect()}>{scope.length?'创建第一个需求':'选择目录'}</button>}
     </div>}

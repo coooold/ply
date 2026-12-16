@@ -32,14 +32,15 @@
 .extensionStatus input:checked{background:#3d71d0}
 .extensionStatus input:checked::before{left:15px}
 .extensionStatus input:focus-visible{outline-offset:2px}
-.extensionEditor{display:grid;min-width:0;gap:6px;padding-top:6px;border-top:1px solid var(--line)}
-.extensionEditorHeader{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.extensionEditorHeader h3{margin:0;font-size:12px;font-weight:600}
 .extensionRemove{color:#f0a5a4}
-.extensionFieldPair{display:grid;grid-template-columns:minmax(0,1fr) 128px;gap:8px}
 .extensionField{display:grid;min-width:0;gap:3px}
 .skillRepositoryRow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
-.extensionField select{width:100%;min-height:28px}
 .extensionInput{width:100%;min-height:28px;padding:4px 8px;border:1px solid #434b56;border-radius:5px;background:#1a1d21}
 .extensionCode{font:13px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace}
-textarea.extensionInput{min-height:60px;max-height:200px;resize:vertical}
+.mcpList{max-height:min(330px,45vh)}
+.mcpDialog textarea{display:block;height:clamp(150px,36vh,320px);resize:vertical;max-height:55vh;padding:10px;tab-size:2}
+.mcpDialog textarea[aria-invalid=true]{border-color:var(--amber)}
+.mcpResults{max-height:16vh;overflow:auto;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+.mcpResults:not(:empty){margin-top:8px}
+.mcpActions{margin-top:14px;justify-content:flex-end}
+.mcpActions button:first-child{margin-right:auto}

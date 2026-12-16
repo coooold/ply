@@ -49,7 +49,7 @@ test('旧的变更待核对记录不妨碍有当版审查和通过测试的任�
   const downstreamStatus=()=>schedule(workspace).rows.find(row=>row.t===downstream).status
   assert.equal(downstreamStatus(),'等待依赖')
 
-  reviewTask(requirement,task,defaultAgentOptions('Codex'))
+  reviewTask(task,defaultAgentOptions('Codex'))
   const review=task.talk.queue.shift().quality
   applyReview(requirement,task,review,'Codex','{"passed":true,"summary":"金额列按分输出"}')
   const verification=task.talk.queue.shift().quality

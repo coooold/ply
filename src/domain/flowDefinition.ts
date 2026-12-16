@@ -1,6 +1,7 @@
+import type {RepairRound} from './reviewPolicy.ts'
 import type {Thread} from './workflow.ts'
 import {planFiles,type PlanDocument} from './planFiles.ts'
-import type {createI18n} from '../i18n/messages.ts'
+import {createI18n} from '../i18n/messages.ts'
 import type {MessageKey} from '../i18n/registry.ts'
 
 export type FlowNode = {
@@ -16,6 +17,8 @@ export type RequestFlow = {
   current:string|null
   sessions:Record<string,Thread>
   results:Record<string,string>
+  reviewRepairs?:{summary:string,taskIds:number[],history?:RepairRound[]}
+  reviewVerdict?:'pass'|'pass_with_notes'
 }
 
 // Match only shipped instructions when opening older requests; keep user-edited instructions.
@@ -25,9 +28,9 @@ const legacyReviewInstruction='按方案和验收条件检查实际代码变更�
 const legacyReviewEnd='尚未实现或有待修复项时列出阻塞原因，留在本节点。'
 const legacyInstructions:Readonly<Record<string,readonly string[]>>={
   product:['结合需求和已有产品方案明确用户场景、范围和可验证的验收条件。用 write_plan 保存完整产品方案，再推进节点。'],
-  technical:['依据 upstreamPlans 中已保存的产品方案和项目现状设计接口、实现步骤、项目分工及验证方式。用 write_plan 保存完整技术方案，再推进节点。'],
-  plan:[legacyPlanInstruction,'将方案拆成可独立执行的开发任务，说明验收方式，核对已有任务和技术方案依赖。'+planTreeInstruction],
-  review:[legacyReviewInstruction+legacyReviewEnd,
+  technical:['依据 upstreamPlans 中已保存的产品方案和项目现状设计接口、实现步骤、项目分工及验证方式。用 write_plan 保存完整技术方案，再推进节点。','依据 upstreamPlans 完成技术方案。'],
+  plan:[legacyPlanInstruction,'将方案拆成可独立执行的开发任务，说明验收方式，核对已有任务和技术方案依赖。'+planTreeInstruction,'依据 upstreamPlans 和 workflow.plan 拆解开发计划。'],
+  review:['完成整体 CR。',legacyReviewInstruction+legacyReviewEnd,
     legacyReviewInstruction+'有关联项目时，用文件工具将完整离线会议报告写到技术方案旁的 review.html。'+legacyReviewEnd],
   archive:['核对任务验收、代码评审和测试结果，汇总方案、交付版本和验证记录。用 advance_node 提交归档摘要，Ply 会检查关联仓库的待提交改动。有阻塞时说明原因，处理后在本节点重试。']
 }
@@ -50,10 +53,10 @@ export const defaultFlow:FlowDefinition = {
     {id:'product',title:'产品方案设计',document:planFiles.product,tools:['write_plan'],
       instruction:'完成产品方案。'},
     {id:'technical',title:'技术方案设计',document:planFiles.technical,tools:['write_plan'],
-      instruction:'依据 upstreamPlans 完成技术方案。'},
+      instruction:'完成技术方案。'},
     {id:'plan',title:'开发计划拆解',tools:['create_tasks','arrange_tasks'],
-      instruction:'依据 upstreamPlans 和 workflow.plan 拆解开发计划。'},
-    {id:'review',title:'代码评审',instruction:'完成整体 CR。'},
+      instruction:'拆解开发计划。'},
+    {id:'review',title:'代码评审',instruction:'按 reviewContext 评审。首审全量，返修后默认只复查未决问题、修复差异与相关回归。'},
     {id:'archive',title:'需求归档',instruction:'完成需求归档。'}
   ]
 }
@@ -69,6 +72,21 @@ const planningSteps:ReadonlyMap<string,PlanningStep>=new Map<string,PlanningStep
 
 export function planningStep(definition:FlowDefinition,id:string){
   if(definition.id===defaultFlow.id)return planningSteps.get(id)
+}
+
+const nodeRequests=new Map<string,MessageKey>([
+  ['product','chat.request.product'],
+  ['technical','chat.request.technical'],
+  ['plan','chat.request.plan'],
+  ['review','chat.request.review'],
+  ['archive','chat.request.archive']
+])
+
+// This is the user-facing Chat input; node instructions stay in the harness context.
+export function nodePrompt(definition:FlowDefinition,node:FlowNode,translate=createI18n(undefined).t,resume=false){
+  const request=definition.id===defaultFlow.id?nodeRequests.get(node.id):undefined
+  return !resume&&request?translate(request):
+    translate(resume?'chat.request.resume':'chat.request.start',{name:nodeTitle(definition,node,translate)})
 }
 
 const nodeTitles=new Map<string,MessageKey>([
@@ -90,10 +108,11 @@ export function upgradePlanningDefinition(definition:FlowDefinition):FlowDefinit
   const nodes=definition.nodes.map(node=>{
     const builtIn=defaultFlow.nodes.find(item=>item.id===node.id)
     const stock=!!builtIn&&(legacyInstructions[node.id]?.includes(node.instruction)||node.instruction===builtIn.instruction)
-    const instruction=stock?builtIn.instruction:node.instruction
+    const instruction=stock?builtIn.instruction:node.id==='plan'&&node.instruction.endsWith(' '+planTreeInstruction)?
+      node.instruction.slice(0,-planTreeInstruction.length-1):node.instruction
     const tools=node.tools
     if(node.id==='plan'&&tools?.includes('create_tasks')&&!tools.includes('arrange_tasks'))
-      return {...node,tools:[...tools,'arrange_tasks'],instruction:stock?instruction:instruction+' '+planTreeInstruction}
+      return {...node,tools:[...tools,'arrange_tasks'],instruction}
     return instruction===node.instruction?node:{...node,instruction}
   })
   return nodes.some((node,i)=>node!==definition.nodes[i])?{...definition,nodes}:definition

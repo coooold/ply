@@ -38,6 +38,8 @@ npm run doctor
 npm run desktop
 ```
 
+`npm run desktop` 启动橙色图标的测试版，默认使用 `~/ply-test`，可与正式版（`~/ply`）同时运行。详见[用正式版开发 Ply](docs/isolated.md)。
+
 修改前用 `npm run work -- start` 记录需求基线，调试时用 `npm run work -- quick`，完成后用 `npm run work` 按本次差异验证。界面调试可用 `npm run dev:isolated` 复用带测试仓库和独立数据库的[隔离实例](docs/isolated.md)。用 `npm run cache -- stats` 查看缓存占用。
 
 - [架构导航](ARCHITECTURE.md)按用户操作定位源码、状态与原生命令。新增流程节点或工具见[工作流扩展](docs/architecture/workflow.md)。

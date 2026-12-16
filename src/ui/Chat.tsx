@@ -141,7 +141,7 @@ export function Chat(){
     edit(()=>{channel.composer=applyConversationOptions(channel,patch)})
   }
   return <section id="workspace-chat" className="chat session-chat" aria-label={title}>
-    <ChatLog channel={channel} run={run}/>
+    <ChatLog channel={channel} run={run} node={!!target.node||!!target.task}/>
     <div className="compose" aria-busy={reading}>
       <Attachments items={channel.attachments} remove={id=>{
         edit(()=>{channel.attachments=channel.attachments?.filter(item=>item.id!==id)})

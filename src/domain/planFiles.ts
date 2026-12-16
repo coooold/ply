@@ -20,7 +20,7 @@ export function requestHandoffPath(r:Request){
 
 export function requestReviewReportPath(r:Request){
   const plan=requestPlanPath(r,planFiles.technical)
-  if(plan?.root)return {root:plan.root,path:plan.path.slice(0,-planFiles.technical.length)+'review.html'}
+  if(plan?.root)return {name:plan.name,root:plan.root,path:plan.path.slice(0,-planFiles.technical.length)+'review.html'}
 }
 
 export function isRequestHandoffFile(path:string){

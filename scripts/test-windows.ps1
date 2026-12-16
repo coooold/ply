@@ -15,10 +15,10 @@ $build = if ($env:PLY_TAURI_DIST) {
 } else {
     @{ beforeBuildCommand = "npm run build -- --outdir $relativeDir/dist"; frontendDist = "../$relativeDir/dist" }
 }
-@{
-    identifier = $identifier
-    build = $build
-} | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
+$testConfig = Get-Content src-tauri/tauri.test.json -Raw | ConvertFrom-Json -AsHashtable
+$testConfig.identifier = $identifier
+$testConfig.build = $build
+$testConfig | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $config -Encoding utf8
 $previousTarget = $env:CARGO_TARGET_DIR
 $previousBuildDir = $env:CARGO_BUILD_BUILD_DIR
 $target = if ($env:PLY_SMOKE_TARGET) { $env:PLY_SMOKE_TARGET } else {

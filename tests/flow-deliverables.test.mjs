@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import {deliverableTools} from '../src/domain/flowDeliverables.ts'
 import {planningHistory,trackPlanning} from '../src/domain/planning.ts'
 import {seed} from '../src/data/seed.ts'
-import {advance,request,state} from '../src/domain/workflow.ts'
+import {advance,request,schedule,state} from '../src/domain/workflow.ts'
+import {planChildren,planGroupKey,planRootEntries,revealPlanTask} from '../src/domain/planTree.ts'
+import {createI18n} from '../src/i18n/messages.ts'
 
 const tool=name=>deliverableTools.find(t=>t.name===name).run
 const writePlan=tool('write_plan')
@@ -71,4 +73,29 @@ test('跨项目开发任务保留交接和前向依赖，重试稳定且无效�
     {name:'校验导出量',project:'billing',deps:[5]}
   ]}),/循环依赖/)
   assert.deepEqual(r,persisted)
+})
+
+test('功能分组只组织视图，任务仍按原编号和依赖执行',()=>{
+  const w=seed(),r=request('订单导出','web')
+  w.requests=[r]
+  const tasks=[
+    {name:'校验导出筛选',project:'web',deps:[],group:' 订单导出 '},
+    {name:'显示完成通知',project:'web',deps:[3],group:'通知'},
+    {name:'输出筛选后的文件',project:'web',deps:[3],group:'订单导出'}
+  ]
+  const receipt=createTasks(r,{tasks})
+  assert.equal(createTasks(r,{tasks}),receipt)
+  assert.equal(r.lastTaskId,5)
+  const visible=()=>planRootEntries(planChildren(r)).map(({group,tasks})=>[group,tasks.map(task=>task.id)])
+  assert.deepEqual(visible(),[['订单导出',[3,5]],['通知',[4]]])
+  assert.deepEqual(schedule(w).rows.filter(row=>row.t.kind==='开发').map(({t,status})=>[t.id,status]),
+    [[3,'可执行'],[4,'等待依赖'],[5,'等待依赖']])
+  const target=r.tasks.find(task=>task.id===4)
+  r.collapsedBranches=[planGroupKey('订单导出'),planGroupKey('通知')]
+  revealPlanTask(r,target)
+  assert.deepEqual(r.collapsedBranches,[planGroupKey('订单导出')])
+  assert.throws(()=>createTasks(r,{tasks:[{...tasks[0],name:'混合分组',parentId:3}]}),/分组任务不再指定父任务/)
+  tool('arrange_tasks')(r,{moves:[{taskId:5,targetId:4,position:'before'}]},undefined,createI18n(undefined).t)
+  assert.deepEqual(visible(),[['订单导出',[3]],['通知',[5,4]]])
+  assert.deepEqual(r.tasks.find(task=>task.id===5).deps,[3])
 })

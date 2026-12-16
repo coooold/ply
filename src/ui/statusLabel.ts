@@ -27,6 +27,7 @@ const statusKeys: Partial<Record<string, MessageKey>> = {
   执行失败: 'sidebar.state.runFailed',
   执行中断: 'sidebar.state.runInterrupted',
   执行已停止: 'sidebar.state.runStopped',
+  待澄清: 'sidebar.state.clarification',
   待回复: 'sidebar.state.awaitingReply',
   人工接管: 'sidebar.state.takeover',
   待确认: 'sidebar.state.confirm',

@@ -25,7 +25,7 @@ dialog p[role=alert]{overflow-wrap:anywhere}
 
 main>.chat{border-right:1px solid #111316;background:#202228}
 .start-chat{grid-template-rows:35px minmax(0,1fr)}
-.work{grid-template-columns:clamp(156px,14vw,214px) minmax(0,1fr);grid-template-rows:35px minmax(0,1fr);overflow:hidden}
+.work{grid-template-columns:clamp(170px,14vw,214px) minmax(0,1fr);grid-template-rows:35px minmax(0,1fr);overflow:hidden}
 .work>.ide-file-tree{grid-column:1;grid-row:1/-1;background:#1e2127}
 .work .ide-file-heading{min-height:35px;background:#1e2127}
 .work .ide-file-group{margin-left:0}
@@ -46,6 +46,7 @@ main>.chat{border-right:1px solid #111316;background:#202228}
 .git-mode{border:0;padding:0;margin:14px 0 0;min-width:0}
 .git-mode legend{margin:0 0 6px;padding:0}
 .git-mode>div{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.request-mode>div{grid-template-columns:repeat(2,1fr)}
 .git-mode label,.git-completion label{display:flex;align-items:center;gap:6px;cursor:pointer}
 .git-mode input,.git-completion input{margin:0;flex:none}
 .git-mode>div label{padding:7px 8px;background:var(--bar);border:1px solid var(--line);border-radius:5px}

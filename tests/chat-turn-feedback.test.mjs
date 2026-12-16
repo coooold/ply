@@ -7,7 +7,8 @@ import {act,createElement as h,useReducer} from 'react'
 import {createRoot} from 'react-dom/client'
 import {renderToStaticMarkup} from 'react-dom/server'
 import {seed} from '../src/data/seed.ts'
-import {schedule,thread} from '../src/domain/workflow.ts'
+import {flowOf,selectNode} from '../src/domain/requestFlow.ts'
+import {request,schedule,thread} from '../src/domain/workflow.ts'
 
 const sourceRoot=new URL('../src/',import.meta.url).href
 const hook=registerHooks({
@@ -102,6 +103,43 @@ const occurrences=(text,phrase)=>text.split(phrase).length-1
 const sendButton=/<button\b(?=[^>]*aria-label="发送消息")(?![^>]*\bdisabled\b)[^>]*>/
 const stopButton=/<button\b(?=[^>]*aria-label="停止生成")(?![^>]*\bdisabled\b)[^>]*>/
 const waitingForReply=/等待[^<>]*回复|正在(?:生成|启动|处理)/
+
+test('节点交接以用户消息显示，旧的内部工具回执不进入消息流',()=>{
+  const w=seed(),r=request('围栏迁移','api')
+  const flow=flowOf(r)
+  flow.current='plan'
+  w.requests=[r]
+  const channel=selectNode(w,r,'plan')
+  const turn={id:'plan-turn',text:'请拆解开发计划。',automatic:true}
+  channel.queue=[turn]
+  const markup=()=>renderToStaticMarkup(h(I18nProvider,{locale:'zh-CN'},
+    h(Context.Provider,{value:{w,r,running:[]}},h(Chat))))
+  const queued=textOf(markup())
+  assert.equal(occurrences(queued,turn.text),1)
+  assert.match(queued,/自动发送/)
+  assert.match(queued,/排队|等待/)
+  channel.queue=[]
+  const path='.ply/requirements/request123/product.md · v2'
+  const report='.ply/requirements/request123/review.html'
+  const list='T3 固化回放基线\nT4 适配缓存'
+  const failure='无法保存计划：工作区分支已变化'
+  const output='已保存 2 项任务，可以分别验收。'
+  const question={from:'我',text:turn.text,automatic:true,turnId:turn.id}
+  channel.messages=[question]
+  assert.equal(occurrences(textOf(markup()),turn.text),1)
+  question.trace={outcome:'done',steps:['write_plan','create_tasks','advance_node'].map(action=>({
+    id:action,titleKey:'chat.action.'+action,status:'done'
+  }))}
+  channel.messages=[
+    question,{from:'系统',text:path},{from:'系统',text:list},{from:'系统',text:'已进入「代码评审」'},
+    {from:'Codex',text:output},{from:'系统',text:report},{from:'系统',text:failure}
+  ]
+  const completed=markup()
+  assert.match(completed,/<p class="bubble">请拆解开发计划。<\/p>/)
+  assert.equal(occurrences(completed,turn.text),1)
+  for(const hidden of [path,report,'T3 固化回放基线','T4 适配缓存','已进入「代码评审」'])assert.ok(!completed.includes(hidden),hidden)
+  for(const visible of [output,failure])assert.ok(completed.includes(visible),visible)
+})
 
 test('并发占满时原会话立即回显一次，切回后保留草稿，开跑时原消息不重复',()=>withConversations(async ({first,other,asks,send,draft,visit,markup})=>{
   const queued='请生成本周的发货摘要'
@@ -215,14 +253,19 @@ test('Codex CLI 缺失只在原会话报告，恢复输入和附件后可直接�
 
 test('同一条消息的工具续轮不沿用上一轮未结束的动作，但保留执行记录',()=>withConversations(async ({first,asks,send,markup})=>{
   await send(first,'列出可关联项目')
-  const step={id:'scan',title:'检查项目目录',status:'running'}
+  const step={id:'scan',title:'读取文件',detail:'/private/raw-tool-detail',status:'running'}
   await act(async()=>asks[0].emit(step))
-  assert.match(textOf(markup()),/正在检查项目目录/)
+  assert.match(textOf(markup()),/正在读取文件/)
   await act(async()=>asks[0].emit({...step,id:'scan-2'}))
-  assert.match(textOf(markup()),/正在检查项目目录 · 2 项操作/)
+  assert.match(textOf(markup()),/正在读取文件/)
+  assert.match(markup(),/<summary[^>]*>.*2 项操作<\/summary>/)
   await act(async()=>asks[0].resolve(JSON.stringify({message:'',calls:[{name:'list_projects',arguments:{}}]})))
   assert.equal(asks.length,2)
-  assert.doesNotMatch(textOf(markup()),/正在检查项目目录/)
+  assert.doesNotMatch(textOf(markup()),/正在读取文件/)
   await act(async()=>asks[1].resolve('项目列表已核对'))
   assert.equal(first.messages.find(m=>m.trace).trace.steps.find(s=>s.title===step.title).status,'unknown')
+  const history=markup()
+  assert.match(history,/<details[^>]*>.*读取文件.*未返回结果.*<\/details>/)
+  assert.match(textOf(history),/项目列表已核对/)
+  assert.doesNotMatch(history,/raw-tool-detail|正在读取文件/)
 }))

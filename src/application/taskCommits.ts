@@ -11,7 +11,7 @@ type Host={
   loadProject?:(root:string,force?:boolean)=>Promise<void>
 }
 
-export type TaskCommitSkipReason='outside_scope'|'other_task'|'missing_change'|'branch_changed'|'earlier_changes'
+export type TaskCommitSkipReason='outside_scope'|'other_task'|'missing_change'|'branch_changed'|'earlier_changes'|'changed_since_review'
 export type TaskCommitResult={
   commits:TaskChangeCommit[]
   skipped:{root:string,path:string,reason:TaskCommitSkipReason}[]
@@ -67,10 +67,23 @@ function commitSkip(tracked:TaskChange,live:FileChange,branch?:string):TaskCommi
   if(mixed)return 'earlier_changes'
 }
 
+// Two reviewed edits may have landed in order before the first acceptance.
+// Commit only the exact, unfiltered text at the shared boundary. The native
+// command checks both the live file and the blob it stages for this commit.
+function reviewedBoundary(first:TaskChange,next:TaskChange,live:FileChange){
+  if(first.binary||next.binary||live.binary||[first,next,live].some(f=>f.status!=='modified'||
+    f.branch!==live.branch||f.head!==live.head))return
+  if(!first.afterVersion||first.afterVersion!==next.beforeVersion||first.after!==next.before||
+    first.base!==live.before||first.baseVersion!==live.beforeVersion||!matches(live,next))return
+  const [mode,oid,raw]=first.afterVersion.split(':')
+  if(!oid||oid!==raw||!first.baseVersion?.startsWith(mode+':'))return
+  return mode+':'+oid
+}
+
 const errorMessage=(error:unknown)=>error instanceof Error?error.message:String(error)
 
 // The caller holds the workspace operation lock from review through commit.
-export async function commitTaskChanges(host:Host,request:Request,task:Task,turnId?:string):Promise<TaskCommitResult>{
+export async function commitTaskChanges(host:Host,request:Request,task:Task,turnId?:string,requireVersionMatch=false):Promise<TaskCommitResult>{
   const {w}=host
   const {rev,phase,talk}=task
   const flow=request.gitFlow
@@ -110,26 +123,46 @@ export async function commitTaskChanges(host:Host,request:Request,task:Task,turn
       checkBinding()
       checkOccupancy(roots)
       const latest=new Set(latestTaskChanges(task).filter(file=>!file.commit))
-      const claims=new Set(w.requests.flatMap(owner=>owner.tasks.flatMap(other=>
-        other===task?[]:latestTaskChanges(other).filter(change=>!change.commit&&change.root===root).map(fileKey)
-      )))
+      const claims=w.requests.flatMap(owner=>owner.tasks.flatMap(other=>
+        other===task?[]:latestTaskChanges(other).filter(change=>!change.commit&&change.root===root)
+          .map(change=>({owner,other,change}))))
+      const successors=new Map<TaskChange,{next:TaskChange,version:string}>()
       const inScope=scopedRoots(request,task).some(project=>project.root===root)
       const selected=items.flatMap(item=>{
         const key=fileKey(item)
         const fresh=live.get(key)
         if(!inScope){skip(item,'outside_scope');return []}
-        if(claims.has(key)){skip(item,'other_task');return []}
         if(!latest.has(item)||!fresh){skip(item,'missing_change');return []}
         const reason=commitSkip(item,fresh,workspace?.branch)
+        const overlaps=claims.filter(({change})=>change.path===item.path)
+        if(overlaps.length){
+          const {owner,other,change:next}=overlaps[0]
+          const version=reviewedBoundary(item,next,fresh)
+          if(reason||!requireVersionMatch||owner!==request||overlaps.length!==1||!version||
+            ![task,other].every(t=>t.phase==='验收'&&t.review===t.rev&&t.test===t.rev&&
+              t.run?.rev===t.rev&&t.run.passed)){
+            skip(item,'other_task');return []
+          }
+          successors.set(item,{next,version})
+          return [{item,file:{...fresh,commitContent:item.after,commitVersion:item.afterVersion}}]
+        }
         if(reason){skip(item,reason);return []}
+        if(requireVersionMatch&&!matches(fresh,item)){skip(item,'changed_since_review');return []}
         return [{item,file:fresh}]
       })
-      if(!selected.length)continue
+      if(!selected.length||requireVersionMatch&&selected.length!==items.length)continue
       const hash=await commitFiles(root,message,selected.map(({file})=>file))
       const record={root,hash,message,paths:selected.map(({item})=>item.path),at:new Date().toISOString()}
       result.commits.push(record)
       if(!host.edit(()=>{
         for(const {item,file} of selected){
+          const successor=successors.get(item)
+          if(successor){
+            const {next,version}=successor
+            next.base=item.after
+            next.baseVersion=next.beforeVersion=version
+            next.head=hash
+          }
           item.commit=hash
           item.afterVersion??=file.afterVersion
           item.branch??=file.branch

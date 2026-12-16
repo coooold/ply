@@ -1,9 +1,34 @@
+import type {archiveNotes} from '../domain/archiveKnowledge.ts'
+import {queuePlanOperation,readPlan,writePlan} from '../platform/planStorage.ts'
 import {requestScope} from '../domain/directories.ts'
 import {requestHandoffPath,requestPlanFile,requestPlanPath,requestPlanReferences,requestReviewReportPath} from '../domain/planFiles.ts'
 import {done,type Request,type Task,type Workspace} from '../domain/workflow.ts'
 import {checkDrafts,gitWorkspaceStatus,type GitWorkspaceStatus} from '../platform/gitFlow.ts'
 import {commitFiles,snapshot,type FileChange} from '../platform/taskChanges.ts'
 import {handoffText,persistAgentHandoff} from './agentHandoff.ts'
+
+type Notes=ReturnType<typeof archiveNotes>
+type KnowledgeFile={path:string,text:string}
+
+async function saveKnowledge(request:Request,notes:Notes,check:()=>void){
+  const saved=new Map<string,KnowledgeFile>()
+  for(const {root,path,sections} of notes){
+    const disk=await readPlan(request,root,path)
+    check()
+    const append=(prior:string)=>{
+      const existing='\n'+prior+'\n'
+      const additions=sections.filter(section=>!existing.includes('\n'+section+'\n'))
+      if(!additions.length)return prior
+      const prefix=prior||'# '+request.title
+      return prefix+(prefix.endsWith('\n')?'\n':'\n\n')+additions.join('\n\n')+'\n'
+    }
+    const text=append(disk?.text??'')
+    if(text!==disk?.text)await writePlan(request,root,path,text,disk)
+    // Only own a retry or a clean append, not edits already in the working copy.
+    if(text===append(disk?.base??''))saved.set(root,{path,text})
+  }
+  return saved
+}
 
 function deliveryOwners(request:Request,root:string){
   const owners=new Map<string,Set<Task>>()
@@ -22,13 +47,17 @@ function deliveryOwners(request:Request,root:string){
 }
 
 export function deliverySelection(request:Request,root:string,branch:string,head:string,files:FileChange[],
-  changes:GitWorkspaceStatus['changes']=[]){
+  changes:GitWorkspaceStatus['changes']=[],knowledge?:KnowledgeFile){
   const known=new Set(deliveryOwners(request,root).keys())
   const handoff=requestHandoffPath(request)
   const review=requestReviewReportPath(request)
   const report=request.reviewReport
   const reviewPath=review?.root===root?review.path:undefined
   const documents=new Map<string,string>()
+  if(knowledge){
+    known.add(knowledge.path)
+    documents.set(knowledge.path,knowledge.text)
+  }
   if(handoff?.root===root){
     known.add(handoff.path)
     documents.set(handoff.path,handoffText(request))
@@ -54,7 +83,7 @@ export function deliverySelection(request:Request,root:string,branch:string,head
     if(file.root!==root||file.branch!==branch||file.head!==head)
       throw Error(`${file.path} 的 Git 分支或版本已变化，请重新检查交付改动。`)
     if(!known.has(file.path))return false
-    if(file.path===reviewPath)return documents.get(file.path)===file.after
+    if(file.path===reviewPath||file.path===knowledge?.path)return documents.get(file.path)===file.after
     const claims=request.tasks.filter(done).flatMap(t=>t.changes??[])
       .filter(c=>!c.commit&&c.root===root&&c.path===file.path)
     if(!claims.length)return documents.get(file.path)===file.after
@@ -103,12 +132,14 @@ function recordCommit(request:Request,root:string,files:FileChange[],hash:string
   for(const [task,paths] of pathsByTask)(task.changeCommits??=[]).push({root,hash,paths,message,at})
 }
 
-export async function commitDelivery(request:Request,w:Workspace,check:()=>void,edit:(action:()=>void)=>boolean){
+export async function commitDelivery(request:Request,w:Workspace,check:()=>void,edit:(action:()=>void)=>boolean,notes:Notes=[]){
   const projects=deliveryProjects(request,w)
   const flow=request.gitFlow
-  const autoCommit=request.autoDeliver&&flow?.mode==='branch'
-  if(autoCommit)checkDrafts(w,flow.workspaces.flatMap(ws=>[ws.workspaceRoot,ws.projectRoot]))
+  const autoCommit=request.autoDeliver&&(flow?.mode==='branch'||flow?.mode==='worktree')
+  if(autoCommit)checkDrafts(w,flow.workspaces.map(ws=>ws.workspaceRoot))
   await persistAgentHandoff(request,check)
+  check()
+  const knowledge=await queuePlanOperation(request,()=>saveKnowledge(request,notes,check))
   check()
   const initial=await Promise.all(projects.map(readStatus))
   const errors:string[]=[]
@@ -116,7 +147,7 @@ export async function commitDelivery(request:Request,w:Workspace,check:()=>void,
     for(const {root,branch,head,changes} of initial){
       if(!changes.length)continue
       try{
-        const files=deliverySelection(request,root,'refs/heads/'+branch,head,await snapshot(root),changes)
+        const files=deliverySelection(request,root,'refs/heads/'+branch,head,await snapshot(root),changes,knowledge.get(root))
         check()
         if(!files.length)continue
         const message='交付 '+request.title

@@ -72,3 +72,30 @@ test('a free development slot starts independent work while an overlapping task 
   await run
   assert.deepEqual(new Set(merged),new Set(tasks.map(task=>task.id)))
 })
+
+test('non-blocking observations are reported without repair, but cannot dismiss an existing blocker',t=>{
+  const root=mkdtempSync(join(tmpdir(),'ply review advisory '))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const plan={criteria:['复用上游菜单，候选缺失时保留原有入口']}
+  const base={verdict:'pass',summary:'入口行为符合约定',findings:[],
+    criteria:[{id:1,met:true,evidence:'menu.test.mjs:8 通过'}]}
+  const example={id:'',status:'non-blocking',severity:'medium',
+    problem:'上游异常域名可另行治理，未改变当前跳转契约',evidence:'menu.mjs:12 透传既有候选'}
+  const result=completeReview({...base,issues:[example]})
+  assert.equal(accepted(result,plan),true)
+  assert.deepEqual(result.findings,[])
+  const state={id:'cafebabe12',rounds:[{round:1,commit:'candidate',review:{result}}]}
+  assert.deepEqual(reviewContext(state,2).issues,[])
+  const report=writeReview({root,state},plan,1)
+  assert.deepEqual(report.open,[])
+  assert.match(readFileSync(join(root,report.path),'utf8'),/非阻断/)
+
+  const prior={...example,id:'R1-1',status:'open',problem:'缺少候选时删除了旧入口'}
+  assert.throws(()=>completeReview({...base,issues:[{...prior,status:'non-blocking'}]},{issues:[prior]}),
+    /审查问题需要/)
+  assert.throws(()=>completeReview({...base,issues:[{...example,id:'check'}]},{otherIssues:[{id:'check'}]}),
+    /审查问题需要/)
+  const blocker=completeReview({...base,issues:[{...prior,id:''}]})
+  assert.equal(accepted(blocker,plan),false)
+  assert.equal(blocker.verdict,'repair')
+})

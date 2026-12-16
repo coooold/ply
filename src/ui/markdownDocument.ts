@@ -32,7 +32,8 @@ const HtmlBlock=Extension.create({
 
 export const extensions=[
   StarterKit.configure({codeBlock:false,paragraph:false,underline:false,trailingNode:{notAfter:['heading','orderedList','bulletList','taskList','blockquote']},
-    link:{openOnClick:false,autolink:false}}),
+    link:{openOnClick:false,autolink:false,
+      isAllowedUri:(href,ctx)=>href.startsWith('ply-source:')||ctx.defaultValidate(href)}}),
   Paragraph.extend({
     parseMarkdown(token,h){
       const content=h.parseInline(token.tokens??[])

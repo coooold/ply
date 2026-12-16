@@ -620,7 +620,7 @@ function check() {
     assert.equal(git('status', '--porcelain'), '');
     assert.equal(git('show', 'HEAD:value.mjs'), source);
     if (mode === 'branch') {
-      assert.equal(checkout, 'ply/' + request.id);
+      assert.match(checkout, /^ply-feature\/[0-9]{6}-[0-9a-f]{5}$/);
       assert.equal(git('rev-parse', 'main').trim(), head, 'Default branch did not receive the accepted commit');
       assert.ok(tasks.every(task => task.changeCommits?.some(commit => commit.hash === head && commit.paths.includes('value.mjs'))));
       assert.equal(git('show', 'main:value.mjs'), source);

@@ -3,7 +3,7 @@ import {existsSync,readFileSync,readdirSync} from 'node:fs'
 import {posix} from 'node:path'
 
 export const areas={
-  editor:['documents','editor','local-navigation','search'],
+  editor:['documents','editor','local-navigation','plan-preview','search'],
   requirements:['auto-delivery','ongoing-delivery','commit-delivery','conversation','flow-deliverables','request-flow',
     'schedule','task-checkpoints','task-runs','workflow'],
   workspace:['agent-bridge','editor','i18n','solo-projects',

@@ -207,6 +207,7 @@ mod tests {
         for &(path, bytes, _) in FILES {
             assert_eq!(fs::read(root.join(path)).unwrap(), bytes, "{path}");
         }
+        assert_eq!(fs::read_to_string(root.join("HARNESS.md")).unwrap(), HARNESS);
         let entries = catalog();
         let report = entries
             .iter()
@@ -214,12 +215,22 @@ mod tests {
             .unwrap();
         for asset in [
             "bin/review-scope.mjs",
+            "bin/walkthrough.mjs",
+            "bin/report.mjs",
+            "bin/flow.mjs",
+            "bin/view.mjs",
+            "bin/text.mjs",
+            "bin/changes.mjs",
+            "assets/mermaid.min.js",
             "references/deep-review.md",
             "references/visual-review.md",
         ] {
             assert!(report.files.iter().any(|file| file == asset));
         }
         assert!(entries.iter().any(|s| s.name == "tdd"));
+        assert!(entries.iter().any(|s| s.name == "ply-plan-writing"));
+        assert!(entries.iter().any(|s| s.name == "ply-development-planning"));
+        assert!(entries.iter().any(|s| s.name == "ply-unit-testing"));
         let input = "只返回 JSON\n{\"input\":\"评审与测试\"}";
         for stage in [None, Some(Stage::Meeting)] {
             let output = guidance(Some(&root), stage, "", input.into());

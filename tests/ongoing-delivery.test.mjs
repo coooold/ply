@@ -38,6 +38,9 @@ test('已有计划且无待开发任务时，可从原评审会话委托交付�
 
   // Persisted work from before this delegation, not work done by this tool call.
   const task=r.tasks.find(task=>task.kind==='开发')
+  assert.throws(()=>selectNode(w,r,'review'),{key:'chat.flow.tasksNotAccepted'})
+  assert.equal(r.activeNode,'plan')
+  assert.equal(r.flow.sessions.review,undefined)
   assert.equal(JSON.parse(guidance(w,r,task)).开发计划交接,'沿用已确认的编排，只做本地验证。')
   assert.deepEqual(task.goTests,[['./fence']])
   const run={rev:task.rev,runner:'go test -json -count=1 ./fence',output:'TestFenceBoundary passed',
@@ -89,6 +92,7 @@ test('项目记忆随原仓库和已绑定的工作树进入会话，不混入�
   const r=createRequirement(w,'围栏功能迁移',[project,other],flow)
   const routing={project:project.name,text:'由 Ply 取代 Autospec。'}
   const billing={project:other.name,text:'保留现有架构。'}
+  assert.match(JSON.parse(guidance(w,r)).归档知识,/docs\/ply\/knowledge/)
   w.knowledge={[projectRoot]:routing.text,[other.root]:billing.text}
   const task=newTask(r,'在 Go 中实现',project.name,[],[])
   task.scopedProject=true

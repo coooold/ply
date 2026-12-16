@@ -2,6 +2,7 @@ import {spawnSync} from 'node:child_process'
 import {copyFileSync, mkdirSync} from 'node:fs'
 const [action,...args]=process.argv.slice(2)
 if(!['dev','build'].includes(action))throw new Error('Expected dev or build')
+if(action==='dev')args.unshift('--config','src-tauri/tauri.test.json')
 const env={...process.env}
 if(!env.CI){
   env.RUSTUP_DIST_SERVER ||= 'https://rsproxy.cn'

@@ -27,10 +27,13 @@ export function recordHarness(dir,role,request){
   const stage=role==='repair'?'develop':role
   const path=fileURLToPath(document)
   const guidance=readFileSync(document,'utf8')
+  // Published designs and the author of review.html write for the user.
+  const published=['product','technical','plan','review'].includes(role)
+  const instructions=published?guidance:guidance.split(/(?=^## )/m).filter(section=>!section.startsWith('## 文风要求')).join('')
   const skills=skillCatalog()
   const prompt=[
     'Ply 统一工作指南 · '+path,
-    guidance.trimEnd(),
+    instructions.trimEnd(),
     '内置技能目录（本轮均可按需读取；目录路径来自当前调度器，不是候选快照）：',
     ...skills.map(skill=>'- '+skill.id+'：'+skill.path),
     '本轮任务与交付协议',request,

@@ -23,8 +23,7 @@ export function checkDrafts(w:Workspace,roots:string[]){
   if(hasDrafts(w,roots))throw Error('项目中还有未保存的修改，请先保存或关闭相关草稿。')
 }
 
-export async function prepareGitFlow(w:Workspace,selection:Association[],mode:GitMode,merge:boolean,running:{channel:Thread}[]):Promise<GitFlow>{
-  const id=crypto.randomUUID()
+export async function prepareGitFlow(w:Workspace,selection:Association[],mode:GitMode,merge:boolean,running:{channel:Thread}[],id:string):Promise<GitFlow>{
   const roots=selection.map(p=>p.root!)
   const switchBlockers:Record<string,'agent'|'draft'>={}
   if(mode!=='worktree')for(const root of roots){

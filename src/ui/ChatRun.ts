@@ -24,7 +24,7 @@ const providerStepKeys=new Map<string,Parameters<ReturnType<typeof createI18n>['
 
 export function chatStepTitle(step:ChatStep,t:ReturnType<typeof createI18n>['t']){
   const key=step.titleKey??providerStepKeys.get(step.title)
-  return key?t(key):step.id.startsWith('local-')?t('chat.step.tool'):step.title
+  return t(key??'chat.step.tool')
 }
 
 // UI subscribers observe live output. The scheduler saves checkpoints independently of the active tab.
@@ -44,7 +44,7 @@ export class ChatRun {
   text=''
   stopping=false
   constructor(readonly question:ChatMessage,readonly agent:ChatTrace['agent'],
-    readonly session?:(id:string)=>void,readonly model?:string){}
+    readonly session?:(id:string)=>void,readonly model?:string,private readonly reviewResult=false){}
   subscribe=(listener:()=>void)=>{
     this.listeners.add(listener)
     return ()=>{this.listeners.delete(listener)}
@@ -100,6 +100,7 @@ export class ChatRun {
             return
           }
           if(event.type==='session'){this.session?.(event.id);return}
+          if(this.reviewResult)return
           const text=visibleFlowText(event.text)
           if(text===undefined||text===this.text)return
           this.text=text
@@ -113,7 +114,7 @@ export class ChatRun {
         this.publish()
       }})
       this.check()
-      this.text=visibleFlowText(answer,true)??this.text
+      if(!this.reviewResult)this.text=visibleFlowText(answer,true)??this.text
       round.outcome='done'
       return answer
     }catch(error){

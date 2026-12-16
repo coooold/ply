@@ -1,9 +1,10 @@
 import {useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {FileDiff,GitCommit,MessageSquare,Plus,RefreshCw,X} from 'lucide-react'
+import type {ChangeHistory} from '../domain/explorer.ts'
 import {projectsBusy} from '../domain/directories.ts'
 import {checkpointDiff,checkpointRestore,finishCheckpointRestore} from '../domain/checkpoints.ts'
 import {canPassReviewAndCommit,markChanged} from '../domain/taskRuns.ts'
-import {checkInvalidation,label,type Request,type Task,type TaskChange,type TaskChangeComment} from '../domain/workflow.ts'
+import {checkInvalidation,label,type Request,type Task,type TaskChange,type TaskChangeComment,type TaskChangeCommit} from '../domain/workflow.ts'
 import {readFile} from '../platform/projects'
 import {restoreCheckpoint,snapshot,type FileChange} from '../platform/taskChanges'
 import {fileKey,groupFiles,latestTaskChanges,matches,projectRoots} from '../application/taskCommits.ts'
@@ -82,6 +83,39 @@ function ChangesDiff({file,comments,version,addComment}:{file:TaskChange,comment
         })}
       </div>}
   </article>
+}
+
+function CommitRecord({commit,project}:{commit:TaskChangeCommit,project:string}){
+  return <article>
+    <header><strong title={commit.root}>{project}</strong><code title={commit.hash}>{commit.hash.slice(0,12)}</code></header>
+    <p>{commit.message}</p><small>{commit.paths.join('、')}</small>
+  </article>
+}
+
+export function TaskFilePreview({history}:{history:ChangeHistory[]}){
+  const {t}=useI18n()
+  const [selected,select]=useState<string>()
+  const options=history.flatMap<{task:Task,id:string,file?:TaskChange,commit?:TaskChangeCommit,suffix:string}>(({task,snapshots,commit})=>{
+    if(!snapshots.length)return [{task,id:String(task.id),file:undefined,commit,suffix:''}]
+    return snapshots.map((file,index)=>({
+      task,id:task.id+':'+index,file,commit:undefined,
+      suffix:snapshots.length>1?' · '+(file.commit?.slice(0,8)??'记录 '+(index+1)):''
+    }))
+  })
+  const active=options.find(option=>option.id===selected)??options.filter(option=>option.file).at(-1)??options.at(-1)
+  return <section className="task-file-preview" aria-label="需求文件变更">
+    {active?<><div className="task-changes-controls">
+      <label>变更任务 <select aria-label="变更任务" value={active.id} onChange={event=>select(event.target.value)}>
+        {options.map(({task,id,suffix})=><option key={id} value={id}>{label(task)}{suffix}</option>)}
+      </select></label>
+    </div>
+      {active.file?<ChangesDiff key={active.id} file={active.file}
+        version={active.task.rev} comments={[]}/>:
+        active.commit&&<section className="task-change-history task-change-commit-history" aria-label={t('taskChanges.commitHistory')}>
+          <CommitRecord commit={active.commit} project={active.commit.root.split(/[\\/]/).at(-1)||active.task.project}/>
+        </section>}
+    </>:<p className="muted task-change-notice">暂无此文件的变更记录。</p>}
+  </section>
 }
 
 function CommentHistory({comments,version,projectName,showFile,toggleResolved,focus}: {comments:TaskChangeComment[],version:number,
@@ -328,10 +362,8 @@ export function TaskChanges({request,task,mode,rev,onClose}:{
       <button type="button" className="primary" disabled={loading||!selectionCount||locked} onClick={importFiles}>关联{selectionCount?` ${selectionCount} 个`:'选中的'}文件</button>
     </div>}
     {view==='commits'&&<section className="task-change-history task-change-commit-history" aria-label={t('taskChanges.commitHistory')}>
-      {[...task.changeCommits??[]].reverse().map(commit=><article key={JSON.stringify([commit.root,commit.hash])}>
-        <header><strong>{name(commit.root)}</strong><code title={commit.hash}>{commit.hash.slice(0,12)}</code></header>
-        <p>{commit.message}</p><small>{commit.paths.join('、')}</small>
-      </article>)}
+      {[...task.changeCommits??[]].reverse().map(commit=><CommitRecord key={JSON.stringify([commit.root,commit.hash])}
+        commit={commit} project={name(commit.root)}/>)}
     </section>}
     {(view==='diff'||view==='comments')&&pending.length>0&&<footer className="task-change-feedback">
       <span>{pending.length} 条评论待发送</span>

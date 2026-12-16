@@ -232,7 +232,7 @@ function fixture(t, { testCode = () => proofCode, review = () => judgment(), acc
   }
 }
 
-test('CR 助手列出已提交、暂存、未跟踪和被删除的检查条件',t=>{
+test('CR 报告将取证范围、调用关系和问题弹窗关联到实际代码行',async t=>{
   const {root}=fixture(t)
   const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).trim()
   const base=git('rev-parse','HEAD')
@@ -246,6 +246,28 @@ test('CR 助手列出已提交、暂存、未跟踪和被删除的检查条件',
   const changes=scope(base)
   assert.ok(changes.includes(source)&&changes.includes('tests/fixture.txt')&&changes.includes('new test.js'))
   assert.match(changes,/\+1 复核 skip/)
+  const {collect,report}=await import('../skills/ply-review-report/bin/report.mjs')
+  const notes=Object.fromEntries([source,'tests/fixture.txt','new test.js'].map(path=>[path,{
+    annotations:[{line:1,feature:path,review:'检查 <条件>'}],
+  }]))
+  notes[source].id='gate'
+  notes[source].annotations[0].issue={
+    title:'忽略 `enabled`',severity:'P1',impact:'无法启用',cause:'提前返回',fix:'修正返回值',verify:'重跑开关用例',
+    cases:[{input:'打开',before:'允许',after:'拒绝',intent:'启用时可用'}],
+  }
+  const collected=collect([{root,base,notes}])
+  const html=report({
+    subject:'开关逻辑',verdict:'未通过',business:'允许开启功能',goal:'统一判断',modifications:['调整返回值'],
+    calls:[{caller:'main',callee:'gate',effect:'判断开关',code:'gate-n1'}],
+  },collected,'<svg></svg>')
+  assert.deepEqual([...html.matchAll(/<h2>(.*?)<\/h2>/g)].map(m=>m[1]),['业务逻辑','技术方案','代码走读'])
+  assert.ok(html.includes('href="#gate-n1"><code>gate</code>')&&html.includes('检查 &lt;条件&gt;'))
+  const popup=html.match(/popovertarget="([^"]+)"/)[1]
+  assert.equal(html.match(/popover="auto"/g).length,1)
+  assert.ok(html.includes('id="'+popup+'"')&&html.includes('忽略 <code>enabled</code>')&&html.includes('启用时可用'))
+  assert.ok(html.includes('data-ply-path="new test.js"')&&html.includes('data-ply-line="1"'))
+  assert.ok(html.includes('id="gate-n1"')&&html.includes('href="#gate-n1-note"'))
+  assert.ok(html.includes('tests/fixture.txt')&&html.includes('enabled')&&html.includes('test.skip'))
   writeFileSync(join(root,source),'')
   assert.match(scope('HEAD'),/-1 复核 enabled/)
 })
@@ -335,7 +357,11 @@ test('release evidence reaches both reviewers and acceptance findings block publ
     assert.equal(manifest.documentSha256,hash(guide))
     assert.equal(manifest.sha256,hash(prompt))
     assert.deepEqual(manifest.skills,reviewManifest.skills)
-    assert.ok(prompt.includes(guide.trimEnd())&&prompt.includes(reviewSkill))
+    const published=['product','technical','plan','review'].includes(name)
+    assert.ok(prompt.includes(guide.split('## 文风要求')[0].trimEnd())&&prompt.includes(reviewSkill))
+    assert.equal(prompt.includes('## 文风要求'),published,name)
+    if(published)assert.ok(prompt.includes(guide.trimEnd()))
+    else assert.ok(!prompt.includes('严禁“强行汉化”'))
     assert.ok(!prompt.includes(skillBody),'catalog points to the skill without injecting its body')
   }
   assert.deepEqual(work.names(), [

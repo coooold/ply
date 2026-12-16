@@ -2,7 +2,7 @@ import type {ChatUsage, Settings, Workspace, Source, Thread} from '../domain/wor
 import type {Agent,AgentOptions} from '../domain/agents.ts'
 import type {ImageAttachment} from '../domain/chatAttachments.ts'
 import type {PstackStage} from '../domain/pstack.ts'
-import type {Extensions,SkillCatalog,ExtensionSnapshot,SkillRepositorySyncResult} from '../domain/extensions.ts'
+import type {Server,Extensions,SkillCatalog,ExtensionSnapshot,SkillRepositorySyncResult} from '../domain/extensions.ts'
 import {importLegacyPlans} from '../data/legacyPlans.ts'
 import {migrateRequestEditors} from '../domain/sessionEditor.ts'
 import {seed,upgrade} from '../data/seed.ts'
@@ -71,6 +71,7 @@ export async function cancelAsk(runId:string):Promise<void>{
 }
 export type AgentAvailability=Record<Agent,boolean>
 export const agentAvailability=()=>invoke<AgentAvailability>('agent_availability')
+export const testMcpServer=(server:Server)=>invoke<string>('test_mcp_server',{server})
 export const loadExtensions=()=>invoke<ExtensionSnapshot>('load_extensions')
 export const loadSkillCatalog=()=>invoke<SkillCatalog>('skill_catalog')
 export const saveExtensions=(expected:number,config:Extensions)=>invoke<number>('save_extensions',{expected,config})

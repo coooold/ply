@@ -1,6 +1,6 @@
 import type {Pick,Project} from '../platform/projects'
 import {explorerPath,requestFiles,sessionProjects} from './explorer.ts'
-import {label,visibleChatMessage,type DocumentPath,type Workspace} from './workflow.ts'
+import {chatMessageEntries,label,visibleChatMessage,type DocumentPath,type Workspace} from './workflow.ts'
 import {matchSearch,parseLocation} from './searchMatch.ts'
 import {byScore,ContentIndex,inScope,projectKey} from './searchContent.ts'
 import {requestPlanPath} from './planFiles.ts'
@@ -111,14 +111,16 @@ export function searchNames(w:Workspace,files:SearchFile[],options:SearchQuery){
         const title=label(t)+' · '+r.title
         add({kind:'任务',title,id:t.id,index},t.project)
         if(!historyPattern)return
-        t.talk.messages.forEach((entry,message)=>visibleChatMessage(entry)&&history(entry.text,{kind:'历史消息',index,id:t.id,message,detail:title+' · '+entry.from}))
+        t.talk.messages.forEach((entry,message)=>visibleChatMessage(entry,true)&&history(entry.text,{kind:'历史消息',index,id:t.id,message,detail:title+' · '+entry.from}))
         t.changeComments?.forEach(entry=>history(entry.text,{kind:'审查评论',index,id:t.id,comment:entry.id,
           detail:title+' · v'+entry.version+' · '+entry.path+':'+entry.line}))
       })
       if(historyPattern&&r.flow)for(const node of r.flow.definition.nodes){
         if(!nodeReached(r.flow,node.id))continue
-        r.flow.sessions[node.id]?.messages.forEach((entry,message)=>visibleChatMessage(entry)&&history(entry.text,{kind:'历史消息',index,
-          node:node.id,message,detail:node.title+' · '+r.title+' · '+entry.from}))
+        const channel=r.flow.sessions[node.id]
+        if(channel)for(const {message:entry,index:message,visible} of chatMessageEntries(channel,true)){
+          if(visible)history(entry.text,{kind:'历史消息',index,node:node.id,message,detail:node.title+' · '+r.title+' · '+entry.from})
+        }
       }
     })
     w.chats.forEach((c,chat)=>{

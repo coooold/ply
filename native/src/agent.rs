@@ -516,6 +516,16 @@ fn codex_mcp_override(servers: &[&Server]) -> String {
             .to_string()
             .replace('\u{7f}', "\\u007f")
     };
+    let table = |key, values: &BTreeMap<String, String>| {
+        if values.is_empty() {
+            return String::new();
+        }
+        let pairs: Vec<_> = values
+            .iter()
+            .map(|(name, value)| format!("{} = {}", quote(name), quote(value)))
+            .collect();
+        format!(", {key} = {{ {} }}", pairs.join(", "))
+    };
     let entries: Vec<_> = servers
         .iter()
         .map(|server| {
@@ -523,12 +533,17 @@ fn codex_mcp_override(servers: &[&Server]) -> String {
             if server.url.is_empty() {
                 let args: Vec<_> = server.args.iter().map(|arg| quote(arg)).collect();
                 format!(
-                    r#"{name} = {{ command = {}, args = [{}] }}"#,
+                    r#"{name} = {{ command = {}, args = [{}]{} }}"#,
                     quote(&server.command),
-                    args.join(", ")
+                    args.join(", "),
+                    table("env", &server.env)
                 )
             } else {
-                format!(r#"{name} = {{ url = {} }}"#, quote(&server.url))
+                format!(
+                    r#"{name} = {{ url = {}{} }}"#,
+                    quote(&server.url),
+                    table("http_headers", &server.headers)
+                )
             }
         })
         .collect();
@@ -539,11 +554,16 @@ fn claude_mcp_config(servers: &[&Server]) -> serde_json::Value {
     let entries: BTreeMap<_, _> = servers
         .iter()
         .map(|server| {
-            let transport = if server.url.is_empty() {
+            let mut transport = if server.url.is_empty() {
                 serde_json::json!({"type": "stdio", "command": server.command, "args": server.args})
             } else {
                 serde_json::json!({"type": "http", "url": server.url})
             };
+            if server.url.is_empty() && !server.env.is_empty() {
+                transport["env"] = serde_json::json!(server.env);
+            } else if !server.url.is_empty() && !server.headers.is_empty() {
+                transport["headers"] = serde_json::json!(server.headers);
+            }
             (server.name.as_str(), transport)
         })
         .collect();
@@ -688,6 +708,39 @@ fn cli_failure(
     } else {
         format!("{agent} CLI 未正常完成，请检查登录状态、版本、所选模型和网络。")
     }
+}
+
+#[test]
+fn mcp_options_use_each_cli_transport_keys_and_preserve_values() {
+    let local = Server {
+        name: "local".into(),
+        command: "node".into(),
+        env: [("MCP.TOKEN".into(), "a=b\n\"c\"".into())].into(),
+        ..Default::default()
+    };
+    let remote = Server {
+        name: "remote".into(),
+        url: "https://example.com/mcp".into(),
+        headers: [("X.Auth".into(), "Bearer a=b".into())].into(),
+        ..Default::default()
+    };
+    let servers = [&local, &remote];
+    assert_eq!(
+        codex_mcp_override(&servers),
+        concat!(
+            r#"mcp_servers={"local" = { command = "node", args = [], env = { "MCP.TOKEN" = "a=b\n\"c\"" } }, "#,
+            r#""remote" = { url = "https://example.com/mcp", http_headers = { "X.Auth" = "Bearer a=b" } }}"#,
+        )
+    );
+    assert_eq!(
+        claude_mcp_config(&servers),
+        serde_json::json!({
+            "mcpServers": {
+                "local": {"type": "stdio", "command": "node", "args": [], "env": {"MCP.TOKEN": "a=b\n\"c\""}},
+                "remote": {"type": "http", "url": "https://example.com/mcp", "headers": {"X.Auth": "Bearer a=b"}}
+            }
+        })
+    );
 }
 
 #[cfg(target_os = "macos")]

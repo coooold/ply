@@ -21,7 +21,9 @@ export function completeReview(result,review) {
   const issues=result.issues.flatMap((update,index)=>{
     const {id,status,severity,problem,evidence}=update
     const signal=signals.has(id)
-    const validId=id?(prior.has(id)||signal)&&!seen.has(id)&&(!signal||status!=='out-of-scope'):status==='open'
+    const validId=['open','resolved','out-of-scope','non-blocking'].includes(status)&&(id
+      ?(prior.has(id)||signal)&&!seen.has(id)&&status!=='non-blocking'&&(!signal||status!=='out-of-scope')
+      :status==='open'||status==='non-blocking')
     if(!validId||!problem.trim()||!evidence.trim())
       throw Error('审查问题需要有效编号、问题描述和可定位证据 '+(id||problem))
     // Only the actual run can close a harness signal. Keep the reviewer's
@@ -154,7 +156,7 @@ export function reviewContext(state,n) {
 }
 
 const cell=value=>String(value??'').replaceAll('|','\\|').replace(/\r?\n/g,'<br>')
-const labels={open:'待修复',resolved:'已解决','out-of-scope':'范围争议 · 待独立复核','scope-confirmed':'独立验收确认范围外'}
+const labels={open:'待修复',resolved:'已解决','out-of-scope':'范围争议 · 待独立复核','scope-confirmed':'独立验收确认范围外','non-blocking':'非阻断'}
 
 export function writeReview(job,plan,n) {
   const {state,root}=job

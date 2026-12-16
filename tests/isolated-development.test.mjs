@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { runInNewContext } from 'node:vm'
+import testConfig from '../src-tauri/tauri.test.json' with { type: 'json' }
 import { isolatedPaths } from '../scripts/isolated.mjs'
 
 const index = '<!doctype html><body><p>before</p></body>'
@@ -30,7 +31,7 @@ function start(name) {
 }
 
 before(async () => {
-  root = await mkdtemp(join(tmpdir(), 'ply-isolated-dev-'))
+  root = await realpath(await mkdtemp(join(tmpdir(), 'ply-isolated-dev-')))
   const files = {
     'node_modules/mermaid/dist/mermaid.min.js': '',
     'package-lock.json': '{"packages":{}}',
@@ -77,6 +78,11 @@ after(async () => {
 }, { timeout: 10_000 })
 
 test('同一工作树的同名调用复用开发地址，不重新启动 Tauri', async () => {
+  const { directory } = isolatedPaths(root, 'default')
+  const config = JSON.parse(await readFile(join(directory, 'tauri.dev.json'), 'utf8'))
+  assert.notEqual(config.identifier, testConfig.identifier)
+  assert.equal(config.app.appDirectoriesOverride.data, join(directory, 'data'))
+  assert.deepEqual(config.bundle.icon, testConfig.bundle.icon)
   const next = await start('default').close
   assert.equal(next.code, 0, next.stderr)
   assert.match(next.stdout, /复用隔离实例 default/u)

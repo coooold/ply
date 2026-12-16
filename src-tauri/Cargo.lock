@@ -2827,6 +2827,8 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tempfile",
+ "trash",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2838,11 +2840,15 @@ dependencies = [
  "cap-std",
  "cap-tempfile",
  "dunce",
+ "libc",
+ "reqwest",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "tokio",
  "url",
  "windows-sys 0.61.2",
 ]
@@ -4106,6 +4112,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "windows-sys 0.61.2",
 ]
@@ -4256,6 +4263,21 @@ name = "tracing-core"
 version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
+
+[[package]]
+name = "trash"
+version = "5.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e1720ba5e47e99caccf9c4ffa27fff6721ef3739be724bca9f1cff22e6a4e79"
+dependencies = [
+ "jiff 1.1.1",
+ "libc",
+ "log",
+ "objc2",
+ "objc2-foundation",
+ "urlencoding",
+ "windows",
+]
 
 [[package]]
 name = "tray-icon"

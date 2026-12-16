@@ -1,13 +1,17 @@
 use crate::Store;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use url::Url;
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Extensions {
     pub servers: Vec<Server>,
-    #[serde(default, rename = "skillRepository", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        default,
+        rename = "skillRepository",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub skill_repository: String,
 }
 
@@ -18,6 +22,10 @@ pub struct Server {
     pub command: String,
     pub args: Vec<String>,
     pub url: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
 }
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -55,11 +63,40 @@ impl Extensions {
                 {
                     return Err("MCP 命令和参数不能包含换行或控制字符".into());
                 }
+                if !server.headers.is_empty() {
+                    return Err("STDIO MCP 不能配置 HTTP 请求头".into());
+                }
+                if server.env.iter().any(|(key, value)| {
+                    key.is_empty()
+                        || key.contains('=')
+                        || contains_control(key)
+                        || value.contains('\0')
+                }) {
+                    return Err(
+                        "MCP 环境变量名不能为空或包含等号与控制字符，值不能包含空字符".into(),
+                    );
+                }
             } else {
-                if !server.command.is_empty() || !server.args.is_empty() {
-                    return Err("HTTP MCP 仅接受 URL，不能同时配置命令或参数".into());
+                if !server.command.is_empty() || !server.args.is_empty() || !server.env.is_empty() {
+                    return Err("HTTP MCP 不能配置命令、参数或环境变量".into());
                 }
                 validate_http_url(&server.url)?;
+                let mut header_names = HashSet::new();
+                for (name, value) in &server.headers {
+                    if name.is_empty()
+                        || !name
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&c))
+                        || value.chars().any(|c| {
+                            c != '\t' && (c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                        })
+                    {
+                        return Err("MCP HTTP 请求头的名称或值无效".into());
+                    }
+                    if !header_names.insert(name.to_ascii_lowercase()) {
+                        return Err("MCP HTTP 请求头名称不能重复（不区分大小写）".into());
+                    }
+                }
             }
         }
         let server_bytes = serde_json::to_vec(&self.servers).map_err(|e| e.to_string())?;
@@ -204,4 +241,114 @@ fn legacy_manual_skills_are_ignored_without_losing_repository_or_mcp() {
         config.get("skills").is_none(),
         "旧手动 Skill 不应返回给客户端"
     );
+}
+
+#[test]
+fn mcp_transport_options_survive_storage() {
+    let mut store = Store::open(":memory:").unwrap();
+    let config = Extensions {
+        servers: vec![
+            Server {
+                name: "local".into(),
+                command: "node".into(),
+                env: [("MCP_TOKEN".into(), "a=b\n\"c\"".into())].into(),
+                ..Default::default()
+            },
+            Server {
+                name: "remote".into(),
+                url: "https://example.com/mcp".into(),
+                headers: [("Authorization".into(), "Bearer a=b".into())].into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let revision = store.save_extensions(0, &config).unwrap();
+    let snapshot = store.load_extensions().unwrap();
+    assert_eq!(snapshot.revision, revision);
+    assert_eq!(snapshot.config, config);
+}
+
+#[test]
+fn mcp_transport_options_reject_unusable_entries() {
+    let local = Server {
+        name: "local".into(),
+        command: "node".into(),
+        ..Default::default()
+    };
+    let remote = Server {
+        name: "remote".into(),
+        url: "https://example.com/mcp".into(),
+        ..Default::default()
+    };
+    let env = |key: &str, value: &str| [(key.into(), value.into())].into();
+    let cases = [
+        (
+            "empty environment key",
+            Server {
+                env: env("", "value"),
+                ..local.clone()
+            },
+        ),
+        (
+            "environment key with equals",
+            Server {
+                env: env("KEY=OTHER", "value"),
+                ..local.clone()
+            },
+        ),
+        (
+            "NUL in environment value",
+            Server {
+                env: env("KEY", "value\0"),
+                ..local.clone()
+            },
+        ),
+        (
+            "headers on stdio",
+            Server {
+                headers: env("X-Header", "value"),
+                ..local
+            },
+        ),
+        (
+            "environment variables on HTTP",
+            Server {
+                env: env("KEY", "value"),
+                ..remote.clone()
+            },
+        ),
+        (
+            "invalid HTTP field name",
+            Server {
+                headers: env("X:Header", "value"),
+                ..remote.clone()
+            },
+        ),
+        (
+            "HTTP field injection",
+            Server {
+                headers: env("X-Header", "value\r\nHost: other"),
+                ..remote.clone()
+            },
+        ),
+        (
+            "case-insensitive duplicate HTTP field",
+            Server {
+                headers: [
+                    ("Authorization".into(), "Bearer one".into()),
+                    ("authorization".into(), "Bearer two".into()),
+                ]
+                .into(),
+                ..remote
+            },
+        ),
+    ];
+    for (case, server) in cases {
+        let config = Extensions {
+            servers: vec![server],
+            ..Default::default()
+        };
+        assert!(config.validate().is_err(), "{case}");
+    }
 }

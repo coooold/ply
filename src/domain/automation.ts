@@ -1,5 +1,7 @@
-import {defaultAgentOptions,type Agent,type AgentOptions} from './agents.ts'
-import {affected,checks,get,invalidate,taskReasonText,testEvidence,type Request,type SoloChat,type Task,type TaskReason,type Workspace} from './workflow.ts'
+import {knowledgeHint} from './archiveKnowledge.ts'
+import {diffLines} from 'diff'
+import type {Agent,AgentOptions} from './agents.ts'
+import {affected,checks,get,invalidate,taskAutoDelivery,testEvidence,type Request,type SoloChat,type Task,type TaskReason,type Workspace} from './workflow.ts'
 import {requestScope} from './directories.ts'
 import {checkpointDiff} from './checkpoints.ts'
 import type {FileChange} from '../platform/taskChanges.ts'
@@ -10,7 +12,7 @@ import {testReportOutput,type TestReportReceipt} from './testReports.ts'
 const defaultTranslation=createI18n(undefined).t
 
 export type Automation={reviewer:Agent|'自动'|'人工',tests:boolean,repairs:number}
-export type QualityStep={kind:'审查'|'测试'|'修复'|'验收',rev:number,attempt:number,developer:AgentOptions}
+export type QualityStep={kind:'审查'|'测试'|'修复'|'验收',rev:number,attempt:number,developer:AgentOptions,changedBeforeClarification?:boolean}
 export type QualityRecord={rev:number,at:string,stage:QualityStep['kind'],by:string,summary:string,passed?:boolean}
 export type Contract={name:string,provider:number,consumers:number[],text:string}
 export const policy=(r:Request):Automation=>r.automation??{reviewer:'自动',tests:true,repairs:2}
@@ -22,19 +24,16 @@ function schedule(t:Task,step:QualityStep,options:AgentOptions,text:string){
   const queue=t.talk.queue??=[]
   queue.unshift({id:crypto.randomUUID(),at:Date.now(),text,automatic:true,quality:step,options})
 }
-export function reviewTask(r:Request,t:Task,developer:AgentOptions,attempt=0,manual=false){
-  const {reviewer}=policy(r)
-  if(t.phase!=='审查'||!t.changes?.length||
-    (!manual&&reviewer==='人工'))return
-  const options=reviewer==='自动'||reviewer==='人工'?developer:defaultAgentOptions(reviewer)
-  schedule(t,{kind:'审查',rev:t.rev,developer,attempt},options,'请完成任务 CR · v'+t.rev)
+export function reviewTask(t:Task,developer:AgentOptions,attempt=0){
+  if(t.phase!=='审查'||!t.changes?.length)return
+  schedule(t,{kind:'审查',rev:t.rev,developer,attempt},developer,'请轻量审查当前任务的代码差异。')
 }
 export function testTask(t:Task,developer:AgentOptions,attempt=0){
   if(t.phase==='测试'&&t.review===t.rev)
     schedule(t,{kind:'测试',rev:t.rev,developer,attempt},developer,'请运行项目测试 · v'+t.rev)
 }
 export function deferAcceptance(r:Request,t:Task,step:QualityStep){
-  if(!r.autoDeliver||t.phase!=='验收'||t.rev!==step.rev||(!r.paused&&!t.talk.queue?.length))return
+  if(!taskAutoDelivery(r,t)||t.phase!=='验收'||t.rev!==step.rev||(!r.paused&&!t.talk.queue?.length))return
   const queue=t.talk.queue??=[]
   if(queue.some(turn=>turn.quality?.kind==='验收'&&turn.quality.rev===step.rev))return
   queue.push({id:crypto.randomUUID(),at:Date.now(),automatic:true,options:step.developer,
@@ -42,11 +41,11 @@ export function deferAcceptance(r:Request,t:Task,step:QualityStep){
 }
 function failed(r:Request,t:Task,step:QualityStep,detail:TaskReason){
   t.reason=detail
-  if(step.attempt>=policy(r).repairs)return
+  if(r.executionMode==='manual'||step.attempt>=policy(r).repairs)return
   const attempt=step.attempt+1
   t.phase='开发'
   delete t.review;delete t.test;delete t.evidence;delete t.accepted
-  schedule(t,{...step,kind:'修复',attempt},step.developer,'请修复当前任务（第 '+attempt+' 次，'+step.kind+'未通过）。\n'+taskReasonText(detail)!.slice(-8000))
+  schedule(t,{...step,kind:'修复',attempt,changedBeforeClarification:undefined},step.developer,'请修复当前问题。')
 }
 export function reviewContext(t:Task,maxBytes=24000,liveChanges?:readonly FileChange[]){
   const history=t.qualityLog??[]
@@ -57,21 +56,39 @@ export function reviewContext(t:Task,maxBytes=24000,liveChanges?:readonly FileCh
   const incremental=previous?.rev===t.rev-1&&checkpoint?.version===t.rev&&!checkpoint.restoredAt&&
     checkpoint.files.length>0&&history.some(line=>line.rev===t.rev&&line.stage==='修复')
   const changes=incremental?checkpointDiff(checkpoint):t.changes??[]
-  const budget=Math.floor(maxBytes/(2*Math.max(1,changes.length+(liveChanges?.length??0))))
-  const summarize=(f:FileChange&{commit?:string})=>({root:f.root,path:f.path,status:f.status,commit:f.commit,
-    before:f.before.slice(0,budget),after:f.after.slice(0,budget),binary:f.binary,
-    truncated:Math.max(f.before.length,f.after.length)>budget})
+  const budget=Math.floor(maxBytes/(2*Math.max(1,changes.length)))
+  const summarize=(f:FileChange&{commit?:string})=>{
+    const parts=f.binary?undefined:diffLines(f.before,f.after,{maxEditLength:1200})
+    let before=1,after=1,remaining=2*budget
+    let truncated=!f.binary&&!parts
+    const differences=parts?.flatMap(part=>{
+      const change=part.added||part.removed
+      const line=part.added?after:before
+      if(!part.added)before+=part.count
+      if(!part.removed)after+=part.count
+      if(!change)return []
+      const text=part.value.slice(0,remaining)
+      remaining-=text.length
+      if(text!==part.value)truncated=true
+      return text?[{side:part.added?'新增':'删除',line,text}]:[]
+    })
+    return {root:f.root,path:f.path,status:f.status,commit:f.commit,binary:f.binary,differences,truncated}
+  }
   const issues=history.filter(line=>line.passed===false&&line.rev<=t.rev).slice(-2)
     .map(({rev,stage,summary})=>({rev,stage,summary:summary.slice(-Math.min(1600,Math.floor(maxBytes/4)))}))
+  const recorded=new Map((t.changes??[]).map(file=>[changePathKey(file),file]))
+  const drift=liveChanges?.filter(file=>file.after!==recorded.get(changePathKey(file))?.after)
+    .map(({root,path})=>({root,path}))
   return {验收条件:checks(t),开发结果:t.result?.slice(-3000),任务差异:changes.map(summarize),
-    实时工作区差异:liveChanges?.map(summarize),
+    任务文件工作区变化:drift?.length?drift:undefined,
     审查范围:incremental?'增量':'完整',上轮版本:incremental?previous.rev:undefined,
     全部变更:incremental?t.changes?.map(file=>({root:file.root,path:file.path})):undefined,
     历次问题:issues.length?issues:undefined}
 }
 export function reviewPrompt(t:Task,context=reviewContext(t)){
-  return ['请完成任务 CR。',
-    '任务审查回执仅返回 JSON 对象 {"passed":true,"summary":"审查依据"}。有阻塞时 passed 为 false。',
+  return ['在当前开发会话轻量审查，只审查本任务的变更行；必要时读取相邻代码核实影响。',
+    '不要修改文件、启动主审、生成报告或排查与本任务无关的问题。工作区有额外变化时只核实本任务变更行的当前内容，不扩大范围。复审只复验上轮未决问题和新增差异。',
+    '仅返回 JSON：{"passed":true,"summary":"简述核对结论"}。仅本次变更违反本项目契约并造成可达的阻断影响时 passed 为 false，说明位置、触发条件和后果。检查过度设计；非阻断建议不退回。',
     JSON.stringify(context)].join('\n')
 }
 export function currentStep(t:Task,s:QualityStep){
@@ -81,18 +98,18 @@ export function currentStep(t:Task,s:QualityStep){
 export function applyReview(r:Request,t:Task,step:QualityStep,agent:Agent,answer:string,translate=defaultTranslation){
   if(!currentStep(t,step))return translate('chat.quality.staleReview')
   let value
-  try{value=JSON.parse(answer.trim().replace(/^\x60{3}(?:json)?\s*/i,'').replace(/\s*\x60{3}$/,''))}catch{/* Keep the original reply for manual review. */}
+  try{value=JSON.parse(answer.trim().replace(/^\x60{3}(?:json)?\s*/i,'').replace(/\s*\x60{3}$/,''))}catch{/* An invalid result must not pass review. */}
   if(typeof value?.passed!=='boolean'||typeof value.summary!=='string'||!value.summary.trim()){
     const summary=translate('chat.quality.unclearReview')
     log(t,'审查',agent,summary)
     t.reason={key:'chat.quality.unclearReview'}
-    return summary+'\n'+answer
+    return summary
   }
   const summary=value.summary.trim()
   log(t,'审查',agent,summary,value.passed)
   if(value.passed){
     t.review=t.rev;t.phase='测试';t.view='test';delete t.reason
-    if(policy(r).tests)testTask(t,step.developer,step.attempt)
+    if(r.executionMode!=='manual'&&policy(r).tests)testTask(t,step.developer,step.attempt)
   }else failed(r,t,step,summary)
   return translate(value.passed?'chat.quality.reviewPassed':'chat.quality.reviewFailed',{version:String(step.rev)})+'\n'+summary
 }
@@ -104,7 +121,7 @@ export function applyTests(r:Request,t:Task,step:QualityStep,result:AutoTestResu
   if(unavailable){
     log(t,'测试','本地',testReportOutput(result,translate))
     t.reason=reason
-    if(r.autoDeliver&&step.attempt<policy(r).repairs){
+    if(taskAutoDelivery(r,t)&&step.attempt<policy(r).repairs){
       failed(r,t,step,{key:'chat.quality.missingTestCommand',detail:reason})
       return {...receipt,state:'addTests'}
     }
@@ -127,7 +144,7 @@ export function repaired(r:Request,t:Task,step:QualityStep,answer:string,changed
     return
   }
   delete t.reason
-  reviewTask(r,t,step.developer,step.attempt)
+  if(r.executionMode!=='manual')reviewTask(t,step.developer,step.attempt)
 }
 export const changePathKey=({root,path}:Pick<FileChange,'root'|'path'>)=>JSON.stringify([root,path])
 export function qualityTurnText(kind:QualityStep['kind'],translate:typeof defaultTranslation){
@@ -146,8 +163,9 @@ export function projectGuidance(w:Workspace,r:Request,t?:Task,allContracts=r.con
 export function guidance(w:Workspace,r:Request,t?:Task,allContracts?:Contract[]){
   const {knowledge,contracts}=projectGuidance(w,r,t,allContracts)
   const plan=t&&r.flow?.results.plan
-  return plan||knowledge.length||contracts.length?
-    JSON.stringify({开发计划交接:plan,项目知识:knowledge,接口约定:contracts})+'\n':''
+  const archive=requestScope(r).some(p=>p.root&&(!t?.scopedProject||p.name===t.project))?knowledgeHint:undefined
+  return plan||knowledge.length||contracts.length||archive?
+    JSON.stringify({开发计划交接:plan,项目知识:knowledge,归档知识:archive,接口约定:contracts})+'\n':''
 }
 export function soloKnowledge(w:Workspace,solo:SoloChat){
   return (solo.projects??[]).flatMap(({root,name})=>{
@@ -159,7 +177,8 @@ export function soloKnowledge(w:Workspace,solo:SoloChat){
 }
 export function soloGuidance(w:Workspace,solo:SoloChat){
   const knowledge=soloKnowledge(w,solo)
-  return knowledge.length?JSON.stringify({项目知识:knowledge})+'\n':''
+  const archive=solo.projects?.some(p=>p.root)?knowledgeHint:undefined
+  return knowledge.length||archive?JSON.stringify({项目知识:knowledge,归档知识:archive})+'\n':''
 }
 export function contractImpact(r:Request,c:Contract){
   const up=get(r,c.provider)

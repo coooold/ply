@@ -1,13 +1,15 @@
+import {archiveHint,archiveNotes,knowledgeProjects} from './archiveKnowledge.ts'
+import {reviewCycle,ReviewDecisionError} from './reviewPolicy.ts'
 import {requestScope} from './directories.ts'
 import {reviewContext} from './automation.ts'
 import {createFlow,nodeReached,nodeTitle,planningStep,upgradePlanningDefinition,type FlowNode} from './flowDefinition.ts'
 import {createI18n,LocalizedError} from '../i18n/messages.ts'
-import {deliverableTools} from './flowDeliverables.ts'
+import {deliverableTools,reviewRepairTool} from './flowDeliverables.ts'
 import {planFiles,requestHandoffPath,requestPlanFile,requestPlanPath,requestPlanReferences,requestReviewReportPath,savedPlan,submittedPlan} from './planFiles.ts'
 import {selectNodeDocument} from './sessionEditor.ts'
 import {planChildrenByParent} from './planTree.ts'
-import {scheduleDevelopment} from './taskRuns.ts'
-import {done,get,manualAcceptance,nextTaskId,state,taskReasonText,thread,type ChatProject,type Request,type Task,type Workspace} from './workflow.ts'
+import {scheduleDevelopment} from './developmentQueue.ts'
+import {canOpenFlowNode,done,get,manualAcceptance,nextTaskId,state,taskReasonText,thread,uniqueRequirementTitle,type ChatProject,type Request,type Task,type Workspace} from './workflow.ts'
 
 type Args=Record<string,unknown>
 export type FlowTool={
@@ -51,7 +53,8 @@ export function selectNode(w:Workspace,r:Request,id:string){
   const node=flow.definition.nodes.find(n=>n.id===id)
   if(!node)throw Error('找不到流程节点')
   if(!nodeReached(flow,id))throw Error('尚未到达该流程节点')
-  if(node.document)selectNodeDocument(r,node.document)
+  if(!canOpenFlowNode(r,id))throw new LocalizedError('chat.flow.tasksNotAccepted')
+  selectNodeDocument(r,node)
   w.active=w.requests.indexOf(r)
   w.chat=-1
   w.panel='需求与任务'
@@ -76,14 +79,14 @@ function acceptanceSummary(task:Task){
 }
 
 function snapshot(r:Request){
-  const {definition,current,results}=flowOf(r)
+  const {definition,current,results,reviewRepairs,reviewVerdict}=flowOf(r)
   const brief=r.brief?.replace(/^(https?:\/\/[^?#\s]+)[?#].*$/i,'$1')
   return {
-    definition:upgradePlanningDefinition(definition),current,results,paused:r.paused,autoDeliver:r.autoDeliver,
-    requirement:{title:r.title,brief,projects:requestScope(r),gitFlow:r.gitFlow,plans:requestPlanReferences(r),reviewReport:requestReviewReportPath(r)?.path},
+    definition:upgradePlanningDefinition(definition),current,results,reviewRepairs:reviewRepairs&&{summary:reviewRepairs.summary,taskIds:reviewRepairs.taskIds},reviewVerdict,paused:r.paused,autoDeliver:r.autoDeliver,
+    requirement:{title:r.title,brief,executionMode:r.executionMode,projects:requestScope(r),gitFlow:r.gitFlow,plans:requestPlanReferences(r),reviewReport:requestReviewReportPath(r)?.path},
     plan:{tasks:planEntries(r),nextTaskId:nextTaskId(r)},
     tasks:r.tasks.map(t=>({
-      id:t.id,name:t.name,project:t.project,kind:t.kind,parentId:t.parentId,deps:t.deps,phase:t.phase,status:state(r,t),
+      id:t.id,name:t.name,project:t.project,kind:t.kind,group:t.group,parentId:t.parentId,deps:t.deps,phase:t.phase,status:state(r,t),
       rev:t.rev,review:t.review,test:t.test,accepted:t.accepted,manualAcceptance:acceptanceSummary(t),
       evidence:t.evidence,
       description:t.description,acceptanceCriteria:t.acceptanceCriteria,goTests:t.goTests,
@@ -143,7 +146,7 @@ export function handoffWorkflow(r:Request){
         base:task.kind==='设计'&&f.base===f.text?undefined:f.base?.slice(0,1500),
       })),checks,planningEvents,run:run?.rev===task.rev?{...run,output:run.output.slice(-2800)}:undefined,
         reason:taskReasonText(reason)?.slice(-8000),result:task.result?.slice(-3000),rounds:taskRounds(task),
-        changes:task.changes?.map(({root,path,status,commit})=>({root,path,status,commit})),
+        changes:task.changes?.map(({root,path,status,head,commit})=>({root,path,status,head,commit})),
         verification:task.qualityLog?.filter(line=>line.rev===task.rev).map(line=>({...line,summary:line.summary.slice(-2800)})),
         reviewContext:task.kind==='设计'?undefined:reviewContext({
           ...task,changes:task.changes?.map(change=>({...change,commit:undefined}))
@@ -153,6 +156,17 @@ export function handoffWorkflow(r:Request){
 }
 
 export type HandoffWorkflow=ReturnType<typeof handoffWorkflow>
+
+function handoffOverview({tasks,contracts:_,results,resultFiles,...workflow}:HandoffWorkflow){
+  // Legacy handoffs may resolve a result alias back to the entire Markdown.
+  const decisions={...results}
+  for(const node of Object.keys(resultFiles))delete decisions[node]
+  return {...workflow,results:decisions,resultFiles,
+    tasks:tasks.map(({id,name,project,kind,group,parentId,deps,phase,status,rev,files})=>({
+      id,name,project,kind,group,parentId,deps,phase,status,rev,files:files.map(({path})=>({path}))
+    }))
+  }
+}
 
 function artifactPath(r:Request,t:Task,path:string){
   return (t.kind==='设计'?requestPlanPath(r,path)?.path:undefined)??path
@@ -169,18 +183,24 @@ const readTools:FlowTool[]=[
       const {rev,files,checks,planningEvents,run,reason,description,acceptanceCriteria}=task
       return JSON.stringify({rev,description,acceptanceCriteria,manualAcceptance:acceptanceSummary(task),
         files:files.map(f=>({...f,path:artifactPath(r,task,f.path)})),checks,planningEvents,run,reason:taskReasonText(reason),
-        changes:task.changes?.map(({root,path,status,commit})=>({root,path,status,commit})),
+        changes:task.changes?.map(({root,path,status,head,commit})=>({root,path,status,head,commit})),
         verification:task.qualityLog?.filter(entry=>entry.rev===task.rev)})
     }}
 ]
 
-function advanceTool(planning:boolean):FlowTool{
-  const properties={summary:{type:'string',minLength:1},
-    ...(planning?{deliver:{type:'boolean',description:'用户明确委托交付时设为 true，要求只做方案或取消委托时设为 false。未提及时省略并沿用此前委托。提交计划后才按依赖安排开发。'}}:{})}
+function advanceTool(legacyDelivery:boolean,review=false,projects:string[]=[]):FlowTool{
+  const properties={summary:{type:'string',minLength:1,description:'简述本节点确定的关键决定和下游约束。不复制方案、任务清单或执行过程。'},
+    ...(projects.length?{knowledge:{type:'array',description:'按项目保存可复用的新增知识；无新增时省略。',items:{
+      type:'object',required:['project','markdown'],properties:{project:{type:'string',enum:projects},markdown:{type:'string',minLength:1}}
+    }}}:{}),
+    ...(review?{verdict:{type:'string',enum:['pass','pass_with_notes'],description:'通过，或通过但有非阻断问题。阻断问题使用 request_review_repairs。'}}:{}),
+    ...(legacyDelivery?{deliver:{type:'boolean',description:'用户明确委托交付时设为 true，要求只做方案或取消委托时设为 false。未提及时省略并沿用此前委托。提交计划后才按依赖安排开发。'}}:{})}
   return {
     name:'advance_node',description:'提交当前节点成果并交接。设计节点需保存完整方案，开发计划节点需有开发任务。放在本批调用的最后。',
     parameters:{type:'object',properties,required:['summary']},
-    run:(r,{summary,deliver},node,translate)=>{
+    run:(r,{summary,deliver,verdict,knowledge},node,translate)=>{
+      if(knowledge!==undefined&&!projects.length)throw new LocalizedError('chat.flow.invalidCalls')
+      const notes=archiveNotes(r,knowledge)
       const flow=flowOf(r)
       const step=planningStep(flow.definition,node.id)
       if(step&&'document' in step&&!savedPlan(r,step.document)){
@@ -189,10 +209,15 @@ function advanceTool(planning:boolean):FlowTool{
       }
       if(step&&'developmentTasks' in step&&!r.tasks.some(task=>task.kind==='开发'))
         throw new LocalizedError('chat.flow.createTasksFirst')
-      if(deliver!==undefined&&(!planning||typeof deliver!=='boolean'))throw new LocalizedError('chat.flow.invalidCalls')
-      if(deliver&&!r.primaryRoot)throw new LocalizedError('chat.tool.noDeliveryProject')
-      if(typeof deliver==='boolean')r.autoDeliver=deliver
-      if(r.autoDeliver&&['plan','review','archive'].includes(node.id)){
+      if(deliver!==undefined&&(!(r.executionMode===undefined?legacyDelivery:step)||typeof deliver!=='boolean'))
+        throw new LocalizedError('chat.flow.invalidCalls')
+      if(r.executionMode===undefined&&typeof deliver==='boolean'){
+        if(deliver&&!r.primaryRoot)throw new LocalizedError('chat.tool.noDeliveryProject')
+        r.autoDeliver=deliver
+      }
+      const autoDeliver=r.executionMode?r.executionMode==='auto':r.autoDeliver
+      if(node.id==='plan'&&r.executionMode==='auto'&&!r.primaryRoot)throw new LocalizedError('chat.tool.noDeliveryProject')
+      if((r.executionMode||autoDeliver||node.id==='review'&&flow.reviewRepairs)&&['plan','review','archive'].includes(node.id)){
         const tasks=r.tasks.filter(t=>t.kind!=='设计')
         if(!tasks.length)throw new LocalizedError('chat.flow.createTasksFirst')
         if(node.id!=='plan'&&!tasks.every(done))throw new LocalizedError('chat.flow.tasksNotAccepted')
@@ -201,15 +226,28 @@ function advanceTool(planning:boolean):FlowTool{
       const next=flow.definition.nodes[index+1]
       flow.results[node.id]=String(summary).trim()
       flow.current=next?.id??null
+      if(node.id==='review'){
+        if(verdict!==undefined&&verdict!=='pass'&&verdict!=='pass_with_notes')
+          throw new ReviewDecisionError('chat.flow.reviewVerdict')
+        flow.reviewVerdict=verdict??'pass'
+        delete flow.reviewRepairs
+      }
       const advanced=next?translate('chat.flow.advanced',{name:nodeTitle(flow.definition,next,translate)}):translate('chat.flow.completed')
-      const count=node.id==='plan'&&r.autoDeliver&&r.primaryRoot?scheduleDevelopment(r):0
+      const count=node.id==='plan'&&autoDeliver&&r.primaryRoot?scheduleDevelopment(r):0
+      if(notes.length)return [advanced,...notes.map(n=>n.root+'/'+n.path)].join('\n')
       return count?advanced+'\n'+translate('chat.tool.scheduled',{count}):advanced
     }
   }
 }
 
+const nameRequirement={
+  name:'name_requirement',
+  description:'理解需求正文后，用一句简短、具体的标题概括要完成的变更。仅替换临时名称，不改需求正文。',
+  parameters:{type:'object',properties:{title:{type:'string',minLength:1,maxLength:48}},required:['title']}
+}
+
 export const flowToolNames:readonly string[]=Object.freeze(
-  [...readTools,advanceTool(false),...deliverableTools].map(({name})=>name)
+  [...readTools,advanceTool(false),...deliverableTools,reviewRepairTool,nameRequirement].map(({name})=>name)
 )
 
 const object=(value:unknown):value is Args=>!!value&&typeof value==='object'&&!Array.isArray(value)
@@ -252,9 +290,21 @@ export class InvalidToolCallsError extends LocalizedError {
     this.tool=tool
   }
 }
+// A provider can close arguments and function but omit the outer call brace.
+// Only recover that final delimiter; never complete a value or a truncated batch.
+function parseEnvelope(body:string):unknown{
+  try{return JSON.parse(body)}
+  catch(error){
+    if(!/}\s*}\s*]\s*}$/.test(body))throw error
+    const repaired=JSON.parse(body.replace(/]\s*}$/, '}]}'))
+    const last=Array.isArray(repaired?.tool_calls)&&repaired.tool_calls.at(-1)
+    if(repaired?.role!=='assistant'||last?.type!=='function'||!object(last.function?.arguments))throw error
+    return repaired
+  }
+}
 export function parseFlowReply(reply:string,validateWithTool?:string):{message:string,calls:ToolCall[]}{
   let value:unknown
-  try{value=JSON.parse(flowReplyBody(reply))}
+  try{value=parseEnvelope(flowReplyBody(reply))}
   catch{
     if(visibleFlowText(reply,true)===undefined&&reply.trim())throw new InvalidToolCallsError()
     return {message:reply,calls:[]}
@@ -285,7 +335,7 @@ export function parseFlowReply(reply:string,validateWithTool?:string):{message:s
 
 // One capability binding per invocation. The UI may have switched to another session by reply time.
 export function nodeCapability(r:Request,selectedNode:string,extensions:FlowTool[]=deliverableTools,
-  handoff?:{workflow:HandoffWorkflow,path:string}){
+  handoff?:{workflow:HandoffWorkflow,path:string},requests:readonly Request[]=[]){
   const flow=flowOf(r)
   const channel=flow.sessions[selectedNode]
   const checkpoint=channel?.active
@@ -297,13 +347,30 @@ export function nodeCapability(r:Request,selectedNode:string,extensions:FlowTool
   const step=planningStep(workflow.definition,selectedNode)
   const document=step&&'document' in step?step.document:undefined
   const original=document&&requestPlanFile(r,document)?.source.text
-  const upstreamPlans=step?.upstream.flatMap(document=>savedPlan(r,document)??[])
-  const advance=advanceTool(!!step&&!!r.primaryRoot)
-  const tools=[...readTools,...extensions.filter(tool=>node.tools?.includes(tool.name)),advance]
+  const upstreamPlans=step?.upstream.flatMap(document=>{
+    const plan=savedPlan(r,document)
+    if(!plan)return []
+    const {text,...reference}=plan
+    const taskId=requestPlanFile(r,document)!.task.id
+    return [{...reference,taskId,...(handoff?{}:{text})}]
+  })
+  const projects=node.id==='archive'?knowledgeProjects(r).map(p=>p.name):[]
+  const advance=advanceTool(!!step&&!!r.primaryRoot&&r.executionMode===undefined,node.id==='review',projects)
+  const naming:FlowTool={...nameRequirement,run:(target,{title})=>{
+    if(!target.autoTitlePending)return target.title
+    if(typeof title!=='string'||!title.trim())throw new LocalizedError('chat.flow.requirementTitle')
+    target.title=uniqueRequirementTitle(requests,title,r)
+    delete target.autoTitlePending
+    return target.title
+  }}
+  const tools=[...readTools,...extensions.filter(tool=>node.tools?.includes(tool.name)),
+    ...(document==='product'?[naming]:[]),
+    ...(node.id==='review'&&r.primaryRoot&&workflow.current==='review'?[reviewRepairTool]:[]),advance]
   const descriptors=tools.map(({name,description,parameters})=>({name,description,parameters}))
   const initial=JSON.stringify(workflow)
-  // Full task conversation history belongs to the handoff file, not each model request.
-  const promptWorkflow=handoff&&{
+  const promptWorkflow=handoff&&handoffOverview(handoff.workflow)
+  // Detailed handoff information is available on request, without repeating chat history.
+  const workflowDetails=handoff&&{
     ...handoff.workflow,
     tasks:handoff.workflow.tasks.map(({rounds:_,...task})=>task)
   }
@@ -324,13 +391,14 @@ export function nodeCapability(r:Request,selectedNode:string,extensions:FlowTool
         if(!tool)throw new LocalizedError('chat.flow.missingTool',{name})
         const query=!!tool.query
         if(!query&&flowOf(target).current!==selectedNode)throw new LocalizedError('chat.flow.currentOnly')
+        if(tool===reviewRepairTool&&i!==calls.length-1)throw new LocalizedError('chat.flow.reviewRepairLast')
         if(tool===advance){
           if(i!==calls.length-1)throw new LocalizedError('chat.flow.advanceLast')
           if(typeof args.summary!=='string'||!args.summary.trim())throw new LocalizedError('chat.flow.summary')
         }
         // The disk snapshot predates this batch. Reads after a write use the staged state.
         if(!modified&&handoff&&tool===readTools[0])
-          return {tool,query,result:JSON.stringify(promptWorkflow)}
+          return {tool,query,result:JSON.stringify(workflowDetails)}
         if(!modified&&handoff&&tool===readTools[1]){
           if(typeof args.id!=='number')throw new LocalizedError('chat.flow.taskId')
           const task=handoff.workflow.tasks.find(t=>t.id===args.id)
@@ -354,18 +422,24 @@ export function nodeCapability(r:Request,selectedNode:string,extensions:FlowTool
       runBatch(preview,calls,createI18n(undefined).t)
       return preview
     },
-    prompt(input:string,outputs:unknown[]=[],conversation?:{instructions:string,state:unknown,tools:unknown[]},delta=false){
+    prompt(input:string,outputs:unknown[]=[],conversation?:{instructions:string,state:unknown,tools:unknown[],context?:string},delta=false){
       if(delta)return toolContinuation(outputs)
       const {tools:toolSchemas,messages}=toolRequest([...descriptors,...conversation?.tools??[]],input,outputs)
       return [
         '按本轮用户消息和 selectedNode 的 instruction 工作；节点状态以 workflow.current 为准。',
         toolProtocol,
-        ...(step&&r.primaryRoot&&tools.some(tool=>tool.name==='advance_node')?[
+        document==='product'&&r.autoTitlePending&&'读懂需求正文后立即调用 name_requirement，用与需求一致的语言概括核心改动；链接需求先读取正文，不用网址或页面编号作标题。然后继续产品方案设计。',
+        projects.length&&archiveHint,
+        ...(step&&r.executionMode==='auto'?[
+          '新建时已选择自动推进。请正常完成并提交本节点成果；无需额外请求交付授权，已关联项目时 Ply 会在计划提交后按依赖安排开发。'
+        ]:step&&r.executionMode==='manual'?[
+          '新建时已选择手动推进。请正常完成并提交本节点成果；提交只解锁下一步，不会自动启动。'
+        ]:step&&r.primaryRoot?[
           '明确委托自动交付时，可在 advance_node 设置 deliver:true；只记录委托或取消用 set_request_delivery。'
         ]:[]),
         ...(conversation?[conversation.instructions]:[]),
-        JSON.stringify({selectedNode,upstreamPlans,tools:toolSchemas,workflowPath:handoff?.path,workflow:promptWorkflow??workflow,
-          trigger:checkpoint?.turn.automatic?'automation':'chat',conversation:conversation?.state,messages})
+        JSON.stringify({selectedNode,reviewContext:node.id==='review'?reviewCycle(flow):undefined,upstreamPlans,tools:toolSchemas,workflowPath:handoff?.path,workflow:promptWorkflow??workflow,
+          trigger:'chat',automatic:checkpoint?.turn.automatic||undefined,context:conversation?.context,conversation:conversation?.state,messages})
       ].filter(Boolean).join('\n')
     },
     execute(calls:ToolCall[],receipt?:(text:string)=>void,onAction?:(call:ToolCall,status:'done'|'failed')=>void,

@@ -26,16 +26,26 @@ pub async fn run_auto_tests(
     state: State<'_, Repositories>,
     roots: Vec<String>,
     go_tests: Option<Vec<Vec<String>>>,
+    task_paths: Option<HashMap<String, Vec<String>>>,
 ) -> Result<auto_tests::Report, String> {
-    let directories = with_projects(&state, move |projects| {
-        roots
-            .iter()
-            .map(|root| projects.authorized_root(root))
-            .collect::<Result<Vec<_>, _>>()
+    let (directories, scoped_paths) = with_projects(&state, move |projects| {
+        let mut directories = Vec::new();
+        let mut scoped_paths = HashMap::new();
+        for root in roots {
+            let directory = projects.authorized_root(&root)?;
+            if let Some(paths) = task_paths.as_ref().and_then(|paths| paths.get(&root)) {
+                scoped_paths
+                    .entry(directory.clone())
+                    .or_insert_with(Vec::new)
+                    .extend(paths.clone());
+            }
+            directories.push(directory);
+        }
+        Ok((directories, scoped_paths))
     })
     .await?;
     tauri::async_runtime::spawn_blocking(move || {
-        auto_tests::run_scoped(&directories, go_tests.as_deref())
+        auto_tests::run_scoped(&directories, go_tests.as_deref(), Some(&scoped_paths))
     })
     .await
     .map_err(|error| error.to_string())
@@ -389,7 +399,7 @@ mod tests {
                 }
             })
             .collect();
-        let request_id = "8ea12461-c641-4aa9-b59a-92c01e522fa1";
+        let request_id = "8ea12461-c641-8aa9-b59a-9260102a0bc9";
         let prepared = git_flow::prepare(&root, request_id, Mode::Worktree, &inputs).unwrap();
         projects
             .register_worktrees(&prepared, |records| {

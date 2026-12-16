@@ -1,9 +1,9 @@
 import {useLayoutEffect,useMemo,useRef,useState,type KeyboardEvent} from 'react'
 import {Box,Braces,CaseSensitive,FileCode2,Inbox,ListChecks,ListTree,MessageSquare,PanelsTopLeft,Search,Settings2,TextSearch,WholeWord,X} from 'lucide-react'
 import {categories,fileKey,projectKey,type Category,type Hit,type SearchQuery} from '../domain/search'
-import {get,openTask,thread} from '../domain/workflow'
+import {canOpenFlowNode,get,latestOpenFlowNode,thread} from '../domain/workflow'
 import {selectNode} from '../domain/requestFlow'
-import {openTaskSession} from '../domain/sessionEditor'
+import {canOpenTaskSession,openTaskSession} from '../domain/sessionEditor'
 import {useApp} from './context'
 import {useSearch} from './useSearch'
 import './global-search.css'
@@ -85,8 +85,15 @@ export function GlobalSearch(){
   function tab(next:Category){
     change({category:next,scope:next==='操作'||next==='需求与会话'?'':scope})
   }
+  function unavailable(h:Hit){
+    if(h.index===undefined)return false
+    const request=w.requests[h.index]
+    if(h.node&&request)return !canOpenFlowNode(request,h.node)
+    const task=request?.tasks.find(t=>t.id===h.id)
+    return !!(task&&!canOpenTaskSession(request,task))
+  }
   function jump(h?:Hit){
-    if(!h)return
+    if(!h||unavailable(h))return
     if(h.document){openDocument(h.document,h.line,h.character);return}
     if(h.settings){modal(h.settings);return}
     if(h.action==='newRequest'){modal('newRequest');return}
@@ -110,7 +117,14 @@ export function GlobalSearch(){
         w.panel='需求与任务'
         if(h.node)selectNode(w,req!,h.node)
         else if(task)openTaskSession(w,h.index,task)
-        else openTask(w,h.index,get(req!,req!.selected))
+        else {
+          const selected=req!.tasks.find(task=>task.id===req!.selected)
+          if(req!.activeNode&&canOpenFlowNode(req!,req!.activeNode))selectNode(w,req!,req!.activeNode)
+          else if(!selected||!openTaskSession(w,h.index,selected)){
+            const previous=latestOpenFlowNode(req!)
+            if(previous)selectNode(w,req!,previous.id)
+          }
+        }
       }
     })){
       if(h.message!==undefined&&channel){
@@ -194,7 +208,7 @@ export function GlobalSearch(){
       {hits.map((h,i)=>{
         const detail=h.detail??(h.document?h.document.name+' · '+h.document.path:'')
         const position=h.line?h.line+':'+((h.character??0)+1):''
-        return <button role="option" aria-selected={i===cursor} id={'search-hit-'+i} className={'hit'+(i===cursor?' active':'')}
+        return <button role="option" aria-selected={i===cursor} aria-disabled={unavailable(h)||undefined} id={'search-hit-'+i} className={'hit'+(i===cursor?' active':'')}
           key={identity(h)} tabIndex={-1} title={[h.title,detail,position].filter(Boolean).join(' · ')} onClick={()=>jump(h)}>
           <Icon hit={h}/><small>{h.kind}</small><span className="search-title">{highlight(h)}</span>
           {detail&&<span className="search-detail">{detail}</span>}{position&&<span className="search-pos">{position}</span>}

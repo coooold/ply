@@ -7,8 +7,11 @@ import {act,createElement as h,useReducer} from 'react'
 import {createRoot} from 'react-dom/client'
 import {renderToStaticMarkup} from 'react-dom/server'
 import {seed,upgrade} from '../src/data/seed.ts'
-import {attributeChanges} from '../src/domain/taskRuns.ts'
-import {invalidate,newTask,openTask,request,schedule} from '../src/domain/workflow.ts'
+import {openTaskSession} from '../src/domain/sessionEditor.ts'
+import {addPlanTask} from '../src/application/addPlanTask.ts'
+import {attributeChanges,runScope,taskTreeActions} from '../src/domain/taskRuns.ts'
+import {createI18n} from '../src/i18n/messages.ts'
+import {invalidate,newTask,openTask,request,schedule,thread} from '../src/domain/workflow.ts'
 
 // Use the app's JSX transform and render the real sidebar and session controller.
 const sourceRoot=new URL('../src/',import.meta.url).href
@@ -58,10 +61,14 @@ function fixture(phase='开发'){
   return {w,r,task}
 }
 
-function rowActions(w,r,task){
-  const sidebar=renderToStaticMarkup(h(I18nProvider,{locale:'zh-CN'},h(Context.Provider,{
+function renderSidebar(w,r,task){
+  return renderToStaticMarkup(h(I18nProvider,{locale:'zh-CN'},h(Context.Provider,{
     value:{w,r,t:task,projects:[],jobs:schedule(w),running:[]}
   },h(Navigation))))
+}
+
+function rowActions(w,r,task){
+  const sidebar=renderSidebar(w,r,task)
   const row=sidebar.match(/<li\b[^>]*>(?:(?!<li\b)[\s\S])*?导出账本记录(?:(?!<li\b)[\s\S])*?<\/li>/)?.[0]
   assert.ok(row,'侧栏应显示账本任务行')
   return [...row.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].flatMap(([,attributes,content])=>{
@@ -69,6 +76,37 @@ function rowActions(w,r,task){
     return [attributes.match(/\baria-label="([^"]*)"/)?.[1]??content.replace(/<[^>]*>/g,'').trim()]
   })
 }
+
+test('侧栏先显示收件箱，前 8 条会话后显示更多，再显示需求；选中的较早会话仍有标识',()=>{
+  const {w,r,task}=fixture()
+  const titles=Array.from({length:10},(_,i)=>`独立记录 ${i+1}`)
+  w.chats=titles.map(title=>({...thread(),title}))
+  w.chat=8
+  const sidebar=renderSidebar(w,r,task)
+  const sections=['aria-label="收件箱"','aria-label="独立会话"','>需求</span>'].map(mark=>sidebar.indexOf(mark))
+  assert.ok(sections[0]>=0 && sections[0]<sections[1] && sections[1]<sections[2])
+  assert.deepEqual([...sidebar.matchAll(/<button class="line"[^>]*title="(独立记录 \d+)"/g)].map(match=>match[1]),titles.slice(0,8))
+  assert.match(sidebar,/aria-haspopup="dialog" aria-label="更多 · 独立记录 9"/)
+  w.chats=w.chats.slice(0,8)
+  w.chat=7
+  assert.doesNotMatch(renderSidebar(w,r,task),/aria-label="更多/)
+})
+
+test('手动流程在可启动节点行显示文字启动按钮，且不影响自动模式',()=>{
+  const {w,r,task}=fixture('已验收')
+  task.review=task.test=task.accepted=task.rev
+  const starts=()=>[...renderSidebar(w,r,task).matchAll(/<button\b[^>]*aria-label="启动 · ([^"]+)"[^>]*>启动<\/button>/g)].map(match=>match[1])
+  assert.match(renderSidebar(w,r,task),/<button\b[^>]*aria-label="执行产品方案设计"/)
+  assert.deepEqual(starts(),[])
+  r.executionMode='manual'
+  for(const [id,title] of [['product','产品方案设计'],['technical','技术方案设计'],['plan','开发计划拆解'],['review','代码评审'],['archive','需求归档']]){
+    r.flow.current=id
+    assert.deepEqual(starts(),[title],id)
+  }
+  r.flow.current='review'
+  delete task.accepted
+  assert.deepEqual(starts(),[])
+})
 
 test('侧栏任务行在各停滞状态提供启动，待审查且有未提交文件时提供通过并提交',async t=>{
   const cases=[
@@ -105,7 +143,32 @@ test('侧栏任务行在各停滞状态提供启动，待审查且有未提交�
   })
 })
 
-async function withConversation(w,{files=[],commit,respond},check){
+test('侧栏不能打开等待依赖的开发任务，前置验收后开放同一入口',()=>{
+  const {w,r,task}=fixture()
+  r.projects=['portal','ledger']
+  r.projectRoots=['/workspace/portal',repo]
+  task.scopedProject=true
+  const appended=addPlanTask(w,r,'追加任务','Codex')
+  assert.deepEqual(appended.deps,[task.id])
+  const downstream=addPlanTask(w,r,'显示完整的开发任务名称，便于辨认长标题','Claude',{target:task,position:'after'})
+  assert.deepEqual(downstream.deps,[task.id])
+  assert.equal(downstream.talk.agent,'Claude')
+  assert.equal(downstream.project,'portal')
+  assert.deepEqual(runScope({request:r,task:downstream}).map(p=>p.root),r.projectRoots)
+  const button=()=>renderSidebar(w,r,task).match(new RegExp('<button[^>]* data-task="'+downstream.id+'"[^>]*>.*?</button>'))?.[0]
+  assert.match(button(),/aria-disabled="true"/)
+  assert.match(button(),/等待依赖/)
+  assert.equal(openTaskSession(w,0,downstream),false)
+  assert.equal(r.selected,task.id)
+
+  task.phase='已验收'
+  task.review=task.test=task.accepted=task.rev
+  assert.doesNotMatch(button(),/aria-disabled|等待依赖/)
+  assert.equal(openTaskSession(w,0,downstream),true)
+  assert.equal(r.selected,downstream.id)
+})
+
+async function withConversation(w,{files=[],commit,respond,runTests},check){
   const document=new EventTarget()
   const window=Object.assign(new EventTarget(),{HTMLIFrameElement:class {}})
   const container=Object.assign(new EventTarget(),{nodeType:11,ownerDocument:document})
@@ -123,6 +186,7 @@ async function withConversation(w,{files=[],commit,respond},check){
     if(command==='snapshot_task_changes'&&args.root===repo)return structuredClone(files)
     calls.push({command,args})
     if(command==='commit_task_changes'&&commit)return commit(args)
+    if(command==='run_auto_tests'&&runTests)return runTests(args)
     unexpected.push(command)
     throw Error(`未预期的桌面请求 ${command}`)
   }}}
@@ -145,7 +209,11 @@ async function withConversation(w,{files=[],commit,respond},check){
       task.talk.draft=text
       assert.equal(await actions.send(task.talk),true)
     })
-    await check({send,calls,prompts,readSaved:async()=>{
+    const startTask=(request,task)=>act(async()=>{
+      const {start}=taskTreeActions(request,task,running)
+      assert.equal(await actions.sendUserText(task.talk,createI18n(w.settings.locale).t(start)),true)
+    })
+    await check({send,startTask,calls,prompts,readSaved:async()=>{
       await flush()
       return upgrade(JSON.parse(saved))
     }})
@@ -162,6 +230,60 @@ async function withConversation(w,{files=[],commit,respond},check){
 }
 
 const stageReply=action=>JSON.stringify({calls:[{name:'update_task_stage',arguments:{action}}]})
+
+test('手动任务等待用户逐步启动，审查失败不自动修复，测试通过也不自动验收',async()=>{
+  const {w,r,task}=fixture()
+  r.executionMode='manual'
+  r.autoDeliver=true
+  r.automation={reviewer:'自动',tests:true,repairs:2}
+  const files=[]
+  const own=fileChange('ledger.csv','task edit\n','ledger')
+  let replies=[]
+  await withConversation(w,{files,commit:()=>'abc123',runTests:()=>({runner:'npm test',passed:true,output:'1 passed'}),
+    respond:()=>{
+      assert.ok(replies.length,'不应自动发起其他阶段')
+      const reply=replies.shift()
+      return typeof reply==='function'?reply():reply
+    }},
+  async ({startTask,send,calls})=>{
+    function at(phase){
+      assert.equal(task.phase,phase,task.talk.messages.at(-1)?.text)
+      assert.equal(task.talk.queue?.length??0,0,phase+'阶段等待手动启动，不应有排队轮次')
+      assert.equal(replies.length,0)
+    }
+    replies=[JSON.stringify({calls:[{name:'execute_task',arguments:{}}]}),()=>{
+      files.push(own)
+      return JSON.stringify({message:'已实现账本导出。'})
+    }]
+    await startTask(r,task)
+    at('审查')
+
+    replies=[stageReply('review'),JSON.stringify({passed:false,summary:'缺少边界覆盖'})]
+    await startTask(r,task)
+    at('审查')
+    assert.equal(task.qualityLog.at(-1)?.passed,false)
+    replies=[stageReply('review'),JSON.stringify({passed:true,summary:'复核通过'})]
+    await startTask(r,task)
+    at('测试')
+    assert.equal(calls.some(({command})=>command==='run_auto_tests'),false)
+
+    replies=[stageReply('test')]
+    await startTask(r,task)
+    at('验收')
+    assert.equal(task.test,task.rev)
+    assert.equal(calls.some(({command})=>command==='commit_task_changes'),false)
+
+    replies=[JSON.stringify({message:'已核对验收条件，可以确认验收。'})]
+    await startTask(r,task)
+    at('验收')
+    assert.equal(task.accepted,undefined)
+    replies=[stageReply('accept')]
+    await send(task,'确认验收')
+    at('已验收')
+    assert.equal(task.accepted,task.rev)
+    assert.deepEqual(calls.map(({command})=>command),['run_auto_tests','commit_task_changes'])
+  })
+})
 
 test('磁盘内容偏离任务记录时，原任务会话仍能发起审查',async()=>{
   const {w,task}=fixture('审查')
@@ -183,16 +305,26 @@ test('是否明确授权决定当前版本能否验收，验收后保留实际�
     const {w,r,task}=fixture('验收')
     const downstream=newTask(r,'汇总导出结果','ledger',[task.id],[])
     const recorded=fileChange('ledger.csv','recorded export\n','recorded')
-    task.changes=[recorded]
+    task.changes=[{...recorded,base:recorded.before,baseVersion:recorded.beforeVersion}]
     task.changesError=mismatch
     task.review=task.rev
     const failedRun={rev:task.rev,runner:'npm test',at:'2026-01-01T00:00:00Z',passed:false,output:'金额列测试失败'}
     task.run={...failedRun}
     const rows=workspace=>schedule(workspace).rows.filter(row=>[task.id,downstream.id].includes(row.t.id))
     const live=fileChange(recorded.path,'current disk export\n','disk')
-    await withConversation(w,{files:[live],respond:()=>stageReply('accept')},async ({send,readSaved})=>{
+    const files=[live]
+    await withConversation(w,{files,commit:()=>'abc123',respond:()=>stageReply('accept')},async ({send,readSaved,calls})=>{
       assert.deepEqual(rows(w).map(row=>row.status),['待验收','等待依赖'])
       await send(task,input)
+      assert.equal(task.accepted,undefined,'磁盘与任务记录不一致，不能提交未核对的版本')
+      assert.equal(calls.length,0)
+      if(allowed){
+        assert.ok(task.talk.clarification?.question.includes(recorded.path))
+        assert.equal(rows(w)[1].status,'等待依赖')
+        files[0]=recorded
+        await send(task,input)
+        assert.equal(task.changes[0].commit,'abc123')
+      }
       assert.equal(task.accepted,allowed?task.rev:undefined,task.talk.messages.at(-1)?.text)
       assert.deepEqual(task.run,failedRun)
       assert.equal(task.review,task.rev)
@@ -214,6 +346,8 @@ test('是否明确授权决定当前版本能否验收，验收后保留实际�
 
 test('通过并提交只把当前任务独有的文件交给桌面 Git，跳过混合文件并把提交标识写回原会话',async()=>{
   const {w,r,task}=fixture()
+  r.executionMode='manual'
+  r.automation.tests=true
   const other=request('另一项需求','ledger')
   const peer=newTask(other,'排版调整','ledger',[],[])
   peer.root=repo

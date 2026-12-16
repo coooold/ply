@@ -5,11 +5,11 @@ import type {FileChange} from '../platform/taskChanges.ts'
 import type {AutoTestResult} from '../platform/autoTests.ts'
 import {testReportOutput,type TestReportReceipt} from './testReports.ts'
 import type {PlanningEvent} from './planning.ts'
-import {archived,createFlow,type FlowDefinition,type RequestFlow} from './flowDefinition.ts'
+import {archived,createFlow,nodeReached,type FlowDefinition,type RequestFlow} from './flowDefinition.ts'
 import {defaultCodexModel,type Agent,type AgentOptions} from './agents.ts'
 import {incompletePlan,planFiles} from './planFiles.ts'
 import {revealPlanTask} from './planTree.ts'
-import {basePack,type Locale,type MessageKey} from '../i18n/registry.ts'
+import {basePack,languagePacks,type Locale,type MessageKey} from '../i18n/registry.ts'
 import {DEFAULT_EDITOR_THEME,type EditorTheme} from './editorThemes.ts'
 export type {Agent} from './agents.ts'
 export type {EditorTheme} from './editorThemes.ts'
@@ -29,7 +29,7 @@ export type Phase = '设计' | '开发' | '审查' | '测试' | '验收' | '已�
 export type DocumentPath = {name:string,root?:string,path:string}
 export type WorkspaceDocument = DocumentPath & {source:Source}
 export type Source = {provisional?:boolean,path:string, text:string, base:string, project?:string, head?:string, branch?:string}
-export type EditorTarget = DocumentPath & {diff?:'git'}
+export type EditorTarget = DocumentPath & {diff?:'git'|'request'}
 export type EditorTab = EditorTarget & {draft?:string, original?:Source}
 export type EditorState = {tabs:EditorTab[], active:number}
 export type ChatActionKey=Extract<MessageKey,`chat.action.${string}`>
@@ -48,6 +48,8 @@ export type QueuedTurn = {
   acceptanceVersion?:number
   taskDecision?:TaskDecision
   publishOnly?:boolean
+  clarificationReply?:string
+  clarificationContext?:ClarificationContext
   id:string, at:number, text:string, options:AgentOptions, attachments?:ChatAttachment[],
   retryOf?:number, automatic?:boolean, execute?:boolean, resume?:boolean, quality?:QualityStep
 }
@@ -57,9 +59,49 @@ export type TaskChangeComment={id:string,version:number,root:string,path:string,
 export type TaskChangeCommit={root:string,hash:string,paths:string[],message:string,at:string}
 type ManualAcceptance={rev:number,source:'user',at:string}
 export type ChatMessage = {turnId?:string,automatic?:boolean,planning?:boolean,quality?:QualityStep['kind'],testReceipt?:TestReportReceipt,attachments?:ChatAttachment[],context?:ChatContextReference[],from:Agent|'我'|'系统',text:string,trace?:ChatTrace,retryOf?:number,suggestedProjects?:SavedProject[]}
-export const visibleChatMessage=(message:ChatMessage)=>
-  !message.automatic&&!message.quality&&(message.from!=='我'||message.retryOf===undefined)
+export const visibleChatTurn=(turn:Pick<QueuedTurn,'automatic'|'retryOf'|'resume'|'publishOnly'>&{quality?:unknown},node=false)=>
+  (node||!turn.automatic)&&!turn.quality&&!turn.resume&&!turn.publishOnly&&turn.retryOf===undefined
+export const visibleChatMessage=(message:ChatMessage,node=false)=>
+  message.from==='我'?visibleChatTurn(message,node):!message.automatic&&!message.quality
+
+// Older node sessions wrote bare tool receipts as system messages. Only
+// suppress known receipt formats when the original turn confirms the action.
+const legacyReceiptText=languagePacks.map(pack=>{
+  const {t}=createI18n(pack.locale)
+  const [advanceBefore,advanceAfter]=t('chat.flow.advanced',{name:'\u0000'}).split('\u0000')
+  const [scheduleBefore,scheduleAfter]=t('chat.tool.scheduled',{count:'\u0000'}).split('\u0000')
+  return {advanceBefore,advanceAfter,scheduleBefore,scheduleAfter,complete:t('chat.flow.completed'),reordered:t('chat.flow.tasksReordered')}
+})
+const taskReceiptLine=/^T[1-9]\d* \S.*$/
+function legacyNodeReceipt(text:string,steps:ChatStep[]){
+  // Older review runs may save a report without advancing or recording a tool step.
+  if(/^\.ply\/requirements\/[^/\r\n]+\/review\.html$/.test(text))return true
+  const did=(key:ChatActionKey)=>steps.some(step=>step.titleKey===key&&step.status==='done')
+  if(did('chat.action.write_plan')&&/^(?:\.ply\/requirements\/[^/\r\n]+\/)?(?:product|technical)\.md · v[1-9]\d*$/.test(text))return true
+  const [first,...rest]=text.split('\n')
+  if(did('chat.action.create_tasks')&&[first,...rest].every(line=>taskReceiptLine.test(line)))return true
+  if(did('chat.action.arrange_tasks')&&legacyReceiptText.some(item=>item.reordered===first)&&rest.every(line=>taskReceiptLine.test(line)))return true
+  if(!did('chat.action.advance_node'))return false
+  return rest.length<=1&&legacyReceiptText.some(item=>
+    (item.complete===first||first.startsWith(item.advanceBefore)&&first.endsWith(item.advanceAfter))&&
+    (!rest.length||rest[0].startsWith(item.scheduleBefore)&&rest[0].endsWith(item.scheduleAfter)))
+}
+
+export function chatMessageEntries(channel:Thread,node=false){
+  let steps:ChatStep[]=[]
+  return channel.messages.map((message,index)=>{
+    if(message.from==='我')steps=message.trace?.steps??(channel.active?.index===index?channel.active.steps:undefined)??[]
+    const visible=visibleChatMessage(message,node)&&
+      !(node&&message.from==='系统'&&!message.testReceipt&&legacyNodeReceipt(message.text,steps))
+    return {message,index,visible}
+  })
+}
+type ClarificationContext={question:string,impact:string,originalRequest:string}
+export type Clarification=ClarificationContext & {
+  turnId:string,execute?:boolean,quality?:QualityStep
+}
 export type Thread = {
+  clarification?:Clarification
   deliveryScheduled?:boolean|'cleared'
   awaitingReply?:string, queue?:QueuedTurn[], active?:Checkpoint, interrupted?:Checkpoint, hold?:'失败'|'中断'|'已停止',
   nativeSession?:{id:string,agent:Agent,scope:string}, attachments?:ChatAttachment[],
@@ -74,7 +116,7 @@ export type Task = {
   scopedProject?:boolean, result?:string
   root?:string, copyFrom?:string, planningEvents?:PlanningEvent[]
   run?:TestRun, legacyManualAcceptance?:number, manualAcceptance?:ManualAcceptance
-  parentId?:number
+  parentId?:number, group?:string
   description?:string, acceptanceCriteria?:string[], goTests?:string[][]
   id:number, name:string, project:string, deps:number[], kind:'设计'|'开发'|'测试',
   phase:Phase, rev:number, files:Source[], view:number|'diff'|'test', tabs:number[],
@@ -100,7 +142,10 @@ export type GitWorkspace={
 }
 export type GitMergeConflict={workspace:GitWorkspace,files:string[]}
 export type GitFlow={id:string, mode:GitMode, workspaces:GitWorkspace[], merge:boolean, autoMerge?:boolean, completed?:'merged'|'kept',mergeError?:string,mergeConflicts?:GitMergeConflict[],deliveryHeads?:Record<string,string>}
+export type RequirementExecutionMode = 'auto'|'manual'
 export type Request = {
+  executionMode?:RequirementExecutionMode
+  autoTitlePending?:true
   autoDeliver?:boolean
   automation?:Automation
   contracts?:Contract[]
@@ -123,6 +168,14 @@ export type Request = {
   lastTaskId?:number, planOrder?:number[]
   collapsed:string[], talk:Pick<Thread,'agent'|'model'>
 }
+
+export function uniqueRequirementTitle(requests:readonly Request[],text:string,except?:Request){
+  const base=Array.from(text.trim().split(/\r?\n/)[0]).slice(0,48).join('')
+  let title=base
+  for(let n=2;requests.some(r=>r!==except&&r.title===title);n++)title=base+'（'+n+'）'
+  return title
+}
+
 export type SavedProject = {name:string,root:string,folder?:boolean}
 export type ChatProject = {name:string,root?:string}
 export type SoloChat = Thread & {title:string, untitled?:boolean, projects?:ChatProject[]}
@@ -182,11 +235,21 @@ export function manualAcceptance(t:Pick<Task,'phase'|'accepted'|'rev'|'manualAcc
   const receipt=t.manualAcceptance
   return t.phase==='已验收'&&t.accepted===t.rev&&receipt?.rev===t.rev&&receipt.source==='user'?receipt:undefined
 }
+// A final review grants execution only for the repairs it creates.
+export const taskAutoDelivery=(r:Request,t:Task)=>r.executionMode!=='manual'&&!!(r.autoDeliver||r.flow?.reviewRepairs?.taskIds.includes(t.id))
 export const done=(t:Task)=>t.phase==='已验收'&&t.accepted===t.rev&&
   (!!manualAcceptance(t)||(t.review===t.rev&&t.test===t.rev))
-export const waiting=(r:Request,t:Task)=>t.deps.map(id=>get(r,id)).filter(p=>!done(p)||p.talk?.active||p.talk?.queue?.length||p.talk?.hold||p.talk?.pending||p.draft)
+export function canOpenFlowNode(r:Request,id:string){
+  return !!r.flow&&nodeReached(r.flow,id)&&(id!=='review'||
+    !r.tasks.some(t=>t.kind!=='设计'&&(!done(t)||t.talk.active)))
+}
+export function latestOpenFlowNode(r:Request){
+  return r.flow?.definition.nodes.filter(node=>canOpenFlowNode(r,node.id)).at(-1)
+}
+export const waiting=(r:Request,t:Task)=>t.deps.map(id=>get(r,id)).filter(p=>!done(p)||p.talk?.active||p.talk?.queue?.length||p.talk?.hold||p.talk?.pending||p.talk?.clarification||p.draft)
 export const label=(t:Task)=>'T'+t.id+' '+t.name
 export function state(r:Request,t:Task){
+  if(t.talk.clarification)return '待澄清'
   if(t.talk.pending)return '待确认'
   if(t.draft)return '人工接管'
   if(done(t))return '已完成'
@@ -205,7 +268,7 @@ export function affected(r:Request,t:Task){
   const ids=new Set([t.id])
   // The generated implementation consumes both design documents, even though
   // design tasks are not executable dependencies in the development queue.
-  if(r.autoDeliver&&t.kind==='设计')for(const item of r.tasks)if(item.kind!=='设计')ids.add(item.id)
+  if((r.executionMode||r.autoDeliver)&&t.kind==='设计')for(const item of r.tasks)if(item.kind!=='设计')ids.add(item.id)
   let size
   do {
     size=ids.size
@@ -236,11 +299,12 @@ export function checkInvalidation(r:Request,t:Task){
 }
 function reopenDelivery(r:Request){
   const flow=r.flow
-  if(!flow||(!archived(flow)&&(!r.autoDeliver||!flow.results.plan)))return
+  if(!flow||(!archived(flow)&&(!(r.autoDeliver||r.executionMode)||!flow.results.plan)))return
   if(flow.current!=='review'&&flow.current!=='archive'&&flow.current!==null)return
   flow.current=flow.definition.nodes.some(node=>node.id==='review')?'review':'archive'
   delete r.deliveryHeads
   delete r.reviewReport
+  delete flow.reviewVerdict
   if(r.gitFlow)delete r.gitFlow.deliveryHeads
   for(const id of ['review','archive']){
     delete flow.results[id]

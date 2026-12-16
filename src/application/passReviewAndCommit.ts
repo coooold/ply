@@ -13,7 +13,7 @@ type Approval={rev:number,options:AgentOptions}&
 
 export function passTaskReview(request:Request,task:Task,options:AgentOptions){
   advance(request,task)
-  if(task.kind==='开发'&&task.changes?.length&&request.automation?.tests!==false)
+  if(request.executionMode!=='manual'&&task.kind==='开发'&&task.changes?.length&&request.automation?.tests!==false)
     testTask(task,options)
 }
 

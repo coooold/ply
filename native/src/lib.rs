@@ -9,9 +9,11 @@ pub mod git;
 pub mod git_flow;
 pub mod languages;
 pub mod lsp;
+pub mod mcp_probe;
 pub mod repository;
 pub mod runner;
 pub mod task_changes;
+mod workspace_content;
 
 #[derive(Serialize, Debug)]
 pub struct Snapshot {
@@ -50,6 +52,9 @@ impl Store {
             "PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS workspaces (
                name TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS workspace_content (
+               id TEXT PRIMARY KEY, body TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS project_authorizations (
                root TEXT PRIMARY KEY, data TEXT NOT NULL
@@ -180,7 +185,8 @@ impl Store {
         if name != "local" {
             return Err("工作区名称无效".into());
         }
-        self.0
+        let tx = self.0.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut snapshot = tx
             .query_row(
                 "SELECT revision,data FROM workspaces WHERE name=?1",
                 [name],
@@ -192,7 +198,11 @@ impl Store {
                 },
             )
             .optional()
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if let Some(row) = &mut snapshot {
+            workspace_content::restore(&tx, &mut row.data)?;
+        }
+        Ok(snapshot)
     }
 
     pub fn save_chat_image(&self, id: &str, media_type: String, data: &str) -> Result<(), String> {
@@ -257,9 +267,16 @@ impl Store {
         if value["schema"] != 1 || !value["requests"].is_array() || value["mode"] != name {
             return Err("工作区格式不匹配".into());
         }
-        // Only the validation copy is reduced. Persist the original JSON atomically
-        // so retry indices, attachments and checkpoints still address the same turns.
+        let bodies = workspace_content::pack(&mut value)?;
+        let compact;
+        let data = if bodies.is_empty() {
+            data
+        } else {
+            compact = value.to_string();
+            &compact
+        };
         if data.len() > LIMIT {
+            // Many short messages can exceed the limit even after large bodies are split.
             for request in value["requests"].as_array_mut().unwrap() {
                 if let Some(nodes) = request
                     .pointer_mut("/flow/sessions")
@@ -275,7 +292,7 @@ impl Store {
                 }
             }
             if serde_json::to_vec(&value).map_err(|e| e.to_string())?.len() > LIMIT {
-                return Err("工作区数据（不含节点聊天记录）超过 16 MiB".into());
+                return Err("工作区主记录超过 16 MiB".into());
             }
         }
         let tx = self
@@ -294,6 +311,7 @@ impl Store {
         if expected != rev {
             return Err("另一窗口已更新，请保留本地改动后重新打开".into());
         }
+        workspace_content::replace(&tx, bodies).map_err(|e| e.to_string())?;
         tx.execute(
             "INSERT OR REPLACE INTO workspaces(name,revision,data) VALUES(?1,?2,?3)",
             params![name, rev + 1, data],
@@ -305,15 +323,91 @@ impl Store {
 }
 
 #[test]
-fn long_node_history_round_trips_without_exempting_drafts() {
+fn shared_history_round_trips_without_exempting_drafts() {
     let mut store = Store::open(":memory:").unwrap();
-    let body = "x".repeat(16 * 1024 * 1024);
-    let data = serde_json::json!({
-        "schema":1,"mode":"local","requests":[{"flow":{"sessions":{"product":{"messages":[{"text":body}]}}}}]
-    }).to_string();
+    let body = "x".repeat(512 * 1024);
+    // Leave less room than any individual exempt field occupies.
+    let mut workspace = serde_json::json!({
+        "schema": 1,
+        "mode": "local",
+        "requests": [{
+            "brief": "x".repeat(16 * 1024 * 1024 - 256 * 1024),
+            "flow": {"sessions": {"product": {"draft": "保留草稿", "messages": [{"text": body}]}}},
+            "tasks": [{
+                "changes": [{"after": body}],
+                "changeCheckpoints": [{"files": [{"after": body}]}],
+                "talk": {"draft": "保留草稿", "messages": [{"text": body}]}
+            }],
+            "reviewReport": {"html": body}
+        }],
+        "chats": [{"draft": "保留草稿", "messages": [{"text": body}]}]
+    });
+    let data = workspace.to_string();
     assert_eq!(store.save("local", 0, &data).unwrap(), 1);
-    assert!(store
-        .save("local", 1, &data.replace("messages", "draft"))
-        .is_err());
+    for draft in [
+        "/requests/0/flow/sessions/product/draft",
+        "/requests/0/tasks/0/talk/draft",
+        "/chats/0/draft",
+    ] {
+        let slot = workspace.pointer_mut(draft).unwrap();
+        let original = std::mem::replace(slot, serde_json::Value::String(body.clone()));
+        assert!(
+            store.save("local", 1, &workspace.to_string()).is_err(),
+            "工作区大小校验不应排除 {draft}"
+        );
+        *workspace.pointer_mut(draft).unwrap() = original;
+    }
     assert!(store.load("local").unwrap().unwrap().data == data);
+}
+
+#[test]
+fn compact_history_migrates_and_collects_only_after_last_reference() {
+    let db = tempfile::NamedTempFile::new().unwrap();
+    let mut store = Store::open(db.path()).unwrap();
+    let text = "装备".repeat(1024);
+    let mut old = serde_json::json!({"schema":1,"mode":"local","requests":[{"tasks":[
+        {"changes":[{"before":text,"after":text,"base":text}]},
+        {"changeCheckpoints":[{"files":[{"after":{"after":text}}]}]}
+    ]}]});
+    store
+        .0
+        .execute(
+            "INSERT INTO workspaces VALUES('local',1,?1)",
+            [old.to_string()],
+        )
+        .unwrap();
+    let loaded = store.load("local").unwrap().unwrap();
+    store.save("local", loaded.revision, &loaded.data).unwrap();
+    drop(store);
+    let mut store = Store::open(db.path()).unwrap();
+    let size = || {
+        store
+            .0
+            .query_row("SELECT length(data) FROM workspaces", [], |row| {
+                row.get::<_, usize>(0)
+            })
+            .unwrap()
+    };
+    assert!(size() < 1024);
+    let count = |store: &Store| {
+        store
+            .0
+            .query_row("SELECT count(*) FROM workspace_content", [], |row| {
+                row.get::<_, usize>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(count(&store), 1);
+    assert_eq!(store.load("local").unwrap().unwrap().data, old.to_string());
+    old["requests"][0]["tasks"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    store.save("local", 2, &old.to_string()).unwrap();
+    assert_eq!(count(&store), 1);
+    let empty = r#"{"mode":"local","schema":1,"requests":[]}"#;
+    assert!(store.save("local", 2, empty).is_err());
+    assert_eq!(store.load("local").unwrap().unwrap().data, old.to_string());
+    store.save("local", 3, empty).unwrap();
+    assert_eq!(count(&store), 0);
 }

@@ -1,17 +1,22 @@
 import {useEffect,useRef,useState} from 'react'
 import {Folder,FolderPlus,Plus,X} from 'lucide-react'
+import {createFeatureBranch} from '../domain/featureBranch.ts'
 import {availableProjects,createRequirement,requirementLink,type Association} from '../domain/requirements.ts'
-import type {GitMode} from '../domain/workflow.ts'
+import type {GitMode,RequirementExecutionMode} from '../domain/workflow.ts'
+import {useI18n} from '../i18n'
 import {prepareGitFlow,workflowNames} from '../platform/gitFlow'
 import {storageInfo} from '../platform/persistence'
 import {useApp} from './context'
 
 export function NewRequest(){
   const {w,modal,edit,connect,preview,locked,initialBrief,projects,exclusive,loadProject,running}=useApp()
+  const {t}=useI18n()
   const dialog=useRef<HTMLDialogElement>(null)
   const catalogOptions=availableProjects(w)
   const options=catalogOptions.filter(p=>projects.some(x=>x.root===p.root&&!x.folder))
   const [mode,chooseMode]=useState<GitMode>('default')
+  const [feature]=useState(()=>createFeatureBranch())
+  const [executionMode,setExecutionMode]=useState<RequirementExecutionMode>('auto')
   const [merge,setMerge]=useState(false)
   const [storage,setStorage]=useState('~/ply')
   useEffect(()=>{void storageInfo().then(([root])=>setStorage(root)).catch(()=>{})},[])
@@ -67,8 +72,8 @@ export function NewRequest(){
       return fail('请先添加本地 Git 仓库，再选择关联项目。')
     void exclusive(async()=>{
       try{
-        const flow=selection.length?await prepareGitFlow(w,selection,mode,merge,running):undefined
-        if(!edit(()=>{createRequirement(w,brief,selection,flow)}))return
+        const flow=selection.length?await prepareGitFlow(w,selection,mode,merge,running,feature.id):undefined
+        if(!edit(()=>{createRequirement(w,brief,selection,flow,undefined,executionMode)}))return
         modal(null)
         if(flow&&mode!=='worktree')for(const p of flow.workspaces)void loadProject(p.workspaceRoot,true).catch(()=>{})
       }catch(e){fail(e instanceof Error?e.message:String(e))}
@@ -118,11 +123,19 @@ export function NewRequest(){
           <small>{!linked?'关联 Git 项目后可选择开发方式。':mode==='default'?'在各项目原目录切换到默认分支，直接开发。':
             mode==='branch'?'从各自的默认分支创建新分支，在原目录切换并开发。':
             <>从默认分支创建新分支和工作树，原目录保持不变。<br/>{treePath}</>}</small>
+          {linked&&mode!=='default'&&<small>{t('request.git.branchPreview')} <code>{feature.branch}</code></small>}
           {linked&&mode!=='default'&&<label><input type="checkbox" checked={merge} onChange={e=>setMerge(e.target.checked)}/>{mode==='branch'?'全部开发任务验收后自动合并到默认分支':'完成开发后合并到默认分支'}</label>}
           {linked&&mode!=='default'&&<small>{mode==='branch'&&merge?'自动交付会提交本需求的方案与已验收改动，再合并到默认分支。':
             `完成开发后，可在需求的「工作空间配置」中${merge?'合并已提交的改动':'确认保留分支'}。`}</small>}
         </fieldset>
-        <p className="note">创建后进入产品方案设计。可在需求正文中直接委托自动交付，计划提交后开始开发。</p>
+        <fieldset className="git-mode request-mode">
+          <legend>{t('request.execution.label')}</legend>
+          <div>{(['auto','manual'] as const).map(value=><label key={value}>
+            <input type="radio" name="executionMode" checked={executionMode===value} onChange={()=>setExecutionMode(value)}/>
+            {t(`request.execution.${value}`)}
+          </label>)}</div>
+          <small>{t(`request.execution.${executionMode}Hint`)}</small>
+        </fieldset>
         {error&&<p role="alert" className="amber">{error}</p>}
       </div>
       <div className="row bottom">

@@ -90,3 +90,38 @@ test('节点会话状态只带近期输入和待回复的首尾摘录',()=>{
   }
   assert.equal(c.messages.at(-1).text,prior)
 })
+
+test('重要澄清仅拦截来源任务，收件箱定位原会话并以用户回复继续原质量轮',async()=>{
+  const {w,r,t}=setup()
+  const {clarificationReply,inbox,nextTurn,resumeClarifiedTurn,visit}=await import('../src/domain/taskRuns.ts')
+  const other=newTask(r,'核对汇总','reports',[],[])
+  openTask(w,0,other)
+  const target={request:r,task:t,channel:t.talk,title:t.name}
+  const turn={id:'review',text:'仅审查这次改动',quality:{kind:'审查',rev:t.rev}}
+  const tools=conversationTools(w,target,turn,{edit:fn=>{fn();return true}})
+  const call={name:'request_clarification',arguments:{question:'旧版是否仍会消费该事件？',impact:'需要判定新旧消息处理是否会重复。'}}
+  assert.ok(tools.has(call.name))
+  assert.match(await tools.execute(call),/旧版是否仍会消费该事件/)
+  assert.equal(t.talk.clarification.impact,call.arguments.impact)
+  const [item]=inbox(w).filter(row=>row.reason==='待澄清')
+  assert.equal(item.channel,t.talk)
+  visit(w,item)
+  assert.equal(r.selected,t.id)
+  const planned={id:'more',text:'顺便修复另一个问题',automatic:true}
+  t.talk.queue=[planned]
+  assert.equal(nextTurn(target),undefined)
+  assert.equal(other.talk.clarification,undefined)
+  const reply=clarificationReply(t.talk,{id:'reply',text:'仍会消费，但仅在灰度环境。'})
+  // The user reply is selected ahead of work already in the same queue.
+  t.talk.queue.push(reply)
+  assert.equal(nextTurn(target),reply)
+  const resumed=resumeClarifiedTurn(t.talk,reply)
+  assert.equal(resumed.text,reply.text)
+  assert.deepEqual(resumed.quality,turn.quality)
+  assert.deepEqual(resumed.clarificationContext,{...call.arguments,originalRequest:turn.text})
+  await conversationTools(w,target,resumed,{edit:fn=>{fn();return true}}).execute({
+    ...call,arguments:{...call.arguments,question:'灰度环境如何识别？'}
+  })
+  assert.equal(t.talk.clarification.originalRequest,turn.text,'后续追问不丢原任务目标')
+  assert.equal(nextTurn(target),undefined,'旧回复不能释放新澄清')
+})

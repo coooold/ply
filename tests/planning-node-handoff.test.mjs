@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {seed} from '../src/data/seed.ts'
+import {nextDeliveryNode} from '../src/domain/autoDelivery.ts'
 import {handoffWorkflow,nodeCapability} from '../src/domain/requestFlow.ts'
 import {defaultFlow,upgradePlanningDefinition} from '../src/domain/flowDefinition.ts'
 import {newTask} from '../src/domain/workflow.ts'
@@ -14,6 +15,21 @@ const technical='# 技术方案\n\n## 实现思路\n导出接口复用列表查�
 const call=(name,args={})=>({name,arguments:args})
 const advance=summary=>call('advance_node',{summary})
 const save=(document,markdown)=>call('write_plan',{document,markdown})
+
+test('产品节点自动命名沿用需求名称去重，且迟到的结果不覆盖已经确定的名称',()=>{
+  const w=seed()
+  w.requests=[]
+  createRequirement(w,'按筛选条件导出订单',[],undefined,undefined,'manual')
+  const request=createRequirement(w,brief,[])
+  const node=nodeCapability(request,'product',undefined,undefined,w.requests)
+  const name=title=>call('name_requirement',{title})
+  const [renamed]=node.execute([name('按筛选条件导出订单')])
+  assert.equal(renamed.result,'按筛选条件导出订单（2）')
+  assert.equal(request.title,renamed.result)
+  assert.equal(request.brief,brief)
+  node.execute([name('迟到的旧建议')])
+  assert.equal(request.title,renamed.result)
+})
 
 function query(request,node,tool){
   const [output]=nodeCapability(request,node).execute([tool])
@@ -126,6 +142,7 @@ test('设计交接读取各自已保存的正文，暂停中的拆解请求可�
 test('交接不将停止或失败的旧问题拼接到后续答复，保留已完成成果',()=>{
   const request=createRequirement(seed(),brief,[])
   const task=newTask(request,'CSV 导出','',[],[])
+  task.changes=[{root:'/orders',path:'export.ts',status:'modified',head:'before-task',commit:'accepted-task',before:'',after:'code',base:''}]
   const question=(text,outcome)=>({from:'我',text,trace:{agent:'Codex',steps:[],duration:0,outcome}})
   task.talk.messages=[
     question('旧需求一：不要传入交接','stopped'),{from:'系统',text:'已停止'},{from:'Codex',text:'停止前的局部结果'},
@@ -134,17 +151,84 @@ test('交接不将停止或失败的旧问题拼接到后续答复，保留已�
   ]
   const workflow=handoffWorkflow(request)
   const item=workflow.tasks.find(entry=>entry.id===task.id)
+  assert.deepEqual(item.changes,[{root:'/orders',path:'export.ts',status:'modified',head:'before-task',commit:'accepted-task'}])
   assert.deepEqual(item.rounds,[{index:6,input:'新需求：追加 CSV 表头',stage:undefined,agent:'Codex',result:'已保存表头'}])
   const path='handoff.json'
   const node=nodeCapability(request,'product',undefined,{workflow,path})
   const payload=JSON.parse(node.prompt('查看当前工作').split('\n').at(-1))
   const [result]=node.execute([call('get_workflow')])
   assert.equal(payload.workflowPath,path)
-  for(const projected of [payload.workflow,JSON.parse(result.result)]){
-    const {rounds:_,...expected}=JSON.parse(JSON.stringify(item))
-    assert.deepEqual(projected.tasks.find(entry=>entry.id===task.id),expected)
-  }
+  const {rounds:_,...expected}=JSON.parse(JSON.stringify(item))
+  const detail=JSON.parse(result.result).tasks.find(entry=>entry.id===task.id)
+  assert.deepEqual(detail,expected)
+  assert.equal(payload.workflow.tasks.find(entry=>entry.id===task.id).rounds,undefined)
   assert.equal(item.rounds[0].result,'已保存表头')
+})
+
+for(const {mode,legacyDeliver} of [
+  {mode:'auto',legacyDeliver:undefined},
+  {mode:'manual',legacyDeliver:true}
+]){
+  test(`提交计划根据 ${mode} 模式决定是否调度，不由正文或旧交付参数决定`,()=>{
+    const w=seed(),project={name:'orders',root:'/fixtures/orders'}
+    w.projects=[project]
+    const request=createRequirement(w,brief,[project],undefined,undefined,mode)
+    completeDesign(request,'product',product)
+    assert.equal(workflow(request,'technical').current,'technical')
+    assert.equal(nextDeliveryNode(request),mode==='auto'?'technical':undefined)
+    completeDesign(request,'technical',technical)
+    assert.equal(workflow(request,'plan').current,'plan')
+    assert.equal(nextDeliveryNode(request),mode==='auto'?'plan':undefined)
+    assert.equal(request.tasks.some(task=>task.talk.queue?.length),false)
+
+    const node=nodeCapability(request,'plan')
+    const payload=JSON.parse(node.prompt(brief).split('\n').at(-1))
+    assert.equal(payload.workflow.requirement.executionMode,mode)
+    assert.equal(payload.tools.find(tool=>tool.function.name==='advance_node').function.parameters.properties.deliver,undefined)
+    node.execute([
+      call('create_tasks',{tasks:[{name:'导出订单',project:'orders',deps:[2]}]}),
+      call('advance_node',{summary:'计划已提交',deliver:legacyDeliver})
+    ])
+    const task=request.tasks.find(task=>task.kind==='开发')
+    assert.equal(request.flow.current,'review')
+    assert.deepEqual(task.deps,[])
+    assert.equal(!!request.autoDeliver,mode==='auto')
+    assert.equal(!!task.talk.queue?.[0]?.execute,mode==='auto')
+  })
+}
+
+test('桌面节点先接收方案定位和决策，再按需读取当前正文与任务细节',()=>{
+  const w=seed(),project={name:'web',root:'/fixtures/web'}
+  w.projects=[project]
+  const r=createRequirement(w,brief,[project])
+  // Simulate an older saved node result that loadAgentHandoff resolved back to full Markdown.
+  nodeCapability(r,'product').execute([save('product',product),advance(product)])
+  nodeCapability(r,'technical').execute([save('technical',technical),advance('沿用订单筛选接口')])
+  const task=newTask(r,'交付 CSV 下载','web',[],[])
+  task.description='只在当前筛选结果中导出'
+  task.acceptanceCriteria=['零行结果保留表头']
+  task.group='导出行为'
+  const workflow=handoffWorkflow(r)
+  workflow.results.product=product
+  const capability=nodeCapability(r,'plan',undefined,{workflow,path:'handoff.json'})
+  const payload=JSON.parse(capability.prompt('请拆解开发计划。').split('\n').at(-1))
+  assert.deepEqual(payload.upstreamPlans.map(plan=>[plan.document,plan.taskId,plan.text]),[
+    ['product',r.tasks[0].id,undefined],['technical',r.tasks[1].id,undefined]
+  ])
+  assert.equal(payload.upstreamPlans[0].path,workflow.resultFiles.product)
+  assert.equal(payload.workflow.results.product,undefined)
+  assert.equal(payload.workflow.results.technical,'沿用订单筛选接口')
+  assert.equal(payload.workflow.tasks[0].files[0].text,undefined)
+  const briefTask=payload.workflow.tasks.find(entry=>entry.id===task.id)
+  assert.equal(briefTask.group,'导出行为')
+  assert.equal(briefTask.description,undefined)
+  const [overview,source]=capability.execute([call('get_workflow'),call('read_task',{id:r.tasks[0].id})])
+  const detailedTask=JSON.parse(overview.result).tasks.find(entry=>entry.id===task.id)
+  assert.equal(detailedTask.description,task.description)
+  assert.deepEqual(detailedTask.acceptanceCriteria,task.acceptanceCriteria)
+  assert.equal(JSON.parse(source.result).files[0].text,product)
+  const offline=JSON.parse(nodeCapability(r,'plan').prompt('请拆解开发计划。').split('\n').at(-1))
+  assert.equal(offline.upstreamPlans[1].text,technical)
 })
 
 test('旧默认节点使用短指令，同 ID 的自定义角色协议和任务工具仍保留',()=>{

@@ -22,19 +22,44 @@ export function planChildrenByParent(r:Request):Map<number|undefined,Task[]>{
   return groups
 }
 
-export function revealPlanTask(r:Request,task:Task){
-  if(!r.collapsedBranches?.length||task.parentId===undefined)return
-  const ancestors=new Set<string>()
-  for(let id:number|undefined=task.parentId;id!==undefined;){
-    ancestors.add('plan:'+id)
-    id=r.tasks.find(parent=>parent.id===id)?.parentId
+type PlanRootEntry={task:Task}|{group:string,tasks:Task[]}
+export const planGroupKey=(name:string)=>'plan-group:'+name
+
+export function planRootEntries(roots:readonly Task[]):PlanRootEntry[]{
+  const entries:PlanRootEntry[]=[]
+  const groups=new Map<string,Task[]>()
+  for(const task of roots){
+    if(!task.group){entries.push({task});continue}
+    const tasks=groups.get(task.group)
+    if(tasks)tasks.push(task)
+    else{
+      const tasks=[task]
+      groups.set(task.group,tasks)
+      entries.push({group:task.group,tasks})
+    }
   }
+  return entries
+}
+
+export function revealPlanTask(r:Request,task:Task){
+  if(!r.collapsedBranches?.length)return
+  const ancestors=new Set<string>()
+  let root=task
+  while(root.parentId!==undefined){
+    const parent=r.tasks.find(parent=>parent.id===root.parentId)
+    if(!parent||ancestors.has('plan:'+parent.id))break
+    ancestors.add('plan:'+parent.id)
+    root=parent
+  }
+  if(root.group)ancestors.add(planGroupKey(root.group))
   r.collapsedBranches=r.collapsedBranches.filter(key=>!ancestors.has(key))
 }
 
-function setParent(task:Task,parentId?:number){
+function setLocation(task:Task,parentId?:number,group?:string){
   if(parentId===undefined)delete task.parentId
   else task.parentId=parentId
+  if(group===undefined)delete task.group
+  else task.group=group
 }
 
 function requirePlanTask(r:Request,task:Task){
@@ -56,9 +81,9 @@ export function movePlanTask(r:Request,task:Task,target:Task,position:'before'|'
   const anchor=position==='inside'?(ordered.filter(item=>item.parentId===target.id).at(-1)??target):target
   const index=ordered.indexOf(anchor)+(position==='before'?0:1)
   ordered.splice(index,0,task)
-  setParent(task,parentId)
+  setLocation(task,parentId,parentId===undefined?target.group:undefined)
   r.planOrder=ordered.map(item=>item.id)
-  if(position==='inside')revealPlanTask(r,task)
+  if(position==='inside'||task.group)revealPlanTask(r,task)
 }
 
 export function removePlanTask(r:Request,task:Task){
@@ -74,7 +99,7 @@ export function removePlanTask(r:Request,task:Task){
     ...c,consumers:c.consumers.filter(id=>id!==task.id)
   })).filter(c=>c.consumers.length)
   r.planOrder=order.map(item=>item.id)
-  for(const child of children)setParent(child,task.parentId)
+  for(const child of children)setLocation(child,task.parentId,task.group)
 
   for(const item of r.tasks){
     if(item.deps.includes(task.id))item.deps=item.deps.filter(id=>id!==task.id)

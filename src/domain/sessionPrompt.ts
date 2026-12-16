@@ -2,7 +2,7 @@ import {prepareContext} from './chatAttachments.ts'
 import type {Thread} from './workflow.ts'
 
 const encoder=new TextEncoder()
-const current='\n]\n\n本次消息\n'
+const current='\n\n本次消息\n'
 
 // Native sessions own the live context. Only build a portable, bounded replay
 // when a provider session cannot be reused; the visible transcript stays intact.
@@ -62,10 +62,15 @@ function packedTurn({question,answer,events}:ReplayTurn,budget:number){
 }
 
 export function continuationPrompt(prompt:string,messages:Thread['messages'],budget=48*1024){
-  let remaining=Math.floor(budget)-byteLength(replayPrefix+current)
-  if(remaining<128)return prompt
+  const replay=conversationHistory(messages,budget)
+  return replay?replay+current+prompt:prompt
+}
+
+export function conversationHistory(messages:Thread['messages'],budget=48*1024){
+  let remaining=Math.floor(budget)-byteLength(replayPrefix+'\n]'+current)
+  if(remaining<128)return ''
   const first=messages.findIndex(m=>m.from==='我'&&(!m.trace||m.trace.outcome==='done'))
-  if(first<0)return prompt
+  if(first<0)return ''
   const rootOf=(index:number)=>{
     let prior=messages[index].retryOf
     while(prior!==undefined&&prior>=0&&prior<index&&messages[prior].from==='我'){
@@ -100,7 +105,7 @@ export function continuationPrompt(prompt:string,messages:Thread['messages'],bud
   const newest=completed.slice(0,6)
   const older=completed.slice(newest.length)
   const initial=packedTurn(goal,Math.floor(remaining*(newest.length?0.25:1)))
-  if(!initial)return prompt
+  if(!initial)return ''
   remaining-=byteLength(initial)
   const middleBudget=older.length?Math.floor(remaining/4):0
   const recent:string[]=[]
@@ -125,7 +130,7 @@ export function continuationPrompt(prompt:string,messages:Thread['messages'],bud
     middle.unshift(packed)
     remaining-=byteLength(packed)+2
   }
-  return replayPrefix+[initial,...middle,...recent].join(',\n')+current+prompt
+  return replayPrefix+[initial,...middle,...recent].join(',\n')+'\n]'
 }
 
 // Only shrink the recovery copy. Live read_task results and the actual calls stay intact.

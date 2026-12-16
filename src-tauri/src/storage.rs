@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tempfile::{Builder, NamedTempFile};
 
+pub const TEST_ID: &str = "app.ply.devtest";
 const DATABASE: &str = "ply.sqlite3";
 const LEGACY_DATABASE: &str = "ply2.sqlite3";
 const SIDECAR_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
@@ -41,13 +42,19 @@ pub struct Storage {
     _lock: File,
 }
 
-impl Storage {
-    pub fn open(home: &Path, legacy: &Path) -> Result<Self, String> {
-        Self::open_inner(legacy, &home.join("ply"), Some(&home.join("ply2")))
-    }
+pub fn is_isolated(identifier: &str) -> bool {
+    identifier.starts_with("app.ply.smoke") || identifier.starts_with("app.ply.dev")
+}
 
-    pub fn open_with_default(legacy: &Path, default_root: &Path) -> Result<Self, String> {
-        Self::open_inner(legacy, default_root, None)
+impl Storage {
+    pub fn open(home: &Path, app_data: &Path, identifier: &str) -> Result<Self, String> {
+        if identifier == TEST_ID {
+            Self::open_inner(app_data, &home.join("ply-test"), None)
+        } else if is_isolated(identifier) {
+            Self::open_inner(app_data, app_data, None)
+        } else {
+            Self::open_inner(app_data, &home.join("ply"), Some(&home.join("ply2")))
+        }
     }
 
     fn open_inner(
@@ -381,6 +388,32 @@ mod tests {
     const SNAPSHOT: &str = r#"{"schema":1,"mode":"local","requests":[]}"#;
 
     #[test]
+    fn test_desktop_can_run_beside_production_without_importing_its_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = dunce::canonicalize(temp.path()).unwrap();
+        let open = |config: &str| {
+            let json: serde_json::Value = serde_json::from_str(config).unwrap();
+            let id = json["identifier"].as_str().unwrap();
+            Storage::open(&home, &home.join("apps").join(id), id).unwrap()
+        };
+        let production = open(include_str!("../tauri.conf.json"));
+        let mut db = Store::open(production.database_path()).unwrap();
+        db.save("local", 0, SNAPSHOT).unwrap();
+        let test = open(include_str!("../tauri.test.json"));
+        assert_eq!(test.root(), home.join("ply-test"));
+        assert_ne!(test.worktrees_path(), production.worktrees_path());
+        let mut test_db = Store::open(test.database_path()).unwrap();
+        assert!(test_db.load("local").unwrap().is_none());
+        test_db.save("local", 0, SNAPSHOT).unwrap();
+        drop(test_db);
+        drop(test);
+        let restarted = open(include_str!("../tauri.test.json"));
+        let restored = Store::open(restarted.database_path()).unwrap();
+        assert_eq!(restored.load("local").unwrap().unwrap().revision, 1);
+        assert_eq!(db.load("local").unwrap().unwrap().revision, 1);
+    }
+
+    #[test]
     fn migrates_the_default_then_applies_configuration_only_at_startup() {
         let temp = tempfile::tempdir().unwrap();
         let home = dunce::canonicalize(temp.path()).unwrap();
@@ -393,13 +426,13 @@ mod tests {
         old.save("local", 0, SNAPSHOT).unwrap();
         drop(old);
 
-        let storage = Storage::open(home, &legacy).unwrap();
+        let storage = Storage::open(home, &legacy, "app.ply.desktop").unwrap();
         assert_eq!(storage.migration_error(), None);
         assert_eq!(storage.root(), default);
         assert_eq!(storage.configured_root().unwrap(), default);
         assert!(storage.worktrees_path().is_dir());
         assert!(old_default.join(LEGACY_DATABASE).is_file());
-        assert!(Storage::open(home, &legacy).is_err());
+        assert!(Storage::open(home, &legacy, "app.ply.desktop").is_err());
         let mut initial = Store::open(storage.database_path()).unwrap();
         assert_eq!(initial.load("local").unwrap().unwrap().revision, 1);
 
@@ -412,7 +445,7 @@ mod tests {
         drop(initial);
         drop(storage);
 
-        let storage = Storage::open(home, &legacy).unwrap();
+        let storage = Storage::open(home, &legacy, "app.ply.desktop").unwrap();
         assert_eq!(storage.root(), custom);
         assert_eq!(
             Store::open(storage.database_path())
@@ -426,7 +459,7 @@ mod tests {
         assert!(default.join("worktrees/task").is_dir());
         storage.configure_root(&default).unwrap();
         drop(storage);
-        let storage = Storage::open(home, &legacy).unwrap();
+        let storage = Storage::open(home, &legacy, "app.ply.desktop").unwrap();
         assert_eq!(storage.root(), default);
         assert_eq!(
             Store::open(storage.database_path())

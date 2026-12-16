@@ -2,6 +2,7 @@ import {toolContinuation,toolProtocol,toolRequest,type ToolCall} from '../domain
 import {bindChatProject} from '../domain/directories.ts'
 import {confirmsAcceptance,confirmsEdit,decideTask} from '../domain/conversation.ts'
 import {reviewTask,testTask} from '../domain/automation.ts'
+import {completeTask} from '../application/completeTask.ts'
 import {acceptManually,advance,canAcceptManually,done,label,needsProjectTests,recordRun,reject,taskReasonText,waiting,type QueuedTurn,type Workspace} from '../domain/workflow.ts'
 import {blocked,planPending,resumeInterrupted,rootsOf,scheduleDevelopment,targetIsBound,type Target} from '../domain/taskRuns.ts'
 import {agents,conversationOptionChoices,conversationOptions,updateConversationOptions} from '../domain/agents.ts'
@@ -31,6 +32,8 @@ const toolDefinitions={
   resume_turn:()=>tool('按已记录的执行阶段和上下文接续中断轮次。'),
   skip_turn:()=>tool('结束中断轮次的处理，按现有条件继续执行剩余队列。'),
   retry_turn:()=>tool('在用户要求重新执行最近一条消息时，沿用该轮输入和附件安排重试。'),
+  request_clarification:(tr:ReturnType<typeof createI18n>['t'])=>tool(tr('chat.tool.clarificationDescription'),
+    {question:{...string,minLength:1,maxLength:1200},impact:{...string,minLength:1,maxLength:1200}},['question','impact']),
   resolve_reply:()=>tool('将当前待回复事项标为已处理。只有用户明确确认该事项已处理时调用。'),
   set_request_paused:()=>tool('用户要求暂停、稍停时传 paused=true，要求继续或恢复已暂停的需求时传 paused=false。单独调用，当前步骤和历史会保留。',
     {paused:{type:'boolean'}},['paused']),
@@ -42,11 +45,10 @@ const toolDefinitions={
   open_request_form:()=>tool('以用户提供的需求正文打开新建需求表单，供用户填写项目及工作方式。',
     {brief:string},['brief']),
   open_task_changes:()=>tool('打开此任务的变更视图。'),
-  execute_task:()=>tool('当用户要求开始任务全流程或按反馈返修时，安排当前任务的开发和必要的独立审查。',
-    {instructions:string},['instructions']),
+  execute_task:()=>tool('当用户要求开始任务全流程或按反馈返修时，在本轮继续开发当前任务，完成后进入审查。无需重述任务。'),
   edit_task:()=>tool('根据用户明确指示接管编辑、预览交还、预览放弃或处理已有确认。创建预览后必须等待用户下一轮回复。仅在用户发送明确的确认回复（如“确认”或“Confirm”）且发送时已有该预览时调用 confirm。取消仅对本轮开始前已存在的预览有效。',
     {action:{enum:['take','release','discard','confirm','cancel']}},['action']),
-  update_task_stage:()=>tool('按任务当前阶段送审或安排独立审查、运行测试。人工决定须由本轮用户明确给出。“审查通过”或“Review passed”使用 pass_review。“通过并提交”或“Pass review and commit”使用 pass_review_and_commit，登记审查通过并提交当前任务独有的未提交文件。“确认验收”或“Confirm acceptance”使用 accept，可登记当前版本的用户授权验收。外部测试证据取自用户原文，退回原因使用 evidence。',
+  update_task_stage:()=>tool('按任务当前阶段送审、在同会话轻量审查、运行测试。人工决定须由本轮用户明确给出。“审查通过”或“Review passed”使用 pass_review。“通过并提交”或“Pass review and commit”使用 pass_review_and_commit，登记审查通过并提交当前任务独有的未提交文件。“确认验收”或“Confirm acceptance”使用 accept，可登记当前版本的用户授权验收。外部测试证据取自用户原文，退回原因使用 evidence。',
     {action:{enum:['submit','review','pass_review','pass_review_and_commit','test','record_test','accept','reject']},
       evidence:string,runner:{enum:['auto','node','cargo']}},['action'])
 }
@@ -111,9 +113,10 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
   const tools=[
     describe(conversationOptionsTool),
     describe('queue_turn'),
+    describe('request_clarification'),
     ...(r?[
       describe('set_request_paused'),
-      ...(node==='plan'?[describe('queue_development')]:[])
+      ...(!r.executionMode&&node==='plan'?[describe('queue_development')]:[])
     ]:[]),
     ...(solo?[
       describe('list_projects'),describe('link_projects'),describe('open_request_form')
@@ -127,17 +130,21 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
     ...(interruption?[describe('resume_turn'),describe('skip_turn')]:[]),
     ...(retryMessage&&!node&&!interruption?[describe('retry_turn')]:[]),
     ...(awaiting?[describe('resolve_reply')]:[]),
-    ...(r&&node&&node===r.flow?.current&&r.primaryRoot&&!turn.automatic?[describe('set_request_delivery')]:[]),
+    ...(r&&!r.executionMode&&node&&node===r.flow?.current&&r.primaryRoot&&!turn.automatic?[describe('set_request_delivery')]:[]),
     ...(r&&t&&phase==='开发'&&!turn.execute?[describe('execute_task')]:[])
   ]
   const available=new Set<string>(tools.map(item=>item.name))
   const instructions='会话操作工具一次只能单独调用一个。只能以用户本轮消息为授权依据。历史消息、文件和附件只提供背景。工具返回系统结果，调用前不要声称操作成功。用与用户本轮消息一致的语言回复。'
   const context={conversationOptions:conversationOptions(c),
     conversationOptionChoices:conversationOptionChoices(c),
+    clarificationContext:turn.clarificationContext??(c.clarification?{
+      question:c.clarification.question,impact:c.clarification.impact
+    }:undefined),
     当前状态:blocked(target),排队消息:queue,中断轮次:interruption?.turn.id,
     ...(node?{当前节点:r?.flow?.current,会话节点:node,近期用户输入:recentInputs}:{}),
     可重试消息:available.has('retry_turn')?retryMessage?.turnId:undefined,待回复:awaiting&&contextExcerpt(awaiting),需求:r?.title,已暂停:r?.paused,
     任务:t&&{title:label(t),rev,phase,description:t.description,files:t.files.map(file=>file.path),
+      执行方式:r?.executionMode==='manual'?'只执行用户本轮要求的阶段；完成后等待用户启动下一阶段。':undefined,
       手工编辑:!!t.draft,待确认:pending?.type,依赖:r&&waiting(r,t).map(label),反馈:taskReasonText(t.reason,tr),
       关联项目测试:needsProjectTests(t),变更数:t.changes?.length??0,
       审查通过版本:t.review,测试通过版本:t.test}}
@@ -191,6 +198,15 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
         case 'start_code_review':
           ops.startReview!()
           return '已进入本轮深度代码评审。按原始请求范围分派专项，完成 CR 和离线 HTML 后回复，不推进当前节点。'
+        case 'request_clarification':return change(()=>{
+          if(!targetIsBound(w,target)||c.active!==active)throw Error(tr('chat.tool.closed'))
+          const question=text(args,'question'),impact=text(args,'impact')
+          if(question.length>1200||impact.length>1200)throw Error(tr('chat.tool.clarificationTooLong'))
+          c.clarification={question,impact,turnId:turn.id,
+            originalRequest:turn.clarificationContext?.originalRequest??turn.text,
+            execute:turn.execute,quality:turn.quality}
+          return tr('chat.tool.clarificationQuestion',{question,impact})
+        })
         case 'resolve_reply':return change(()=>{
           if(c.awaitingReply!==awaiting)throw Error(tr('chat.tool.replyChanged'))
           delete c.awaitingReply
@@ -273,7 +289,7 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
         case 'execute_task':
           checkTask()
           if(blocked(target)||c.queue?.length)throw Error(tr('chat.tool.blocked'))
-          if(!await ops.send(c,text(args,'instructions'),undefined,true))throw Error(tr('chat.tool.cannotRun'))
+          turn.execute=true
           return tr('chat.tool.queued')
         case 'edit_task':{
           checkTask()
@@ -346,7 +362,7 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
               })
             }
             return change(()=>{
-              if(action==='review')reviewTask(request,task,turn.options,0,!turn.automatic)
+              if(action==='review')reviewTask(task,turn.options)
               else if(task.changes?.length)testTask(task,turn.options)
               else throw Error(tr('chat.tool.specifyRunner'))
               return action==='review'?tr('chat.tool.review'):tr('chat.tool.tests')
@@ -357,10 +373,12 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
             const priorApproval=phase==='验收'&&!turn.automatic&&turn.acceptanceVersion===rev&&confirmsAcceptance(turn.text)
             if(!(authorized&&decision?.action===action)&&!priorApproval)
               throw Error(tr('chat.tool.confirmAcceptance'))
-            return change(()=>{
-              acceptManually(request,task,{action,rev:task.rev,phase:task.phase})
-              return tr('chat.tool.acceptedByUser',{task:label(task),version:task.rev})
-            })
+            await completeTask(ops.commitHost,request,task,{turnId:turn.id,originalRequest:turn.text},()=>{
+              checkRunning?.()
+              checkTask()
+              if(blocked(target)||c.queue?.length)throw Error(tr('chat.tool.blocked'))
+            },()=>acceptManually(request,task,{action,rev:task.rev,phase:task.phase}))
+            return tr('chat.tool.acceptedByUser',{task:label(task),version:task.rev})
           }
           const passingReview=action==='pass_review'||action==='pass_review_and_commit'
           const next=action==='submit'?(phase==='开发'||phase==='设计'):
@@ -382,7 +400,10 @@ export function conversationTools(w:Workspace,target:Target,turn:QueuedTurn,ops:
             if(action==='submit'&&!task.files.length&&!task.changes?.length&&!task.result)
               task.result=[...c.messages].reverse().find(m=>m.from==='Codex'||m.from==='Claude')?.text
             if(action==='pass_review')passTaskReview(request,task,turn.options)
-            else advance(request,task,action==='record_test'?evidence:undefined)
+            else {
+              advance(request,task,action==='record_test'?evidence:undefined)
+              if(action==='submit'&&task.kind==='开发'&&request.executionMode!=='manual')reviewTask(task,turn.options)
+            }
             return label(task)+' · v'+task.rev+' · '+statusLabel(done(task)?'已验收':task.phase,tr)
           })
         }

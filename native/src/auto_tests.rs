@@ -1,10 +1,12 @@
 pub use crate::runner::Report;
 use crate::runner::{self, Diagnostic};
 use serde::Deserialize;
+#[cfg(unix)]
+use std::env;
 use std::{
     collections::HashSet,
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 
@@ -29,6 +31,7 @@ enum Suite {
     },
     Cargo,
     Go(Vec<String>),
+    Php(String),
 }
 
 impl Suite {
@@ -36,6 +39,7 @@ impl Suite {
         match self {
             Self::Package { manager, .. } => format!("{manager} run test"),
             Self::Cargo => "cargo test --workspace".into(),
+            Self::Php(path) => format!("php ./{path}"),
             Self::Go(paths) => format!("go {} {}", GO_TEST_ARGS.join(" "), paths.join(" ")),
         }
     }
@@ -57,6 +61,24 @@ impl Suite {
                 command.args(["test", "--workspace", "--color", "never"]);
                 command
             }
+            Self::Php(path) => {
+                let mut command = Command::new("php");
+                command.arg(format!("./{path}"));
+                // Finder-launched builds may not inherit Homebrew's PATH.
+                #[cfg(unix)]
+                {
+                    let mut paths: Vec<_> = env::var_os("PATH")
+                        .map(|value| env::split_paths(&value).collect())
+                        .unwrap_or_default();
+                    paths.extend(
+                        ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from),
+                    );
+                    if let Ok(path) = env::join_paths(paths) {
+                        command.env("PATH", path);
+                    }
+                }
+                command
+            }
             Self::Go(paths) => {
                 let mut command = Command::new("go");
                 command.args(GO_TEST_ARGS).args(paths);
@@ -76,6 +98,7 @@ impl Suite {
         match self {
             Self::Cargo => !runner::cargo_has_passing_cases(&execution.stdout),
             Self::Go(_) => !execution.case_passed,
+            Self::Php(_) => !php_succeeded(&execution.stdout),
             Self::Package {
                 node_harness: true, ..
             } => execution
@@ -98,6 +121,62 @@ fn go_case_passed(line: &[u8]) -> bool {
     serde_json::from_slice::<Event>(line).is_ok_and(|event| {
         event.action == "pass" && event.test.is_some_and(|test| !test.is_empty())
     })
+}
+
+// PHP repositories with standalone test scripts often print a result count
+// rather than using PHPUnit. A definition-only file may exit zero without running any cases.
+fn php_counts(line: &str) -> (Option<usize>, Option<usize>) {
+    let count = |field: &str| {
+        line.split_whitespace()
+            .find_map(|word| word.strip_prefix(field))
+            .and_then(|count| count.parse().ok())
+    };
+    (count("passed="), count("failed="))
+}
+
+fn php_succeeded(output: &str) -> bool {
+    let mut result = None;
+    for line in output.lines().map(str::trim) {
+        if line.starts_with("RESULT ") {
+            result = Some(php_counts(line));
+        }
+    }
+    result.map_or_else(
+        || {
+            output.lines().map(str::trim).any(|line| {
+                line.starts_with("PASS ")
+                    || line.starts_with("PASS: ")
+                    || line.starts_with("[PASS] ")
+                    || line.ends_with(" PASS")
+            })
+        },
+        |(passed, failed)| passed.is_some_and(|count| count > 0) && failed == Some(0),
+    )
+}
+
+fn php_failed(output: &str) -> bool {
+    output.lines().map(str::trim).any(|line| {
+        (line.starts_with("RESULT ") && php_counts(line).1.is_some_and(|count| count > 0))
+            || line.starts_with("FAIL ")
+            || line.starts_with("FAIL: ")
+            || line.starts_with("[FAIL] ")
+            || line.ends_with(" FAIL")
+    })
+}
+
+fn php_suite(root: &Path, path: &str) -> Option<Suite> {
+    let path_ref = Path::new(path);
+    let mut parts = path_ref.components();
+    if path.contains('\\') || !parts.clone().all(|part| matches!(part,
+        Component::Normal(name) if name.to_str().is_some_and(|text| !text.starts_with('.') && text != "vendor"))) {
+        return None;
+    }
+    if !parts.any(|part| part.as_os_str() == "tests") || !path.ends_with("Test.php") {
+        return None;
+    }
+    let file = root.join(path_ref).canonicalize().ok()?;
+    // Resolve symlinks before execution. A linked path must not escape the authorized repository.
+    (file.starts_with(root.canonicalize().ok()?) && file.is_file()).then(|| Suite::Php(path.into()))
 }
 
 fn package_suite(root: &Path) -> Result<Option<Suite>, Diagnostic> {
@@ -160,10 +239,14 @@ fn package_suite(root: &Path) -> Result<Option<Suite>, Diagnostic> {
 }
 
 pub fn run(roots: &[PathBuf]) -> Report {
-    run_scoped(roots, None)
+    run_scoped(roots, None, None)
 }
 
-pub fn run_scoped(roots: &[PathBuf], go_tests: Option<&[Vec<String>]>) -> Report {
+pub fn run_scoped(
+    roots: &[PathBuf],
+    go_tests: Option<&[Vec<String>]>,
+    task_paths: Option<&std::collections::HashMap<PathBuf, Vec<String>>>,
+) -> Report {
     let mut seen = HashSet::new();
     let mut runners = Vec::new();
     let mut results = Vec::new();
@@ -210,6 +293,17 @@ pub fn run_scoped(roots: &[PathBuf], go_tests: Option<&[Vec<String>]>) -> Report
                 }
             }
         }
+        if root.join("composer.json").is_file() {
+            if let Some(paths) = task_paths.and_then(|paths| paths.get(root)) {
+                let mut selected = HashSet::new();
+                suites.extend(
+                    paths
+                        .iter()
+                        .filter(|path| selected.insert(*path))
+                        .filter_map(|path| php_suite(root, path)),
+                );
+            }
+        }
         if suites.is_empty() {
             incomplete = true;
             diagnostics.push(Diagnostic::MissingSuite {
@@ -225,12 +319,16 @@ pub fn run_scoped(roots: &[PathBuf], go_tests: Option<&[Vec<String>]>) -> Report
             match runner::execute(root, &mut suite.command(), suite.case_detector()) {
                 Ok(execution) => {
                     let no_passing_cases = suite.reports_no_passing_cases(&execution);
-                    if !execution.status.success() {
+                    let reported_failure =
+                        matches!(suite, Suite::Php(_)) && php_failed(&execution.stdout);
+                    if !execution.status.success() || reported_failure {
                         failed = true;
                     } else if no_passing_cases {
                         incomplete = true;
                     }
-                    diagnostics.extend(execution.diagnostics(&heading, no_passing_cases));
+                    diagnostics.extend(
+                        execution.diagnostics(&heading, no_passing_cases && !reported_failure),
+                    );
                     results.push(format!("{heading}\n{}", execution.command_output()));
                 }
                 Err(error) => {
@@ -263,6 +361,59 @@ mod tests {
             assert!(!go_case_passed(line.as_bytes()), "{line}");
         }
         assert!(go_case_passed(br#"{"Action":"pass","Test":"TestOrder"}"#));
+    }
+
+    #[test]
+    fn php_requires_a_real_passing_result_and_honors_explicit_failures() {
+        assert!(!php_succeeded(""));
+        assert!(!php_succeeded("PASS sample\nRESULT passed=0 failed=0"));
+        assert!(php_succeeded("RESULT samples=4 passed=4 failed=0"));
+        assert!(php_succeeded("PASS ExampleTest (4 assertions)"));
+        assert!(php_failed("PASS first\nRESULT passed=1 failed=1"));
+    }
+
+    #[test]
+    fn php_runs_only_task_scripts_and_does_not_count_empty_or_failing_scripts() {
+        let project = tempfile::tempdir().unwrap();
+        if Suite::Php("tests/Test.php".into())
+            .command()
+            .current_dir(project.path())
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let root = project.path().to_path_buf();
+        fs::write(root.join("composer.json"), "{}").unwrap();
+        fs::create_dir(root.join("tests")).unwrap();
+        fs::write(
+            root.join("tests/ScopedTest.php"),
+            r#"<?php echo "RESULT passed=1 failed=0\n";"#,
+        )
+        .unwrap();
+        fs::write(root.join("tests/UnrelatedTest.php"), "<?php exit(9);").unwrap();
+        fs::write(root.join("tests/EmptyTest.php"), "<?php function test() {}").unwrap();
+        fs::write(root.join("tests/TestBase.php"), "<?php exit(10);").unwrap();
+        let run = |paths: &[&str]| {
+            let scoped = std::collections::HashMap::from([(
+                root.clone(),
+                paths.iter().map(|path| (*path).into()).collect(),
+            )]);
+            run_scoped(std::slice::from_ref(&root), None, Some(&scoped))
+        };
+        let report = run(&[
+            "tests/ScopedTest.php",
+            "tests/TestBase.php",
+            "tests/../tests/UnrelatedTest.php",
+        ]);
+        assert!(report.passed, "{report:?}");
+        assert_eq!(report.runner, "php ./tests/ScopedTest.php");
+        let report = run(&["tests/EmptyTest.php"]);
+        assert!(report.unavailable && !report.passed, "{report:?}");
+        let report = run(&["tests/UnrelatedTest.php"]);
+        assert!(!report.unavailable && !report.passed, "{report:?}");
+        let report = run(&[]);
+        assert!(report.unavailable && !report.passed, "{report:?}");
     }
 
     fn node_repository() -> tempfile::TempDir {

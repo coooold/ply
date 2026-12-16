@@ -16,14 +16,26 @@ use std::{
 };
 
 const MAX_TEXT: usize = 256 * 1024;
-// The project handoff aggregates many tasks and is never an editor buffer.
-const MAX_HANDOFF: usize = 8 * 1024 * 1024;
+// Requirement handoffs and offline reviews aggregate many tasks or source files.
+const MAX_AGGREGATE: usize = 8 * 1024 * 1024;
+
+fn is_review_report(path: &str) -> bool {
+    path.ends_with("/review.html") && validate_plan_path(path, true).is_ok()
+}
+
+fn editor_limit(path: &str) -> usize {
+    if is_review_report(path) {
+        MAX_AGGREGATE
+    } else {
+        MAX_TEXT
+    }
+}
 
 fn text_limit(path: &str) -> usize {
     if path.ends_with("/handoff.json") && validate_plan_path(path, false).is_ok() {
-        MAX_HANDOFF
+        MAX_AGGREGATE
     } else {
-        MAX_TEXT
+        editor_limit(path)
     }
 }
 const MAX_PATHS: usize = 4_000;
@@ -44,6 +56,8 @@ pub struct Listing {
     pub paths: Vec<String>,
     pub directories: Vec<String>,
     pub changes: Vec<GitChange>,
+    #[serde(rename = "hiddenPaths")]
+    pub hidden_paths: Vec<String>,
     pub truncated: bool,
 }
 
@@ -421,6 +435,21 @@ impl Projects {
         self.project(root)?.read(path)
     }
 
+    pub fn html_file_url(&self, root: &str, path: &str) -> Result<url::Url, String> {
+        let html = Path::new(path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
+            });
+        if !html {
+            return Err("只支持在浏览器中打开 HTML 文件".into());
+        }
+        let project = self.project(root)?;
+        project.resolve_editor_file(path)?;
+        url::Url::from_file_path(project.root.join(path)).map_err(|_| "HTML 文件路径无效".into())
+    }
+
     pub fn search_files(&self, root: &str, paths: Vec<String>) -> Result<Vec<SearchFile>, String> {
         let project = self.project(root)?;
         let files = project.search_files(paths)?;
@@ -443,6 +472,48 @@ impl Projects {
         branch: Option<&str>,
     ) -> Result<(), String> {
         self.project(root)?.create_entry(path, directory, branch)
+    }
+
+    pub fn rename_entry(
+        &self,
+        root: &str,
+        path: &str,
+        new_name: &str,
+        branch: Option<&str>,
+    ) -> Result<String, String> {
+        if new_name.contains('/') || !safe_component(new_name) {
+            return Err("请输入当前目录下的新名称".into());
+        }
+        let project = self.project(root)?;
+        let (parent, name) = project.resolve_mutation(path, branch)?;
+        let new_path = match path.rsplit_once('/') {
+            Some((directory, _)) => format!("{directory}/{new_name}"),
+            None => new_name.to_owned(),
+        };
+        if name != new_name {
+            project.rename_sibling(&parent, name, new_name, path, &new_path)?;
+        }
+        Ok(new_path)
+    }
+
+    pub fn trash_entry(
+        &self,
+        root: &str,
+        path: &str,
+        branch: Option<&str>,
+        trash: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let project = self.project(root)?;
+        let (_parent, _) = project.resolve_mutation(path, branch)?;
+        trash(&project.root.join(path))
+    }
+
+    pub fn reveal_entry(&self, root: &str, path: &str) -> Result<PathBuf, String> {
+        let project = self.project(root)?;
+        if !path.is_empty() {
+            project.resolve_entry(path)?;
+        }
+        Ok(project.root.join(path))
     }
 
     // A task scoped to another repository still delivers its report beside
@@ -664,6 +735,7 @@ impl Project {
             paths: Vec::new(),
             directories: Vec::new(),
             changes: Vec::new(),
+            hidden_paths: Vec::new(),
             truncated: false,
         };
         listing.head = self.head()?;
@@ -679,8 +751,49 @@ impl Project {
             .collect();
         listing.truncated |= truncated || listing.changes.len() > MAX_PATHS;
         listing.changes.truncate(MAX_PATHS);
+        listing.hidden_paths = self.hidden_paths(
+            listing
+                .paths
+                .iter()
+                .chain(&listing.directories)
+                .chain(listing.changes.iter().map(|change| &change.path))
+                .map(String::as_str),
+        );
         self.check_head(&listing.head)?;
         Ok(listing)
+    }
+
+    fn hidden_paths<'a>(&self, paths: impl Iterator<Item = &'a str>) -> Vec<String> {
+        // Some directories are only implied by file paths, including paths removed from disk.
+        let entries: BTreeSet<_> = paths
+            .flat_map(|path| {
+                path.match_indices('/')
+                    .map(|(index, _)| &path[..index])
+                    .chain([path])
+            })
+            .collect();
+        entries
+            .into_iter()
+            .filter(|path| self.is_hidden_entry(path))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[cfg(not(windows))]
+    fn is_hidden_entry(&self, path: &str) -> bool {
+        path.rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with('.'))
+    }
+
+    #[cfg(windows)]
+    fn is_hidden_entry(&self, path: &str) -> bool {
+        use cap_fs_ext::OsMetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        self.resolve(path)
+            .ok()
+            .and_then(|(parent, name)| parent.symlink_metadata(name).ok())
+            .is_some_and(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
     }
 
     fn status(&self, scope: StatusScope) -> Result<(Vec<GitChange>, bool), String> {
@@ -908,10 +1021,86 @@ impl Project {
     fn resolve_file<'a>(&self, path: &'a str) -> Result<(Dir, &'a str), String> {
         let resolved = self.resolve(path)?;
         let metadata = resolved.0.symlink_metadata(resolved.1).map_err(io_error)?;
-        if !usable_file(&metadata) {
-            return Err("只支持 256 KiB 以内的普通文本文件".into());
+        let limit = editor_limit(path);
+        if !usable_file(&metadata, limit) {
+            return Err(format!("只支持 {} KiB 以内的普通文本文件", limit / 1024));
         }
         Ok(resolved)
+    }
+
+    fn resolve_entry<'a>(&self, path: &'a str) -> Result<(Dir, &'a str), String> {
+        let (parent, name) = self.resolve(path)?;
+        let metadata = parent.symlink_metadata(name).map_err(io_error)?;
+        if is_link(&metadata) || !(metadata.is_file() || metadata.is_dir()) {
+            return Err("只支持项目中的普通文件或文件夹".into());
+        }
+        Ok((parent, name))
+    }
+
+    fn resolve_mutation<'a>(
+        &self,
+        path: &'a str,
+        branch: Option<&str>,
+    ) -> Result<(Dir, &'a str), String> {
+        self.check_git_worktree()?;
+        if let Some(branch) = branch {
+            self.check_branch(branch)?;
+        }
+        self.resolve_entry(path)
+    }
+
+    fn rename_sibling(
+        &self,
+        parent: &Dir,
+        _name: &str,
+        _new_name: &str,
+        _path: &str,
+        _new_path: &str,
+    ) -> Result<(), String> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let result = {
+            use rustix::fs::{renameat_with, RenameFlags};
+            renameat_with(parent, _name, parent, _new_name, RenameFlags::NOREPLACE)
+                .map_err(io::Error::from)
+        };
+        #[cfg(windows)]
+        let result = {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+            self.check_parent(_path, parent)?;
+            let from: Vec<_> = self
+                .root
+                .join(_path)
+                .as_os_str()
+                .encode_wide()
+                .chain([0])
+                .collect();
+            let to: Vec<_> = self
+                .root
+                .join(_new_path)
+                .as_os_str()
+                .encode_wide()
+                .chain([0])
+                .collect();
+            // Unlike std::fs::rename, MoveFileW does not replace an existing destination.
+            if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        };
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        let result = Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "系统不支持重命名",
+        ));
+        result.map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                "该名称已存在".into()
+            } else {
+                io_error(error)
+            }
+        })
     }
 
     fn files_matching_paths(&self, paths: &[&str]) -> Result<Vec<u8>, String> {
@@ -942,6 +1131,16 @@ impl Project {
             return Err("此文件不在 Git 项目文件索引中".into());
         }
         Ok(resolved)
+    }
+
+    fn resolve_editor_file<'a>(&self, path: &'a str) -> Result<(Dir, &'a str), String> {
+        // Review reports are deliberately saved with the plans, even in projects
+        // that ignore Ply's local requirement documents.
+        if is_review_report(path) {
+            self.resolve_file(path)
+        } else {
+            self.resolve_indexed(path)
+        }
     }
 
     fn read(&self, path: &str) -> Result<Source, String> {
@@ -1143,9 +1342,9 @@ impl Project {
         expected: &str,
         head: &str,
     ) -> Result<(Dir, &'a str, Metadata), String> {
-        let (parent, name) = self.resolve_indexed(path)?;
+        let (parent, name) = self.resolve_editor_file(path)?;
         self.check_head(head)?;
-        let (_, original, current) = read_text(&parent, name, false)?;
+        let (_, original, current) = read_limited_text(&parent, name, false, editor_limit(path))?;
         if current != expected {
             return Err(FILE_CHANGED.into());
         }
@@ -1158,7 +1357,7 @@ impl Project {
     }
 
     fn write(&self, path: &str, expected: &str, text: &str, head: &str) -> Result<(), String> {
-        validate_text(text.as_bytes())?;
+        validate_limited_text(text.as_bytes(), editor_limit(path))?;
         let (parent, name, original) = self.checked_file(path, expected, head)?;
         if expected == text {
             return Ok(());
@@ -1329,7 +1528,7 @@ impl Project {
             if change.expected == change.text {
                 continue;
             }
-            validate_text(change.text.as_bytes())
+            validate_limited_text(change.text.as_bytes(), editor_limit(&change.path))
                 .map_err(|error| format!("{}：{error}", change.path))?;
             staged.push(
                 file.stage()
@@ -1458,6 +1657,19 @@ pub(crate) fn safe_component(part: &str) -> bool {
 }
 
 fn validate_plan_path(path: &str, include_review_report: bool) -> Result<(), String> {
+    if let Some(id) = path
+        .strip_prefix("docs/ply/knowledge/")
+        .and_then(|name| name.strip_suffix(".md"))
+    {
+        if id.len() == 36
+            && id.bytes().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            })
+        {
+            return Ok(());
+        }
+    }
     let mut parts = path.split('/');
     if matches!(parts.next(), Some(".ply" | ".ply2"))
         && parts.next() == Some("requirements")
@@ -1526,8 +1738,8 @@ fn is_link(metadata: &Metadata) -> bool {
     metadata.is_symlink()
 }
 
-fn usable_file(metadata: &Metadata) -> bool {
-    metadata.is_file() && !is_link(metadata) && metadata.len() <= MAX_TEXT as u64
+fn usable_file(metadata: &Metadata, limit: usize) -> bool {
+    metadata.is_file() && !is_link(metadata) && metadata.len() <= limit as u64
 }
 
 fn same_file(a: &Metadata, b: &Metadata) -> bool {
@@ -1548,9 +1760,8 @@ fn read_limited_text(
     guard_writes: bool,
     limit: usize,
 ) -> Result<(File, Metadata, String), String> {
-    let usable = |m: &Metadata| m.is_file() && !is_link(m) && m.len() <= limit as u64;
     let entry = parent.symlink_metadata(name).map_err(io_error)?;
-    if !usable(&entry) {
+    if !usable_file(&entry, limit) {
         return Err(format!("只支持 {} KiB 以内的普通文本文件", limit / 1024));
     }
     let mut options = OpenOptions::new();
@@ -1570,7 +1781,7 @@ fn read_limited_text(
     }
     let mut file = parent.open_with(name, &options).map_err(io_error)?;
     let metadata = file.metadata().map_err(io_error)?;
-    if !usable(&metadata) || metadata.nlink() != 1 {
+    if !usable_file(&metadata, limit) || metadata.nlink() != 1 {
         return Err("仅可编辑项目中的普通文件，且文件不能有硬链接".into());
     }
     let mut contents = Vec::with_capacity(metadata.len() as usize);
@@ -1579,10 +1790,6 @@ fn read_limited_text(
         .read_to_end(&mut contents)
         .map_err(io_error)?;
     Ok((file, metadata, decode_text(contents, limit)?))
-}
-
-fn validate_text(bytes: &[u8]) -> Result<(), String> {
-    validate_limited_text(bytes, MAX_TEXT)
 }
 
 fn validate_limited_text(bytes: &[u8], limit: usize) -> Result<(), String> {
@@ -1657,6 +1864,120 @@ mod tests {
     }
 
     #[test]
+    fn renames_project_entries_without_overwriting_siblings() {
+        let directory = repo();
+        let mut projects = Projects::default();
+        let listing = projects.authorize(directory.path()).unwrap();
+        let root = &listing.root;
+        let worktree = Path::new(root);
+        fs::create_dir(worktree.join("docs")).unwrap();
+        fs::write(worktree.join("docs/original.txt"), "original").unwrap();
+        fs::write(worktree.join("docs/existing.txt"), "keep").unwrap();
+        assert!(projects
+            .rename_entry(root, "docs/original.txt", "existing.txt", Some("main"))
+            .is_err());
+        assert_eq!(
+            fs::read_to_string(worktree.join("docs/existing.txt")).unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            projects
+                .rename_entry(root, "docs/original.txt", "updated.txt", Some("main"))
+                .unwrap(),
+            "docs/updated.txt"
+        );
+        assert_eq!(
+            projects.rename_entry(root, "docs", "notes", None).unwrap(),
+            "notes"
+        );
+        assert_eq!(
+            fs::read_to_string(worktree.join("notes/updated.txt")).unwrap(),
+            "original"
+        );
+        assert!(!worktree.join("notes/original.txt").exists());
+        assert!(!worktree.join("docs").exists());
+    }
+
+    #[test]
+    fn reveals_and_trashes_only_existing_entries_in_the_authorized_worktree() {
+        let directory = repo();
+        let recycled = tempdir().unwrap();
+        let mut projects = Projects::default();
+        let listing = projects.authorize(directory.path()).unwrap();
+        let root = &listing.root;
+        let worktree = Path::new(root);
+        let folder = worktree.join("docs");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("note.txt"), "recoverable").unwrap();
+
+        assert_eq!(projects.reveal_entry(root, "").unwrap(), worktree);
+        assert_eq!(
+            projects.reveal_entry(root, "docs/note.txt").unwrap(),
+            folder.join("note.txt")
+        );
+        assert!(projects.reveal_entry(root, "../outside").is_err());
+        assert!(projects
+            .trash_entry(root, "", None, |_| panic!("cannot trash the project root"))
+            .is_err());
+        assert!(projects
+            .trash_entry(root, "docs", Some("other"), |_| panic!("branch changed"))
+            .is_err());
+
+        let destination = recycled.path().join("docs");
+        projects
+            .trash_entry(root, "docs", Some("main"), |path| {
+                fs::rename(path, &destination).map_err(io_error)
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(destination.join("note.txt")).unwrap(),
+            "recoverable"
+        );
+        assert!(projects.reveal_entry(root, "docs").is_err());
+    }
+
+    #[test]
+    fn listing_reports_native_hidden_entries_without_removing_them() {
+        let directory = repo();
+        let root = directory.path();
+        #[cfg(windows)]
+        let folder = "private";
+        #[cfg(not(windows))]
+        let folder = ".private";
+        let nested = format!("{folder}/ordinary.txt");
+        fs::create_dir(root.join(folder)).unwrap();
+        fs::write(root.join(&nested), "child").unwrap();
+        fs::write(root.join(".dotted.txt"), "dot").unwrap();
+        fs::write(root.join("plain.txt"), "plain").unwrap();
+        run_git(
+            root,
+            &["add", "--force", "--", &nested, ".dotted.txt", "plain.txt"],
+        );
+        #[cfg(windows)]
+        for path in [folder, "plain.txt"] {
+            assert!(Command::new("attrib.exe")
+                .args(["+H", path])
+                .current_dir(root)
+                .status()
+                .unwrap()
+                .success());
+        }
+        #[cfg(not(windows))]
+        {
+            run_git(root, &["commit", "-m", "fixture"]);
+            fs::remove_file(root.join(".dotted.txt")).unwrap();
+        }
+
+        let listing = Projects::default().authorize(root).unwrap();
+        assert!(listing.paths.contains(&nested));
+        assert!(listing.paths.contains(&"plain.txt".into()));
+        #[cfg(windows)]
+        assert_eq!(listing.hidden_paths, ["plain.txt", folder]);
+        #[cfg(not(windows))]
+        assert_eq!(listing.hidden_paths, [".dotted.txt", folder]);
+    }
+
+    #[test]
     fn creates_and_updates_nested_plan_files_with_branch_and_snapshot_checks() {
         let directory = repo();
         let path = ".ply/requirements/requirement-1/product.md";
@@ -1668,6 +1989,17 @@ mod tests {
         let root = &listing.root;
         projects.finish(root, true).unwrap();
 
+        let note = "docs/ply/knowledge/00000000-0000-4000-8000-000000000000.md";
+        projects
+            .write_plan(root, note, "隐性约束", None, Some("main"))
+            .unwrap();
+        assert_eq!(
+            projects.read_plan(root, note).unwrap().unwrap().text,
+            "隐性约束"
+        );
+        assert!(projects
+            .read_plan(root, "docs/ply/knowledge/other.md")
+            .is_err());
         assert!(projects.read_plan(root, ".gitignore").is_err());
         assert!(projects
             .write_plan(root, ".ply/unrelated.md", "方案", None, None)
@@ -1719,11 +2051,28 @@ mod tests {
             Path::new(root).join(".ply/requirements/requirement-1")
         );
         assert!(projects.review_directory(root, "../review.html").is_err());
-        let report = "<!doctype html><h1>评审报告</h1>";
-        fs::write(directory.path().join(review_path), report).unwrap();
+        let report = format!("<!doctype html><pre>{}</pre>", "x".repeat(MAX_TEXT));
+        fs::write(directory.path().join(review_path), &report).unwrap();
+        let loaded = projects.read_plan(root, review_path).unwrap().unwrap();
+        assert_eq!(loaded.text, report);
+        let updated_report = "<!doctype html><h1>已更新</h1>";
+        projects
+            .write(
+                root,
+                review_path,
+                &loaded.text,
+                updated_report,
+                &loaded.head,
+            )
+            .unwrap();
+        let url = projects.html_file_url(root, review_path).unwrap();
         assert_eq!(
-            projects.read_plan(root, review_path).unwrap().unwrap().text,
-            report
+            url.to_file_path().unwrap(),
+            Path::new(root).join(review_path)
+        );
+        assert_eq!(
+            fs::read_to_string(url.to_file_path().unwrap()).unwrap(),
+            updated_report
         );
 
         let handoff = ".ply/requirements/requirement-1/handoff.json";

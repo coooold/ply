@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {nodeCapability,toolResponse} from '../src/domain/requestFlow.ts'
+import {nodeCapability,parseFlowReply,toolResponse} from '../src/domain/requestFlow.ts'
 import {request} from '../src/domain/workflow.ts'
 
 const advance={name:'advance_node',arguments:{summary:'方案已就绪'}}
@@ -54,4 +54,11 @@ test('已暂停、跳步、重复、过期和格式错误的调用不会推进�
   assert.equal(r.flow.current,'technical')
   nodeCapability(r,'technical').execute([advance])
   assert.equal(r.flow.current,'plan')
+})
+
+test('节点工具只恢复最后一个调用缺少的外层括号，参数残缺时仍拒绝整批',()=>{
+  const reply='{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"advance_node","arguments":{"summary":"方案已就绪","deliver":true}}]}'
+  assert.deepEqual(parseFlowReply(reply).calls,[{...advance,id:'a',arguments:{summary:'方案已就绪',deliver:true}}])
+  assert.throws(()=>parseFlowReply(reply.replace('true}}','true}')))
+  assert.throws(()=>parseFlowReply(reply.slice(0,-2)))
 })

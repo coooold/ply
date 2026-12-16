@@ -4,7 +4,7 @@ import {get,type Source,type Workspace,type Task,type Request,type SavedProject,
 import {decideTask} from '../domain/conversation.ts'
 
 export type GitChange={path:string,index:string,worktree:string,originalPath?:string}
-export type Project=SavedProject&{branch:string,head:string,paths:string[],directories?:string[],changes?:GitChange[],truncated:boolean}
+export type Project=SavedProject&{branch:string,head:string,paths:string[],directories?:string[],changes?:GitChange[],hiddenPaths?:string[],truncated:boolean}
 export type Pick={project:Project,path:string}
 const gitProjectRequired='请选择 Git 项目根目录'
 
@@ -27,8 +27,20 @@ export async function chooseProject(){
 export function readFile(root:string,path:string){
   return invoke<Source>('read_project',{root,path})
 }
+export function openProjectHtml(root:string,path:string){
+  return invoke<void>('open_project_html',{root,path})
+}
 export function createProjectEntry(root:string,path:string,directory:boolean,branch?:string){
   return invoke<void>('create_project_entry',{root,path,directory,branch})
+}
+export function renameProjectEntry(root:string,path:string,name:string,branch?:string){
+  return invoke<string>('rename_project_entry',{root,path,name,branch})
+}
+export function deleteProjectEntry(root:string,path:string,branch?:string){
+  return invoke<void>('delete_project_entry',{root,path,branch})
+}
+export function revealProjectEntry(root:string,path:string){
+  return invoke<void>('reveal_project_entry',{root,path})
 }
 export function readProjectDiff(root:string,path:string){
   return invoke<Source>('read_project_diff',{root,path})

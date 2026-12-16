@@ -40,6 +40,10 @@ pub struct FileChange {
     after_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     after_bytes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit_version: Option<String>,
 }
 
 #[derive(Eq, PartialEq)]
@@ -404,6 +408,8 @@ fn collect_changes(
                 before_version,
                 after_version,
                 after_bytes,
+                commit_content: None,
+                commit_version: None,
             },
             mode: (*mode).to_owned(),
             oid: (*oid).to_owned(),
@@ -605,7 +611,7 @@ fn commit_selected(
         index: Some(&scan_index),
         objects: Some(&objects),
     };
-    let captured = collect_changes(
+    let mut captured = collect_changes(
         &working,
         &scan,
         &checkout,
@@ -617,9 +623,63 @@ fn commit_selected(
         .iter()
         .map(|entry| (entry.file.path.as_str(), &entry.file))
         .collect::<BTreeMap<_, _>>();
+    let mut overrides = BTreeMap::new();
     for file in files {
-        if current.get(file.path.as_str()) != Some(&file) {
+        let expected = match (&file.commit_content, &file.commit_version) {
+            (Some(content), Some(version)) => {
+                let mut live = file.clone();
+                live.commit_content = None;
+                live.commit_version = None;
+                overrides.insert(file.path.as_str(), (content.as_str(), version.as_str()));
+                Some(live)
+            }
+            (None, None) => None,
+            _ => return Err(format!("{} 的任务内容和版本必须一起提供。", file.path)),
+        };
+        if current.get(file.path.as_str()).copied() != Some(expected.as_ref().unwrap_or(file)) {
             return Err(format!("文件内容已变化，请重新查看：{}", file.path));
+        }
+    }
+    if !overrides.is_empty() {
+        let staged = staging(&working)?;
+        for entry in &mut captured {
+            let path = &entry.file.path;
+            let Some(&(content, version)) = overrides.get(path.as_str()) else {
+                continue;
+            };
+            let (mode, before_oid) = entry
+                .file
+                .before_version
+                .split_once(':')
+                .unwrap_or_default();
+            let expected = format!("{mode} {before_oid} 0");
+            if delivery
+                || entry.file.status != Status::Modified
+                || entry.file.binary
+                || !matches!(mode, "100644" | "100755")
+                || entry.mode != mode
+                || text(content.as_bytes()).is_none()
+                || !staged
+                    .get(path.as_bytes())
+                    .is_some_and(|items| items.len() == 1 && items[0] == expected.as_bytes())
+            {
+                return Err(format!(
+                    "{path} 不是未暂存的普通文本修改，无法单独提交任务版本。"
+                ));
+            }
+            // Apply the same clean filters as git add without touching the working copy.
+            let oid = scan.text(
+                &["hash-object", "-w", "--stdin", &format!("--path={path}")],
+                Some(content.as_bytes()),
+            )?;
+            let raw_oid = scan.text(&["hash-object", "--stdin"], Some(content.as_bytes()))?;
+            if version != (Entry { mode, oid: &oid }).version_with_raw(&raw_oid) {
+                return Err(format!("{path} 的任务内容与记录版本不符。"));
+            }
+            if oid == before_oid || oid == entry.oid {
+                return Err(format!("{path} 的任务版本与提交前或工作区内容相同。"));
+            }
+            entry.oid = oid;
         }
     }
     // Store only blobs belonging to the selected paths in the repository object database.
@@ -910,6 +970,83 @@ mod tests {
         assert_eq!(repo.git(&["show", "HEAD:selected.txt"]), "delivery version");
         assert_eq!(repo.git(&["show", ":other.txt"]), "staged other");
         assert_eq!(repo.git(&["status", "--porcelain"]), "MM other.txt");
+    }
+
+    #[test]
+    fn commits_the_earlier_task_text_without_consuming_the_later_working_copy() {
+        let repo = Repo::new();
+        repo.write(".gitattributes", "shared.txt text eol=crlf\n");
+        repo.write("shared.txt", "base\n");
+        repo.write("other.txt", "original\n");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-m", "initial"]);
+        repo.write("other.txt", "staged elsewhere\n");
+        repo.git(&["add", "other.txt"]);
+        repo.write("shared.txt", "T8\r\n");
+        let version = repo
+            .changes()
+            .into_iter()
+            .find(|file| file.path == "shared.txt")
+            .unwrap()
+            .after_version;
+        repo.write("shared.txt", "T8 and T10\r\n");
+        let live = repo
+            .changes()
+            .into_iter()
+            .find(|file| file.path == "shared.txt")
+            .unwrap();
+        let mut payload = serde_json::to_value(live).unwrap();
+        payload["commitContent"] = "T8\r\n".into();
+        payload["commitVersion"] = version.into();
+        let earlier: FileChange = serde_json::from_value(payload).unwrap();
+
+        let first = repo.commit(&[earlier]).unwrap();
+        assert_eq!(repo.git(&["show", "HEAD:shared.txt"]), "T8");
+        assert_eq!(repo.git(&["show", ":shared.txt"]), "T8");
+        assert_eq!(
+            fs::read(repo.root.join("shared.txt")).unwrap(),
+            b"T8 and T10\r\n"
+        );
+        assert_eq!(repo.git(&["show", ":other.txt"]), "staged elsewhere");
+
+        let later = repo
+            .changes()
+            .into_iter()
+            .find(|file| file.path == "shared.txt")
+            .unwrap();
+        let second = repo.commit(&[later]).unwrap();
+        assert_eq!(repo.git(&["rev-parse", &format!("{second}^")]), first);
+        assert_eq!(repo.git(&["show", "HEAD:shared.txt"]), "T8 and T10");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "M  other.txt");
+    }
+
+    #[test]
+    fn refuses_partial_commit_of_a_staged_path_or_stale_snapshot() {
+        let repo = Repo::new();
+        repo.write("shared.txt", "base\n");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-m", "initial"]);
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        repo.write("shared.txt", "staged\n");
+        repo.git(&["add", "shared.txt"]);
+        repo.write("shared.txt", "T8 and T10\n");
+        let mut live = repo.changes().remove(0);
+        live.commit_content = Some("T8\n".into());
+        live.commit_version = Some(live.after_version.clone());
+
+        assert!(repo
+            .commit(std::slice::from_ref(&live))
+            .unwrap_err()
+            .contains("未暂存"));
+        repo.git(&["reset", "--", "shared.txt"]);
+        assert!(repo
+            .commit(std::slice::from_ref(&live))
+            .unwrap_err()
+            .contains("与记录版本不符"));
+        repo.write("shared.txt", "changed since capture\n");
+        assert!(repo.commit(&[live]).unwrap_err().contains("文件内容已变化"));
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(repo.git(&["show", ":shared.txt"]), "base");
     }
 
     #[test]

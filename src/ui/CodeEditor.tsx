@@ -154,8 +154,12 @@ export function CodeEditor(input:Props){
       onBack:()=>current.current.onBack(),onForward:()=>current.current.onForward(),
       canBack:()=>current.current.canBack(),canForward:()=>current.current.canForward()},writable)
     let applied=props.text
+    // Tauri adds a nonce to the startup style in packaged builds. Use the same
+    // nonce for CodeMirror's generated stylesheet so the gutter stays styled.
+    const nonce=host.current?.ownerDocument.querySelector<HTMLStyleElement>('#ply-startup-style')?.nonce
     const config=(source:string,selection?:EditorState['selection'])=>EditorState.create({doc:source,selection,extensions:[
       preserveLineEndings(source),options.current.of(configure(current.current)),language(path),tools.extension,
+      nonce?EditorView.cspNonce.of(nonce):[],
       highlighting,theme.current.of(editorAppearance(current.current.settings.editorTheme)),
       // Returning from a modal can put the browser caret at the start of the
       // contenteditable. Restore CodeMirror's selection before the next input.

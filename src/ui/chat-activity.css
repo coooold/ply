@@ -1,0 +1,31 @@
+.chat-activity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 10px;
+}
+.chat-reply > .chat-activity + .chat-markdown { margin-top: 6px }
+.chat-activity-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px }
+.chat-activity-duration { white-space: nowrap; font-variant-numeric: tabular-nums }
+.chat-activity-label > span + .chat-activity-duration::before { content: '· ' }
+
+.chat-action-log { min-width: 0; color: var(--dim); font-size: 11px; line-height: 1.5 }
+.chat-action-log[open] { flex-basis: 100% }
+.chat-action-log > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+}
+.chat-action-log > summary::-webkit-details-marker { display: none }
+.chat-action-log > summary:hover { text-decoration: underline }
+.chat-action-log > summary > svg { width: 11px; height: 11px }
+.chat-action-log[open] > summary > svg { transform: rotate(90deg) }
+.chat-action-log > ol {
+  margin: 4px 0 0 5px;
+  padding-inline-start: 9px;
+  border-inline-start: 1px solid var(--line);
+  list-style: none;
+}
+.chat-action-log li { display: flex; align-items: baseline; gap: 3px 9px; flex-wrap: wrap }
+.chat-action-result { color: var(--dim) }

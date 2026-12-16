@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { setTimeout } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
+import testConfig from '../src-tauri/tauri.test.json' with { type: 'json' }
 import { buildFrontend } from './build.mjs'
 
 export function isolatedPaths(root, name) {
@@ -61,6 +62,7 @@ test('fixture value', () => assert.equal(value, 1));
 
 export function isolatedConfig(paths, url, windows) {
   return {
+    ...testConfig,
     identifier: paths.identifier,
     build: { beforeDevCommand: null, devUrl: url },
     app: {

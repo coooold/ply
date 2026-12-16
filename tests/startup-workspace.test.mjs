@@ -39,10 +39,11 @@ test('启动时按已加载的工作区内容呈现首页、会话和文档',{ti
       }))
     }}]
   })
-  async function render(snapshot=null){
+  async function render(snapshot=null,id='app.ply.desktop'){
     const mounted=Promise.withResolvers()
     globalThis.capturePlyMarkup=mounted
     globalThis.window={__TAURI__:{core:{invoke:async command=>{
+      if(command==='plugin:app|identifier')return id
       if(command==='load')return snapshot&&{revision:1,data:JSON.stringify(snapshot)}
       throw Error('Unexpected desktop command: '+command)
     }}}}
@@ -61,6 +62,9 @@ test('启动时按已加载的工作区内容呈现首页、会话和文档',{ti
 
   await t.test('首页没有 IDE，同时保留添加项目和开始对话入口',async()=>{
     const markup=await render()
+    assert.match(markup,/>本地工作区<\/span>/)
+    const testHome=await render(null,'app.ply.devtest')
+    assert.match(testHome,/>本地工作区 · 测试<\/span>/)
     const buttons=buttonNames(markup)
     assert.ok(buttons.includes('开始对话'),'首页应允许直接开始独立会话')
     assert.ok(buttons.includes('添加本地项目'),'首页应保留添加项目的入口')

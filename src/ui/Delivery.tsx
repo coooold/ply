@@ -4,7 +4,7 @@ import {X} from 'lucide-react'
 import {useApp} from './context'
 import {requestScope} from '../domain/directories.ts'
 import {affected,done,label,type Task,type Request} from '../domain/workflow.ts'
-import {policy,contractImpact,setContract,projectKey,type Contract,type Automation} from '../domain/automation.ts'
+import {policy,contractImpact,setContract,projectKey,type Contract} from '../domain/automation.ts'
 import './delivery.css'
 
 const sections=['执行流程','项目知识','接口与影响'] as const
@@ -33,11 +33,9 @@ function Panel({r,close}:{r:Request,close:()=>void}){
     <header className="row"><b>{r.title}</b><button aria-label="关闭" title="关闭" onClick={close}><X/></button></header>
     <nav className="row">{sections.map(name=><button key={name} aria-pressed={page===name} onClick={()=>select(name)}>{name}</button>)}</nav>
     <div className="dialogBody">
-      {page==='执行流程'&&<>
-        <p className="dim">{r.autoDeliver?'按依赖自动开发。当前版本通过独立审查和项目测试后自动验收，全部通过后评审并归档。':'在会话中让 Agent 安排执行。有代码变更时自动审查，测试通过后由你验收。'}</p>
-        <label>代码审查<select className="input" value={config.reviewer} onChange={e=>configure({...config,reviewer:e.target.value as Automation['reviewer']})}>
-          <option value="自动">开发 Agent 的独立会话</option><option>Codex</option><option>Claude</option><option value="人工">人工审查</option>
-        </select></label>
+      {page==='执行流程'&&r.executionMode==='manual'&&<p className="dim">手动模式：从侧栏逐步启动流程节点和任务。审查、测试、修复和验收均等待手动发起。</p>}
+      {page==='执行流程'&&r.executionMode!=='manual'&&<>
+        <p className="dim">{r.autoDeliver?'按依赖自动开发。任务在原会话审查差异、修复并验证后提交，全部任务验收后进入整体代码评审。':'开发任务在原会话审查差异并修复，测试通过后由你验收。'}</p>
         <label>审查通过后运行项目测试<input type="checkbox" checked={config.tests} onChange={e=>configure({...config,tests:e.target.checked})}/></label>
         <label>每次执行最多自动修复<select className="input" value={config.repairs} onChange={e=>configure({...config,repairs:Number(e.target.value)})}>
           {[0,1,2,3,4,5].map(n=><option value={n} key={n}>{n?n+' 次':'交给我处理'}</option>)}
